@@ -125,6 +125,7 @@ export class S3Service {
   async getFileStream(
     key: string,
     range?: string,
+    bucket = this.bucket,
   ): Promise<{
     stream: Readable;
     contentType: string;
@@ -135,7 +136,7 @@ export class S3Service {
   }> {
     const result = await this.client.send(
       new GetObjectCommand({
-        Bucket: this.bucket,
+        Bucket: bucket,
         Key: key,
         ...(range ? { Range: range } : {}),
       }),

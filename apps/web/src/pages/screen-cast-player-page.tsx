@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type SyntheticEvent,
 } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
@@ -14,13 +13,12 @@ import {
   type ScreenCastPublicConfigDto,
   type ScreenCastPublicItemDto,
 } from '@mali-one/shared';
-import { api } from '@/lib/api';
+import { api, ApiRequestError } from '@/lib/api';
 import {
   cacheScreenCastConfig,
-  cacheScreenCastPlaylist,
+  clearCachedScreenCastConfig,
   isCorsCacheableMediaUrl,
   readCachedScreenCastConfig,
-  registerScreenCastServiceWorker,
   screenCastOfflineMediaUrl,
 } from '@/lib/screen-cast-offline';
 import {
@@ -36,10 +34,7 @@ import { KioskDebugHud } from '@/components/screen-cast-debug-hud';
 import {
   CLIENT_GO_FALLBACK_MS,
   DRIFT_INTERVAL_MS,
-  MEASURE_TIMEOUT_MS,
   VIDEO_END_GRACE_MS,
-  VIDEO_HOLD_COOLDOWN_MS,
-  VIDEO_LATE_JOIN_MS,
   VIDEO_PLAY_RETRY_MAX,
   VIDEO_PLAY_RETRY_MS,
   VIDEO_STALL_GIVEUP_MS,
@@ -48,30 +43,15 @@ import {
   bufferedAheadSeconds,
   clockSample,
   MAX_CLOCK_RTT_MS,
-  measureAllDurations,
   positionAt,
   primeVideoSrc,
   reloadVideoSource,
   resolveDurations,
-  sameUrlSet,
   videoSrcMatches,
-  warmupItem,
   type PlayGoPayload,
   type PlaylistClock,
   type PlaylistSyncPayload,
 } from '@/lib/screen-cast-sync';
-import {
-  cachedVideoUrl,
-  invalidateVideoBlob,
-  isVideoStreamOnly,
-  readyVideoUrls,
-  releaseUnusedVideoBlobs,
-  restoreCachedVideoBlobUrls,
-  retryVideoDownload,
-  startVideoPreloadLoop,
-  videoCacheStats,
-  type VideoCacheState,
-} from '@/lib/screen-cast-video-cache';
 
 const HEARTBEAT_MS = 30_000;
 /** How often players report index/media time so the API can detect wall drift. */
@@ -83,24 +63,13 @@ const TOAST_TTL_MS = 9_000;
 const DEBUG_HUD_INTERVAL_MS = 500;
 /** Ceiling for a coordinated start; beyond this the shared clock is bogus. */
 const MAX_PLAY_SCHEDULE_MS = 5_000;
-/** Never keep the video hidden longer than this, even if play() never lands. */
-const VIDEO_COVER_MAX_MS = 2_500;
-/** How often a held slot re-checks whether its clip became playable. */
-const HOLD_RECHECK_MS = 3_000;
-/**
- * If sync cover / waitingGo lasts this long without a shared play:go, re-apply
- * the last known group clock (never invent a solo epoch while one exists).
- */
-const STUCK_SYNC_RECOVERY_MS = 22_000;
-const STUCK_SYNC_POLL_MS = 5_000;
 /** Join ack must land before we claim the screen is connected in the UI. */
 const JOIN_ACK_TIMEOUT_MS = 5_000;
 const JOIN_RETRY_MAX = 2;
 const JOIN_RETRY_DELAY_MS = 1_500;
-/** Upper bound before boot falls back to a cached config on a LAN-only link. */
-const CONFIG_NETWORK_TIMEOUT_MS = 5_000;
-/** Repairs a manually stopped socket if a TV misses the browser `online` event. */
-const SOCKET_RECOVERY_POLL_MS = 60_000;
+const CONFIG_NETWORK_TIMEOUT_MS = 15_000;
+const CONFIG_RETRY_MS = 3_000;
+const CONFIG_REFRESH_MS = 15_000;
 
 /** Soft image→image blend; stays inside the new slide's clock slot. */
 const IMAGE_CROSSFADE_MS = 450;
@@ -172,6 +141,10 @@ function pauseVideoQuiet(video: HTMLVideoElement | null) {
   }
 }
 
+function mediaSource(item: ScreenCastPublicItemDto): string {
+  return item.playbackUrl ?? screenCastOfflineMediaUrl(item.mediaUrl);
+}
+
 function isViewportPortrait(): boolean {
   return window.innerHeight > window.innerWidth;
 }
@@ -213,9 +186,6 @@ function connectScreenCastSocket(screenKey: string): Socket {
     timeout: 45000,
     // Tizen fires beforeunload spuriously and would drop a healthy socket.
     closeOnBeforeunload: false,
-    // The `online` listener starts it later. This avoids an immediate failed
-    // handshake (and Socket.IO retry loop) when a kiosk boots without WAN.
-    autoConnect: navigator.onLine !== false,
     auth: { screenKey },
   });
 }
@@ -277,8 +247,27 @@ type JoinAck = {
   error?: string;
   serverNow?: number;
   clock?: PlaylistClock | null;
-  playableUrls?: string[];
 };
+
+function configMatches(
+  active: ScreenCastPublicConfigDto | null,
+  next: ScreenCastPublicConfigDto,
+): boolean {
+  return !!active &&
+    active.playlistId === next.playlistId &&
+    active.empty === next.empty &&
+    active.orientation === next.orientation &&
+    active.crossfade === next.crossfade &&
+    active.kenBurns === next.kenBurns &&
+    active.items.length === next.items.length &&
+    active.items.every((item, index) => {
+      const other = next.items[index]!;
+      return item.mediaUrl === other.mediaUrl &&
+        item.playbackUrl === other.playbackUrl &&
+        item.mediaType === other.mediaType &&
+        item.durationMs === other.durationMs;
+    });
+}
 
 export function ScreenCastPlayerPage() {
   const params = new URLSearchParams(window.location.search);
@@ -289,15 +278,12 @@ export function ScreenCastPlayerPage() {
   const [index, setIndex] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
-  const syncingRef = useRef(false);
   const [playbackGen, setPlaybackGen] = useState(0);
-  const [loaderHint, setLoaderHint] = useState('Cargando');
   const [toasts, setToasts] = useState<KioskToast[]>([]);
   const [debugLines, setDebugLines] = useState<string[]>([]);
   const [videoCovered, setVideoCovered] = useState(true);
   const [videoHolding, setVideoHolding] = useState(false);
-  const [holdFrameUrl, setHoldFrameUrl] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [viewportPortrait, setViewportPortrait] = useState(() =>
     typeof window !== 'undefined' ? isViewportPortrait() : true,
   );
@@ -305,13 +291,11 @@ export function ScreenCastPlayerPage() {
     vw: typeof window !== 'undefined' ? window.innerWidth : 1080,
     vh: typeof window !== 'undefined' ? window.innerHeight : 1920,
   }));
-  const [stillBack, setStillBack] = useState<StillSlide | null>(null);
-  const [stillBackTransform, setStillBackTransform] = useState<string | null>(
-    null,
-  );
-  const [stillFrontOpaque, setStillFrontOpaque] = useState(true);
+  const [shownStill, setShownStill] = useState<StillSlide | null>(null);
+  const [outgoingStill, setOutgoingStill] = useState<StillSlide | null>(null);
+  const [imageRetry, setImageRetry] = useState(0);
+  const imageRetryTimerRef = useRef<number | null>(null);
   const [kenBurnsAnim, setKenBurnsAnim] = useState<KenBurnsAnim | null>(null);
-  const prevStillRef = useRef<StillSlide | null>(null);
   const crossfadeClearRef = useRef<number | null>(null);
 
   const timerRef = useRef<number | null>(null);
@@ -321,10 +305,11 @@ export function ScreenCastPlayerPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const indexRef = useRef(0);
   const itemsRef = useRef<ScreenCastPublicItemDto[]>([]);
-  const preloadRef = useRef<HTMLImageElement | null>(null);
+  const activeConfigRef = useRef<ScreenCastPublicConfigDto | null>(null);
+  const configRequestRef = useRef<Promise<ScreenCastPublicConfigDto> | null>(null);
   const pendingConfigRef = useRef<ScreenCastPublicConfigDto | null>(null);
   const pendingGoRef = useRef<PlayGoPayload | null>(null);
-  const joinClockRef = useRef<PlaylistClock | null>(null);
+  const expectedPlaylistRef = useRef<string | null>(null);
   const waitingGoRef = useRef(false);
   const readyForGoRef = useRef(false);
   const syncIdRef = useRef<string | null>(null);
@@ -334,28 +319,16 @@ export function ScreenCastPlayerPage() {
   const clockOffsetRef = useRef(0);
   const bestRttRef = useRef(Number.POSITIVE_INFINITY);
   const syncTokenRef = useRef(0);
-  const videoUrlRef = useRef<string | null>(null);
   const lastGoSyncRef = useRef<string | null>(null);
   const playAtTimerRef = useRef<number | null>(null);
-  const scheduledPlayKeyRef = useRef<string | null>(null);
   const toastIdRef = useRef(0);
-  const cachedUrlsRef = useRef<Set<string>>(new Set());
   const socketWasConnectedRef = useRef(false);
   /** True only while a clip is genuinely decoding — a held slot must not
    * freeze the shared timeline. */
   const videoPlaybackActiveRef = useRef(false);
   const videoHoldingRef = useRef(false);
-  /** Last still shown, reused as the backdrop while a video slot is held. */
-  const lastStillUrlRef = useRef<string | null>(null);
-  /** mediaUrl -> timestamp until which the clip is not offered for playback. */
-  const holdCooldownRef = useRef<Map<string, number>>(new Map());
+  const mediaErrorRef = useRef<string | null>(null);
   const stallCountRef = useRef(0);
-  const heldCountRef = useRef(0);
-  const preloadDoneRef = useRef(false);
-  const holdRecheckRef = useRef<number | null>(null);
-  /** Videos every connected screen in this playlist already has locally. */
-  const playableUrlsRef = useRef<string[]>([]);
-  const playableKnownRef = useRef(false);
   /**
    * Local still/GIF progress for sibling desync checks. Video uses
    * `HTMLVideoElement.currentTime`; stills had `mediaTimeMs: null`, so the
@@ -365,59 +338,17 @@ export function ScreenCastPlayerPage() {
    */
   const stillShownAtPerfRef = useRef<number | null>(null);
   const stillEntryOffsetMsRef = useRef(0);
-  /** When holdForSync / waitingGo started — drives stuck-sync recovery. */
-  const syncStuckSinceRef = useRef<number | null>(null);
 
   const nowServer = useCallback(() => Date.now() + clockOffsetRef.current, []);
-
-  /** Prefer the wall clock from join/heartbeat, then the epoch already in use. */
-  const sharedClockPayload = useCallback((): PlayGoPayload | null => {
-    const join = joinClockRef.current;
-    if (join?.epochMs) {
-      return {
-        syncId: join.syncId,
-        epochMs: join.epochMs,
-        durationsMs: join.durationsMs,
-        serverNow: nowServer(),
-      };
-    }
-    if (epochMsRef.current != null) {
-      return {
-        syncId: syncIdRef.current ?? undefined,
-        epochMs: epochMsRef.current,
-        durationsMs: durationsRef.current.length
-          ? durationsRef.current
-          : localDurationsRef.current,
-        serverNow: nowServer(),
-      };
-    }
-    return null;
-  }, [nowServer]);
 
   const setHold = useCallback((holding: boolean) => {
     videoHoldingRef.current = holding;
     setVideoHolding(holding);
   }, []);
 
-  useEffect(() => {
-    syncingRef.current = syncing;
-  }, [syncing]);
-
-  /**
-   * Backdrop for a held video slot. Right after a boot nothing has been shown
-   * yet, so fall back to the nearest still before this slot instead of leaving
-   * the panel black.
-  */
-  const holdFrameFor = useCallback((slotIndex: number): string | null => {
-    if (lastStillUrlRef.current) return lastStillUrlRef.current;
-    const items = itemsRef.current;
-    for (let back = 1; back <= items.length; back++) {
-      const entry = items[(slotIndex - back + items.length * 2) % items.length];
-      if (entry?.mediaType === 'image' || entry?.mediaType === 'gif') {
-        return screenCastOfflineMediaUrl(entry.mediaUrl);
-      }
-    }
-    return null;
+  const reportMediaError = useCallback((message: string | null) => {
+    mediaErrorRef.current = message;
+    setMediaError(message);
   }, []);
 
   const kioskToast = useCallback(
@@ -430,40 +361,6 @@ export function ScreenCastPlayerPage() {
       }, TOAST_TTL_MS);
     },
     [isPreview],
-  );
-
-  const cachePlaylistInBackground = useCallback(
-    (data: ScreenCastPublicConfigDto) => {
-      if (isPreview || data.empty || data.items.length === 0) return;
-      const urls = data.items.map((item) => item.mediaUrl);
-      const prev = cachedUrlsRef.current;
-      const isNew = urls.some((url) => !prev.has(url));
-      if (isNew) {
-        releaseUnusedVideoBlobs(urls);
-        preloadDoneRef.current = false;
-      }
-      if (prev.size > 0 && isNew) {
-        kioskToast('Nuevo ítem — actualizando caché', 'info');
-      }
-      void cacheScreenCastPlaylist(screenKey, data).then((result) => {
-        cachedUrlsRef.current = new Set(urls);
-        if (result.downloaded > 0) {
-          kioskToast(
-            result.downloaded === 1
-              ? '1 imagen en caché'
-              : `${result.downloaded} imágenes en caché`,
-            'ok',
-          );
-        }
-        if (result.failed > 0) {
-          kioskToast(
-            `No se pudo cachear ${result.failed} medio${result.failed === 1 ? '' : 's'}`,
-            'warn',
-          );
-        }
-      });
-    },
-    [isPreview, kioskToast, screenKey],
   );
 
   const applyClockOffset = useCallback((serverNow: number | undefined, sentAt: number) => {
@@ -501,19 +398,12 @@ export function ScreenCastPlayerPage() {
     }
   }, []);
 
-  const clearHoldRecheck = useCallback(() => {
-    if (holdRecheckRef.current != null) {
-      window.clearInterval(holdRecheckRef.current);
-      holdRecheckRef.current = null;
-    }
-  }, []);
-
   const cleanupMedia = useCallback(() => {
     clearTimer();
     clearPlayAtTimer();
-    clearHoldRecheck();
+    if (crossfadeClearRef.current != null) window.clearTimeout(crossfadeClearRef.current);
     destroyVideo(videoRef.current);
-  }, [clearTimer, clearPlayAtTimer, clearHoldRecheck]);
+  }, [clearTimer, clearPlayAtTimer]);
 
   const advance = useCallback(() => {
     const len = itemsRef.current.length;
@@ -521,74 +411,6 @@ export function ScreenCastPlayerPage() {
     const next = (indexRef.current + 1) % len;
     indexRef.current = next;
     setIndex(next);
-  }, []);
-
-  const holdForSync = useCallback(() => {
-    syncingRef.current = true;
-    syncStuckSinceRef.current = Date.now();
-    setSyncing(true);
-    setLoaderHint('Sincronizando…');
-    setVideoCovered(true);
-  }, []);
-
-  /**
-   * A slow kiosk link cannot feed a <video> element and the background
-   * download at the same time — both starve, which is what makes a clip die a
-   * couple of seconds in. So a video only plays once the whole file is local.
-   * Returns null when the slot has to be held instead of played.
-   */
-  const resolveVideoPlayback = useCallback(
-    (
-      item: ScreenCastPublicItemDto,
-    ): { url: string; local: boolean } | null => {
-      const local = cachedVideoUrl(item.mediaUrl);
-      if (local) {
-        // Until the server reports the group's intersection, this screen
-        // decides alone. After that, a clip only plays when every TV has it.
-        if (
-          playableKnownRef.current &&
-          !playableUrlsRef.current.includes(item.mediaUrl)
-        ) {
-          return null;
-        }
-        return { url: local, local: true };
-      }
-      const cooldownUntil = holdCooldownRef.current.get(item.mediaUrl) ?? 0;
-      if (Date.now() < cooldownUntil) return null;
-      // No local copy will ever land (not proxyable, or the download keeps
-      // failing): streaming is the only way this clip is ever seen.
-      if (isVideoStreamOnly(item.mediaUrl)) {
-        if (navigator.onLine === false) return null;
-        return { url: item.mediaUrl, local: false };
-      }
-      // Holding needs something to hold on. A playlist without a single still
-      // would go black instead, and a rough clip beats a dead screen.
-      const hasStill = itemsRef.current.some(
-        (entry) => entry.mediaType === 'image' || entry.mediaType === 'gif',
-      );
-      if (!hasStill) return { url: item.mediaUrl, local: false };
-      return null;
-    },
-    [],
-  );
-
-  const localUrlsForReport = useCallback(() => {
-    return readyVideoUrls(
-      itemsRef.current
-        .filter((entry) => entry.mediaType === 'video')
-        .map((entry) => entry.mediaUrl),
-    );
-  }, []);
-
-  const applyPlayableUrls = useCallback((urls: string[] | undefined) => {
-    if (!urls) return;
-    const next = [...urls];
-    const wasKnown = playableKnownRef.current;
-    const prev = playableUrlsRef.current;
-    playableUrlsRef.current = next;
-    playableKnownRef.current = true;
-    if (wasKnown && sameUrlSet(prev, next)) return;
-    if (videoHoldingRef.current) setPlaybackGen((g) => g + 1);
   }, []);
 
   const scheduleVideoPlay = useCallback(
@@ -601,8 +423,6 @@ export function ScreenCastPlayerPage() {
         (video.ended || video.currentTime > 0.25);
       if (needsRewind) reloadVideoSource(video, url);
       else primeVideoSrc(video, url);
-      videoUrlRef.current = url;
-      scheduledPlayKeyRef.current = `${url}@${epochMs ?? 'now'}`;
       clearPlayAtTimer();
       const start = () => {
         playAtTimerRef.current = null;
@@ -623,37 +443,41 @@ export function ScreenCastPlayerPage() {
 
   const applyConfig = useCallback(
     (data: ScreenCastPublicConfigDto, startIndex: number) => {
-      pendingConfigRef.current = data;
+      activeConfigRef.current = data;
       itemsRef.current = data.items;
       indexRef.current = startIndex;
-      syncStuckSinceRef.current = null;
       setConfig(data);
       setIndex(startIndex);
       setError('');
       setLoading(false);
-      setSyncing(false);
-      cachePlaylistInBackground(data);
     },
-    [cachePlaylistInBackground],
+    [],
   );
 
+  const clearSync = useCallback(() => {
+    waitingGoRef.current = false;
+    readyForGoRef.current = false;
+    expectedPlaylistRef.current = null;
+    pendingConfigRef.current = null;
+    pendingGoRef.current = null;
+    clearGoFallback();
+  }, [clearGoFallback]);
+
   const applyGo = useCallback(
-    (payload: PlayGoPayload) => {
-      const data = pendingConfigRef.current;
-      if (!data) {
-        pendingGoRef.current = payload;
+    (payload: PlayGoPayload, data: ScreenCastPublicConfigDto) => {
+      if (payload.playlistId != null && payload.playlistId !== data.playlistId) {
         return;
       }
-      if (payload.syncId && syncIdRef.current && payload.syncId !== syncIdRef.current) {
-        return;
-      }
-      waitingGoRef.current = false;
-      syncStuckSinceRef.current = null;
-      clearGoFallback();
-      pendingGoRef.current = null;
-      readyForGoRef.current = false;
+      const previous = activeConfigRef.current;
+      const sameSession =
+        payload.syncId === lastGoSyncRef.current &&
+        payload.epochMs === epochMsRef.current &&
+        configMatches(previous, data);
+      clearSync();
+      syncIdRef.current = payload.syncId ?? null;
+      lastGoSyncRef.current = syncIdRef.current;
       applyClockOffset(payload.serverNow, Date.now());
-      applyPlayableUrls(payload.playableUrls);
+      localDurationsRef.current = resolveDurations(data.items, undefined, undefined);
       const durations = resolveDurations(
         data.items,
         payload.durationsMs,
@@ -661,402 +485,196 @@ export function ScreenCastPlayerPage() {
       );
       durationsRef.current = durations;
       epochMsRef.current = payload.epochMs;
-      itemsRef.current = data.items;
+      if (sameSession) return;
 
-      const sameSession =
-        !!payload.syncId && payload.syncId === lastGoSyncRef.current;
-      if (sameSession) {
-        setSyncing(false);
-        setLoading(false);
-        return;
-      }
-      lastGoSyncRef.current = payload.syncId ?? lastGoSyncRef.current;
-
-      const pos = positionAt(durations, payload.epochMs, nowServer());
-      const nextIndex = pos?.index ?? 0;
-      indexRef.current = nextIndex;
-      setConfig(data);
-      setIndex(nextIndex);
-      setError('');
-      setLoading(false);
-      setSyncing(false);
-      setVideoCovered(true);
-      setLoaderHint('Arrancando…');
-
-      // The playback effect owns the start: it is the only place that knows
-      // whether this clip has a local copy or the slot has to be held.
-      scheduledPlayKeyRef.current = null;
+      const position = positionAt(durations, payload.epochMs, nowServer());
       clearPlayAtTimer();
-      setPlaybackGen((g) => g + 1);
-      kioskToast('Pantalla sincronizada', 'ok');
-      cachePlaylistInBackground(data);
+      applyConfig(data, position?.index ?? 0);
+      setPlaybackGen((generation) => generation + 1);
     },
-    [
-      applyClockOffset,
-      applyPlayableUrls,
-      cachePlaylistInBackground,
-      clearGoFallback,
-      clearPlayAtTimer,
-      kioskToast,
-      nowServer,
-    ],
+    [applyClockOffset, applyConfig, clearPlayAtTimer, clearSync, nowServer],
   );
 
-  const fetchConfig = useCallback(async () => {
-    if (!screenKey) {
-      throw new Error('Falta el parámetro id en la URL');
-    }
-    const cached = await readCachedScreenCastConfig(screenKey);
-    const restoreLocalVideos = async (data: ScreenCastPublicConfigDto) => {
-      if (isPreview) return;
-      await restoreCachedVideoBlobUrls(
-        data.items
-          .filter((item) => item.mediaType === 'video')
-          .map((item) => item.mediaUrl),
-      );
-    };
-    // navigator.onLine=false is authoritative enough to avoid a request that
-    // can only fail. When it is true we still try the API because some TVs do
-    // not update the flag reliably; any failure falls back to the local copy.
-    if (navigator.onLine === false && cached) {
-      await restoreLocalVideos(cached);
-      pendingConfigRef.current = cached;
-      return cached;
-    }
-    try {
-      const controller =
-        typeof AbortController === 'undefined' ? null : new AbortController();
-      let timeout = 0;
-      try {
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          timeout = window.setTimeout(() => {
-            controller?.abort();
-            reject(new Error('Tiempo de espera agotado'));
-          }, CONFIG_NETWORK_TIMEOUT_MS);
-        });
-        const data = await Promise.race([
-          api.getScreenCastPublicConfig(screenKey, controller?.signal),
-          timeoutPromise,
-        ]);
-        await restoreLocalVideos(data);
-        pendingConfigRef.current = data;
-        void cacheScreenCastConfig(screenKey, data);
-        return data;
-      } finally {
-        window.clearTimeout(timeout);
-      }
-    } catch (error) {
-      if (cached) {
-        await restoreLocalVideos(cached);
-        pendingConfigRef.current = cached;
-        return cached;
-      }
-      throw error;
-    }
-  }, [isPreview, screenKey]);
+  const fetchConfig = useCallback((force = false) => {
+    if (!force && configRequestRef.current) return configRequestRef.current;
 
-  /**
-   * Re-enter the wall timeline from a known group clock. Never invents a solo
-   * epoch — that would desync siblings sharing the playlist.
-   */
-  const recoverWithSharedClock = useCallback(
-    async (
-      clock?: PlaylistClock | null,
-      playableUrls?: string[],
-      serverNow?: number,
-    ) => {
-      const fromJoin = clock?.epochMs
-        ? {
-            syncId: clock.syncId,
-            epochMs: clock.epochMs,
-            durationsMs: clock.durationsMs,
-            playableUrls,
-            serverNow: serverNow ?? nowServer(),
-          }
-        : null;
-      const payload = fromJoin ?? sharedClockPayload();
-      if (!payload) return false;
-      if (playableUrls) payload.playableUrls = playableUrls;
-      try {
-        let data = pendingConfigRef.current;
-        if (!data || data.empty) {
-          data = await fetchConfig();
-          pendingConfigRef.current = data;
-        }
-        if (data.empty) {
-          waitingGoRef.current = false;
-          syncStuckSinceRef.current = null;
-          clearGoFallback();
-          epochMsRef.current = null;
-          applyConfig(data, 0);
-          return true;
-        }
-        // Align to the group's syncId before applyGo so a stale waitingGo
-        // from an older barrier cannot reject the live wall clock.
-        if (payload.syncId) syncIdRef.current = payload.syncId;
-        applyGo(payload);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    [
-      applyConfig,
-      applyGo,
-      clearGoFallback,
-      fetchConfig,
-      nowServer,
-      sharedClockPayload,
-    ],
-  );
+    const controller = typeof AbortController === 'undefined'
+      ? null
+      : new AbortController();
+    let timeout = 0;
+    const deadline = new Promise<never>((_, reject) => {
+      timeout = window.setTimeout(() => {
+        controller?.abort();
+        reject(new Error('Tiempo de espera agotado'));
+      }, CONFIG_NETWORK_TIMEOUT_MS);
+    });
+    const request = Promise.race([
+      api.getScreenCastPublicConfig(screenKey, controller?.signal),
+      deadline,
+    ]).finally(() => {
+      window.clearTimeout(timeout);
+      if (configRequestRef.current === request) configRequestRef.current = null;
+    });
+    configRequestRef.current = request;
+    return request;
+  }, [screenKey]);
 
   const emitReady = useCallback(
     (syncId: string | null, playlistId: string | null, durationsMs: number[]) => {
       if (isPreview) return;
       const socket = socketRef.current;
       if (!socket?.connected || !screenKey) return;
-      socket.emit('ready', {
-        screenKey,
-        syncId,
-        playlistId,
-        durationsMs,
-        localUrls: localUrlsForReport(),
-      });
+      socket.emit('ready', { screenKey, syncId, playlistId, durationsMs });
     },
-    [isPreview, localUrlsForReport, screenKey],
+    [isPreview, screenKey],
   );
 
-  /**
-   * Decode the item we are about to show. Videos are only warmed from a local
-   * copy — reading a streamed clip here just to report ready burns the same
-   * bandwidth the background download needs, and delays the barrier by seconds.
-   */
-  const warmupStartItem = useCallback(
-    async (item: ScreenCastPublicItemDto | undefined) => {
-      if (!item) return;
-      if (item.mediaType !== 'video') {
-        await warmupItem(
-          { ...item, mediaUrl: screenCastOfflineMediaUrl(item.mediaUrl) },
-          MEASURE_TIMEOUT_MS,
-          null,
-        );
-        return;
-      }
-      const resolved = resolveVideoPlayback(item);
-      if (!resolved?.local) return;
-      await warmupItem(
-        { ...item, mediaUrl: resolved.url },
-        MEASURE_TIMEOUT_MS,
-        videoRef.current,
-      );
-      videoUrlRef.current = resolved.url;
-    },
-    [resolveVideoPlayback],
-  );
+  const applyWithoutClock = useCallback((data: ScreenCastPublicConfigDto, ready = true) => {
+    clearSync();
+    epochMsRef.current = null;
+    syncIdRef.current = null;
+    lastGoSyncRef.current = null;
+    const durations = resolveDurations(data.items, undefined, undefined);
+    localDurationsRef.current = durations;
+    durationsRef.current = durations;
+    applyConfig(data, 0);
+    if (ready && !data.empty) emitReady(null, data.playlistId, durations);
+  }, [applyConfig, clearSync, emitReady]);
 
-  const prepareAndReady = useCallback(
-    async (data: ScreenCastPublicConfigDto, syncId: string | null) => {
-      if (data.empty || data.items.length === 0) {
-        epochMsRef.current = null;
-        applyConfig(data, 0);
-        return;
-      }
-      const durations = await measureAllDurations(data.items, MEASURE_TIMEOUT_MS);
-      localDurationsRef.current = durations;
-      const pos =
-        epochMsRef.current != null
-          ? positionAt(durations, epochMsRef.current, nowServer())
-          : null;
-      await warmupStartItem(data.items[pos?.index ?? 0]);
-      emitReady(syncId, data.playlistId, durations);
-    },
-    [applyConfig, emitReady, nowServer, warmupStartItem],
-  );
-
-  const loadConfigImmediate = useCallback(async () => {
+  const refreshConfig = useCallback(async (clock?: PlaylistClock | null) => {
     if (!screenKey) {
       setError('Falta el parámetro id en la URL');
       setLoading(false);
-      return;
+      return false;
     }
+    const token = syncTokenRef.current;
     try {
       const data = await fetchConfig();
-      const joinClock = joinClockRef.current;
-      if (joinClock?.epochMs && !isPreview && !data.empty) {
-        const durations = await measureAllDurations(
-          data.items,
-          MEASURE_TIMEOUT_MS,
-        );
-        localDurationsRef.current = durations;
-        applyGo({
-          syncId: joinClock.syncId,
-          epochMs: joinClock.epochMs,
-          durationsMs: joinClock.durationsMs,
-          serverNow: nowServer(),
-        });
+      if (token !== syncTokenRef.current || waitingGoRef.current) return true;
+
+      const active = activeConfigRef.current;
+      const unchanged = configMatches(active, data);
+      if (!unchanged && !isPreview) void cacheScreenCastConfig(screenKey, data);
+      // New servers identify the playlist that owns an epoch. Legacy join
+      // clocks are usable on initial load or when content already matches.
+      const matchingClock = clock && (
+        clock.playlistId == null
+          ? !active || unchanged
+          : clock.playlistId === data.playlistId
+      );
+      if (!data.empty && matchingClock) {
+        applyGo(clock, data);
+      } else if (!unchanged) {
+        applyWithoutClock(data);
+      } else if (clock === null && !data.empty) {
+        // The first HTTP load can finish before the socket joins. Let the
+        // server establish a shared clock once the screen has registered.
+        emitReady(null, data.playlistId, durationsRef.current);
+      }
+      return true;
+    } catch (failure) {
+      if (token !== syncTokenRef.current || waitingGoRef.current) return false;
+      if (
+        failure instanceof ApiRequestError &&
+        failure.status >= 400 && failure.status < 500 &&
+        failure.status !== 408 && failure.status !== 429
+      ) {
+        activeConfigRef.current = null;
+        itemsRef.current = [];
+        epochMsRef.current = null;
+        setConfig(null);
+        setError(failure.message);
+        setLoading(false);
+        if (!isPreview) void clearCachedScreenCastConfig(screenKey);
+        return false;
+      }
+      if (!activeConfigRef.current && !isPreview) {
+        const cached = await readCachedScreenCastConfig(screenKey);
+        if (token !== syncTokenRef.current || waitingGoRef.current) return false;
+        if (cached && !activeConfigRef.current) applyWithoutClock(cached, false);
+      }
+      if (!activeConfigRef.current) {
+        setError(failure instanceof Error ? failure.message : 'Error al cargar contenido');
+        setLoading(false);
+      }
+      return false;
+    }
+  }, [applyGo, applyWithoutClock, emitReady, fetchConfig, isPreview, screenKey]);
+
+  const handleSync = useCallback(async (payload: PlaylistSyncPayload) => {
+    if (!screenKey) return;
+
+    // A newer server message invalidates any in-flight GET or ready callback.
+    const token = ++syncTokenRef.current;
+    clearSync();
+    applyClockOffset(payload.serverNow, Date.now());
+    waitingGoRef.current = true;
+    syncIdRef.current = payload.syncId ?? null;
+    expectedPlaylistRef.current = payload.playlistId ?? null;
+
+    try {
+      const data = await fetchConfig(true);
+      if (token !== syncTokenRef.current) return;
+      if (payload.playlistId !== undefined && data.playlistId !== payload.playlistId) {
+        // A schedule boundary can supersede this event while GET is in flight.
+        // Never acknowledge a different playlist with this event's sync ID.
+        clearSync();
+        void refreshConfig();
         return;
       }
-      applyConfig(data, 0);
-      if (!isPreview && !data.empty) {
-        void prepareAndReady(data, null);
+      if (!configMatches(activeConfigRef.current, data) && !isPreview) {
+        void cacheScreenCastConfig(screenKey, data);
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Error al cargar contenido');
-      setConfig(null);
-      itemsRef.current = [];
-      setLoading(false);
-      setSyncing(false);
+
+      if (data.empty || payload.empty) {
+        applyWithoutClock(data);
+        return;
+      }
+      if (payload.catchUp) {
+        if (payload.epochMs != null) {
+          applyGo({
+            syncId: payload.syncId ?? undefined,
+            playlistId: payload.playlistId ?? undefined,
+            epochMs: payload.epochMs,
+            durationsMs: payload.durationsMs,
+          }, data);
+        } else {
+          applyWithoutClock(data);
+        }
+        return;
+      }
+
+      pendingConfigRef.current = data;
+      const durations = resolveDurations(data.items, undefined, undefined);
+      readyForGoRef.current = true;
+      goFallbackRef.current = window.setTimeout(() => {
+        if (token !== syncTokenRef.current || !waitingGoRef.current) return;
+        // A failed barrier cannot indefinitely block a working media origin.
+        applyWithoutClock(data);
+      }, CLIENT_GO_FALLBACK_MS);
+      emitReady(payload.syncId ?? null, data.playlistId, durations);
+
+      const go = pendingGoRef.current;
+      if (go) applyGo(go, data);
+    } catch (failure) {
+      if (token !== syncTokenRef.current) return;
+      clearSync();
+      if (!activeConfigRef.current) {
+        setError(failure instanceof Error ? failure.message : 'Error al cargar contenido');
+        setLoading(false);
+      }
     }
   }, [
-    screenKey,
-    fetchConfig,
-    applyConfig,
+    applyClockOffset,
     applyGo,
+    applyWithoutClock,
+    clearSync,
+    emitReady,
+    fetchConfig,
+    refreshConfig,
     isPreview,
-    prepareAndReady,
-    nowServer,
+    screenKey,
   ]);
-
-  const handleSync = useCallback(
-    async (payload: PlaylistSyncPayload) => {
-      if (!screenKey) return;
-      const token = ++syncTokenRef.current;
-      applyClockOffset(payload.serverNow, Date.now());
-      applyPlayableUrls(payload.playableUrls);
-      syncIdRef.current = payload.syncId ?? null;
-      pendingGoRef.current = null;
-      readyForGoRef.current = false;
-      if (!payload.catchUp && !payload.empty) {
-        lastGoSyncRef.current = null;
-        scheduledPlayKeyRef.current = null;
-        clearPlayAtTimer();
-      }
-
-      if (payload.empty) {
-        waitingGoRef.current = false;
-        clearGoFallback();
-        setSyncing(false);
-        try {
-          const data = await fetchConfig();
-          if (token !== syncTokenRef.current) return;
-          epochMsRef.current = null;
-          applyConfig(data, 0);
-        } catch (e) {
-          if (token !== syncTokenRef.current) return;
-          setError(e instanceof Error ? e.message : 'Error al cargar contenido');
-          setLoading(false);
-          setSyncing(false);
-        }
-        return;
-      }
-
-      if (payload.catchUp) {
-        waitingGoRef.current = false;
-        holdForSync();
-        try {
-          const data = await fetchConfig();
-          if (token !== syncTokenRef.current) return;
-          pendingConfigRef.current = data;
-          if (data.empty) {
-            epochMsRef.current = null;
-            applyConfig(data, 0);
-            return;
-          }
-          const durations = await measureAllDurations(
-            data.items,
-            MEASURE_TIMEOUT_MS,
-          );
-          if (token !== syncTokenRef.current) return;
-          localDurationsRef.current = durations;
-          if (payload.epochMs) {
-            const pos = positionAt(durations, payload.epochMs, nowServer());
-            await warmupStartItem(data.items[pos?.index ?? 0]);
-            if (token !== syncTokenRef.current) return;
-            applyGo({
-              syncId: payload.syncId ?? undefined,
-              playlistId: payload.playlistId ?? data.playlistId ?? undefined,
-              epochMs: payload.epochMs,
-              durationsMs: payload.durationsMs?.length
-                ? payload.durationsMs
-                : durations,
-              serverNow: payload.serverNow,
-            });
-            return;
-          }
-          applyConfig(data, 0);
-          emitReady(null, data.playlistId, durations);
-        } catch (e) {
-          if (token !== syncTokenRef.current) return;
-          setError(e instanceof Error ? e.message : 'Error al cargar contenido');
-          setLoading(false);
-          setSyncing(false);
-        }
-        return;
-      }
-
-      waitingGoRef.current = true;
-      holdForSync();
-      clearGoFallback();
-      goFallbackRef.current = window.setTimeout(() => {
-        if (!waitingGoRef.current) return;
-        // Prefer the wall clock over inventing a solo epoch that would
-        // desync siblings on the same playlist.
-        const shared = sharedClockPayload();
-        applyGo({
-          syncId: shared?.syncId ?? payload.syncId ?? undefined,
-          epochMs: shared?.epochMs ?? nowServer(),
-          durationsMs: shared?.durationsMs?.length
-            ? shared.durationsMs
-            : localDurationsRef.current,
-          serverNow: nowServer(),
-        });
-      }, CLIENT_GO_FALLBACK_MS);
-
-      try {
-        const data = await fetchConfig();
-        if (token !== syncTokenRef.current) return;
-        pendingConfigRef.current = data;
-
-        if (data.empty) {
-          waitingGoRef.current = false;
-          clearGoFallback();
-          epochMsRef.current = null;
-          applyConfig(data, 0);
-          return;
-        }
-
-        await prepareAndReady(data, payload.syncId ?? null);
-        if (token !== syncTokenRef.current) return;
-        readyForGoRef.current = true;
-        if (pendingGoRef.current) {
-          applyGo(pendingGoRef.current);
-        }
-      } catch (e) {
-        if (token !== syncTokenRef.current) return;
-        waitingGoRef.current = false;
-        clearGoFallback();
-        setError(e instanceof Error ? e.message : 'Error al cargar contenido');
-        setLoading(false);
-        setSyncing(false);
-      }
-    },
-    [
-      screenKey,
-      applyClockOffset,
-      applyPlayableUrls,
-      fetchConfig,
-      applyConfig,
-      applyGo,
-      clearGoFallback,
-      nowServer,
-      prepareAndReady,
-      emitReady,
-      holdForSync,
-      clearPlayAtTimer,
-      sharedClockPayload,
-      warmupStartItem,
-    ],
-  );
 
   useLayoutEffect(() => {
     document.documentElement.classList.add(KIOSK_CLASS);
@@ -1089,11 +707,31 @@ export function ScreenCastPlayerPage() {
   }, []);
 
   useEffect(() => {
-    // Never make cached playback wait for the worker's network update check.
-    // Explicit CacheStorage reads make both operations safe in parallel.
-    void registerScreenCastServiceWorker();
-    void loadConfigImmediate();
-  }, [loadConfigImmediate]);
+    if (!screenKey) {
+      void refreshConfig();
+      return;
+    }
+    let active = true;
+    let timer: number;
+    const check = async () => {
+      const healthy = await refreshConfig();
+      if (active) {
+        timer = window.setTimeout(check, healthy ? CONFIG_REFRESH_MS : CONFIG_RETRY_MS);
+      }
+    };
+    const recheck = () => {
+      if (document.visibilityState === 'visible') void refreshConfig();
+    };
+    void check();
+    window.addEventListener('online', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener('online', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, [refreshConfig, screenKey]);
 
   useEffect(() => {
     if (isPreview) return;
@@ -1106,60 +744,6 @@ export function ScreenCastPlayerPage() {
   }, [isPreview]);
 
   /**
-   * One file at a time, always starting from the clip the playlist is about to
-   * reach. Parallel transfers starve each other on a kiosk link, and the queue
-   * keeps running for the life of the page so a failed download is retried
-   * instead of leaving the screen streaming forever.
-   */
-  useEffect(() => {
-    if (isPreview) return;
-    const handle = startVideoPreloadLoop({
-      getUrls: () => {
-        const items = itemsRef.current;
-        if (items.length === 0) return [];
-        const start = indexRef.current;
-        const urls: string[] = [];
-        for (let i = 0; i < items.length; i++) {
-          const entry = items[(start + i) % items.length];
-          if (entry.mediaType !== 'video') continue;
-          if (!urls.includes(entry.mediaUrl)) urls.push(entry.mediaUrl);
-        }
-        return urls;
-      },
-      onStateChange: (src: string, state: VideoCacheState) => {
-        if (state === 'ready') {
-          holdCooldownRef.current.delete(src);
-          const socket = socketRef.current;
-          if (socket?.connected && screenKey) {
-            socket.emit('local', {
-              screenKey,
-              localUrls: localUrlsForReport(),
-            });
-          }
-          const urls = itemsRef.current
-            .filter((entry) => entry.mediaType === 'video')
-            .map((entry) => entry.mediaUrl);
-          const stats = videoCacheStats(urls);
-          // One line when the whole playlist is local, not one per file.
-          if (
-            !preloadDoneRef.current &&
-            stats.total > 0 &&
-            stats.ready + stats.unavailable >= stats.total
-          ) {
-            preloadDoneRef.current = true;
-            kioskToast(`Videos listos (${stats.ready}/${stats.total})`, 'ok');
-          }
-          return;
-        }
-        if (state === 'unavailable') {
-          kioskToast('Sin copia local — video en streaming', 'warn');
-        }
-      },
-    });
-    return () => handle.stop();
-  }, [isPreview, kioskToast, localUrlsForReport, screenKey]);
-
-  /**
    * The socket has to outlive every re-render of the player. Reading the
    * handlers through a ref keeps the connection effect's dependency list down
    * to the two values that actually identify a connection, so no amount of
@@ -1169,42 +753,19 @@ export function ScreenCastPlayerPage() {
   const socketHandlersRef = useRef({
     applyClockOffset,
     applyGo,
-    applyPlayableUrls,
+    clearSync,
     handleSync,
     kioskToast,
-    clearGoFallback,
-    localUrlsForReport,
-    recoverWithSharedClock,
-    onSocketDisconnect: () => {},
+    refreshConfig,
   });
   useEffect(() => {
     socketHandlersRef.current = {
       applyClockOffset,
       applyGo,
-      applyPlayableUrls,
+      clearSync,
       handleSync,
       kioskToast,
-      clearGoFallback,
-      localUrlsForReport,
-      recoverWithSharedClock,
-      onSocketDisconnect: () => {
-        // Drop the sync cover but keep the last shared epoch so the slot
-        // clock keeps advancing offline; reconnect catch-up realigns.
-        if (!waitingGoRef.current && !syncingRef.current) return;
-        waitingGoRef.current = false;
-        syncStuckSinceRef.current = null;
-        clearGoFallback();
-        setSyncing(false);
-        setLoading(false);
-        if (
-          pendingConfigRef.current &&
-          !pendingConfigRef.current.empty &&
-          epochMsRef.current != null
-        ) {
-          setVideoCovered(false);
-          setPlaybackGen((g) => g + 1);
-        }
-      },
+      refreshConfig,
     };
   });
 
@@ -1255,10 +816,7 @@ export function ScreenCastPlayerPage() {
 
       socket.emit(
         'join',
-        {
-          screenKey,
-          localUrls: socketHandlersRef.current.localUrlsForReport(),
-        },
+        { screenKey },
         (ack: JoinAck) => {
           if (settled) return;
           settled = true;
@@ -1291,17 +849,7 @@ export function ScreenCastPlayerPage() {
             socketWasConnectedRef.current = true;
           }
           socketHandlersRef.current.applyClockOffset(ack.serverNow, sentAt);
-          socketHandlersRef.current.applyPlayableUrls(ack.playableUrls);
-          if (ack.clock?.epochMs) {
-            joinClockRef.current = ack.clock;
-            // Always re-apply the group clock — even if waitingGo was stuck
-            // from a cut sync. Inventing a solo epoch is forbidden.
-            void socketHandlersRef.current.recoverWithSharedClock(
-              ack.clock,
-              ack.playableUrls,
-              ack.serverNow,
-            );
-          }
+          void socketHandlersRef.current.refreshConfig(ack.clock ?? null);
         },
       );
     };
@@ -1311,43 +859,51 @@ export function ScreenCastPlayerPage() {
     });
 
     socket.on('disconnect', () => {
-      if (navigator.onLine !== false) {
-        socketHandlersRef.current.kioskToast('Sin conexión', 'warn');
-      }
-      socketHandlersRef.current.onSocketDisconnect();
+      clearJoinTimers();
+      syncTokenRef.current += 1;
+      socketHandlersRef.current.clearSync();
+      socketHandlersRef.current.kioskToast('Sin sincronización con el servidor', 'warn');
     });
 
     socket.on('playlist:sync', (payload: PlaylistSyncPayload) => {
       void socketHandlersRef.current.handleSync(payload ?? {});
     });
 
+    socket.on('playlist:updated', () => {
+      void socketHandlersRef.current.refreshConfig();
+    });
+
     socket.on('play:go', (payload: PlayGoPayload) => {
       if (!payload?.epochMs) return;
-      if (payload.syncId && syncIdRef.current && payload.syncId !== syncIdRef.current) {
+      if (payload.syncId && syncIdRef.current && payload.syncId !== syncIdRef.current) return;
+
+      if (waitingGoRef.current) {
+        if (
+          payload.playlistId != null &&
+          expectedPlaylistRef.current != null &&
+          payload.playlistId !== expectedPlaylistRef.current
+        ) return;
+        pendingGoRef.current = payload;
+        const pending = pendingConfigRef.current;
+        if (pending && readyForGoRef.current) {
+          socketHandlersRef.current.applyGo(payload, pending);
+        }
         return;
       }
-      socketHandlersRef.current.applyClockOffset(payload.serverNow, Date.now());
-      socketHandlersRef.current.applyPlayableUrls(payload.playableUrls);
-      pendingGoRef.current = payload;
-      if (waitingGoRef.current && !readyForGoRef.current) return;
-      socketHandlersRef.current.applyGo(payload);
+
+      const active = activeConfigRef.current;
+      if (active && !active.empty) {
+        socketHandlersRef.current.applyGo(payload, active);
+      }
     });
 
     socket.on('play:tick', (payload: PlayGoPayload) => {
-      socketHandlersRef.current.applyPlayableUrls(payload?.playableUrls);
-      if (!payload?.epochMs) return;
-      if (
-        payload.syncId &&
-        syncIdRef.current &&
-        payload.syncId !== syncIdRef.current
-      ) {
-        return;
-      }
+      const active = activeConfigRef.current;
+      if (!active || !payload?.epochMs || waitingGoRef.current) return;
+      if (payload.playlistId != null && payload.playlistId !== active.playlistId) return;
+      if (payload.syncId && syncIdRef.current && payload.syncId !== syncIdRef.current) return;
+
       socketHandlersRef.current.applyClockOffset(payload.serverNow, Date.now());
-      if (waitingGoRef.current) {
-        // Never replace a pending play:go with a tick from the previous clock.
-        return;
-      }
       if (payload.durationsMs?.length) {
         durationsRef.current = resolveDurations(
           itemsRef.current,
@@ -1363,28 +919,17 @@ export function ScreenCastPlayerPage() {
       const sentAt = Date.now();
       socket.emit(
         'heartbeat',
-        { screenKey, localUrls: socketHandlersRef.current.localUrlsForReport() },
+        { screenKey },
         (ack: JoinAck) => {
           socketHandlersRef.current.applyClockOffset(ack?.serverNow, sentAt);
-          socketHandlersRef.current.applyPlayableUrls(ack?.playableUrls);
-          if (ack?.clock?.epochMs) {
-            joinClockRef.current = ack.clock;
-            if (waitingGoRef.current || syncingRef.current) {
-              void socketHandlersRef.current.recoverWithSharedClock(
-                ack.clock,
-                ack.playableUrls,
-                ack.serverNow,
-              );
-              return;
-            }
-            epochMsRef.current = ack.clock.epochMs;
-            if (ack.clock.durationsMs?.length) {
-              durationsRef.current = resolveDurations(
-                itemsRef.current,
-                ack.clock.durationsMs,
-                localDurationsRef.current,
-              );
-            }
+          if (!ack?.clock?.epochMs) return;
+          const active = activeConfigRef.current;
+          if (
+            !active ||
+            (ack.clock.playlistId != null && active.playlistId !== ack.clock.playlistId) ||
+            (ack.clock.syncId !== syncIdRef.current && !waitingGoRef.current)
+          ) {
+            void socketHandlersRef.current.refreshConfig(ack.clock);
           }
         },
       );
@@ -1399,7 +944,7 @@ export function ScreenCastPlayerPage() {
         window.clearInterval(heartbeatRef.current);
         heartbeatRef.current = null;
       }
-      socketHandlersRef.current.clearGoFallback();
+      socketHandlersRef.current.clearSync();
       socket.removeAllListeners();
       socket.disconnect();
       socketRef.current = null;
@@ -1412,7 +957,7 @@ export function ScreenCastPlayerPage() {
       const socket = socketRef.current;
       if (!socket?.connected || !screenKey) return;
       const holding =
-        videoHoldingRef.current || syncingRef.current || waitingGoRef.current;
+        videoHoldingRef.current || waitingGoRef.current || mediaErrorRef.current !== null;
       const video = videoRef.current;
       let mediaTimeMs: number | null = null;
       if (!holding) {
@@ -1445,7 +990,7 @@ export function ScreenCastPlayerPage() {
         screenKey,
         index: payload.index,
         total: payload.total,
-        lastError: payload.lastError ?? null,
+        lastError: payload.lastError ?? mediaErrorRef.current,
         mediaTimeMs,
         holding,
       });
@@ -1481,373 +1026,176 @@ export function ScreenCastPlayerPage() {
 
   useEffect(() => {
     clearTimer();
-    clearHoldRecheck();
+    clearPlayAtTimer();
 
     const items = itemsRef.current;
     const item = items[index];
     if (!item || !config || config.empty) {
       videoPlaybackActiveRef.current = false;
       setHold(false);
+      setVideoCovered(true);
       destroyVideo(videoRef.current);
-      videoUrlRef.current = null;
       emitStatus({ index: 0, total: 0 });
-      return () => {
-        clearTimer();
-        destroyVideo(videoRef.current);
-        videoUrlRef.current = null;
-      };
-    }
-
-    emitStatus({ index, total: items.length });
-    window.scrollTo(0, 0);
-
-    const nextItem = items[(index + 1) % items.length];
-    if (
-      nextItem &&
-      nextItem !== item &&
-      (nextItem.mediaType === 'image' || nextItem.mediaType === 'gif')
-    ) {
-      const pre = new Image();
-      preloadRef.current = pre;
-      pre.src = screenCastOfflineMediaUrl(nextItem.mediaUrl);
+      return;
     }
 
     const epoch = epochMsRef.current;
-    let remainingMs = item.durationMs || 10_000;
-    let slotOffsetMs = 0;
     const pos =
-      epoch != null ? positionAt(durationsRef.current, epoch, nowServer()) : null;
-
+      epoch == null ? null : positionAt(durationsRef.current, epoch, nowServer());
     if (pos && pos.index !== index) {
       indexRef.current = pos.index;
       setIndex(pos.index);
       return;
     }
-    if (pos) {
-      remainingMs = pos.remainingMs;
-      slotOffsetMs = pos.offsetMs;
-      if (pos.waitMs > 0) {
-        if (item.mediaType !== 'video') {
-          timerRef.current = window.setTimeout(() => {
-            setPlaybackGen((g) => g + 1);
-          }, pos.waitMs);
-          return () => {
-            clearTimer();
-          };
-        }
-        // Videos wait for the epoch inside scheduleVideoPlay, so the element
-        // is primed now and the slot guard covers the lead as well.
-        remainingMs = pos.waitMs + pos.remainingMs;
-      }
+    if (pos && pos.waitMs > 0 && item.mediaType !== 'video') {
+      timerRef.current = window.setTimeout(() => {
+        setPlaybackGen((generation) => generation + 1);
+      }, pos.waitMs);
+      return clearTimer;
     }
 
-    /** Leave this slot when the shared clock says the next one starts. */
+    const remainingMs = pos
+      ? pos.waitMs + pos.remainingMs
+      : Math.max(item.durationMs || 10_000, 1_000);
     const scheduleAdvance = () => {
       clearTimer();
       const epochNow = epochMsRef.current;
-      if (epochNow == null) {
-        timerRef.current = window.setTimeout(advance, Math.max(40, remainingMs));
-        return;
-      }
-      // Recomputed on every call: this also runs mid-slot after a clip is
-      // dropped, where the value captured at mount would overshoot.
-      const live = positionAt(durationsRef.current, epochNow, nowServer());
-      const wait = live
-        ? Math.max(40, live.waitMs + live.remainingMs)
-        : Math.max(40, remainingMs);
+      const live = epochNow == null
+        ? null
+        : positionAt(durationsRef.current, epochNow, nowServer());
+      const wait = live ? live.waitMs + live.remainingMs : remainingMs;
       timerRef.current = window.setTimeout(() => {
-        if (jumpToClock()) return;
-        // Rounding can leave us a few ms short of the boundary.
-        timerRef.current = window.setTimeout(() => {
-          if (!jumpToClock()) advance();
-        }, 150);
-      }, wait);
-    };
-
-    if (item.mediaType === 'video') {
-      stillShownAtPerfRef.current = null;
-      stillEntryOffsetMsRef.current = 0;
-      const video = videoRef.current;
-      if (!video) return;
-
-      const soloItem = items.length <= 1;
-      const resolved = resolveVideoPlayback(item);
-      const holdFrame = holdFrameFor(index);
-      // Entering a slot late cannot be corrected by seeking (currentTime is
-      // fatal on Tizen), so a clip that would be chopped at the end is better
-      // held for one pass — but only when there is a still to hold on, since
-      // a cut clip still beats a black panel.
-      const joinedLate =
-        !soloItem && slotOffsetMs > VIDEO_LATE_JOIN_MS && !!holdFrame;
-
-      /** Hand the slot back to the timeline and show the last still. */
-      const holdSlot = () => {
-        videoPlaybackActiveRef.current = false;
-        scheduledPlayKeyRef.current = null;
-        clearPlayAtTimer();
-        // Drop a streaming src so the whole link is left to the downloader.
-        if (videoUrlRef.current && !videoUrlRef.current.startsWith('blob:')) {
-          destroyVideo(video);
-          videoUrlRef.current = null;
-        } else {
-          pauseVideoQuiet(video);
-        }
-        setHoldFrameUrl(holdFrame);
-        setVideoCovered(true);
-        setHold(true);
-        scheduleAdvance();
-        clearHoldRecheck();
-        holdRecheckRef.current = window.setInterval(() => {
-          if (!resolveVideoPlayback(item)) return;
-          const epochNow = epochMsRef.current;
-          if (epochNow != null && itemsRef.current.length > 1) {
-            const live = positionAt(
-              durationsRef.current,
-              epochNow,
-              nowServer(),
-            );
-            if (live && live.offsetMs > VIDEO_LATE_JOIN_MS) return;
-          }
-          clearHoldRecheck();
-          setPlaybackGen((g) => g + 1);
-        }, HOLD_RECHECK_MS);
-      };
-
-      if (!resolved || joinedLate) {
-        heldCountRef.current += 1;
-        holdSlot();
-        return () => {
-          clearTimer();
-          clearHoldRecheck();
-        };
-      }
-
-      const src = resolved.url;
-      const isLocal = resolved.local;
-      primeVideoSrc(video, src);
-      video.loop = soloItem;
-      videoUrlRef.current = src;
-      videoPlaybackActiveRef.current = true;
-      setHold(false);
-
-      let cancelled = false;
-      let gaveUp = false;
-      const uncover = () => {
-        if (!cancelled && video.currentTime > 0.04) setVideoCovered(false);
-      };
-      // The cover only exists to hide the white first frame. If playback never
-      // reports progress, showing that frame still beats a black screen.
-      const coverTimer = window.setTimeout(() => {
-        if (!cancelled) setVideoCovered(false);
-      }, VIDEO_COVER_MAX_MS);
-
-      /**
-       * Abandon a clip that is not decoding. Freezing on a half-loaded frame
-       * for the rest of the slot is the worst possible outcome on a wall of
-       * screens, so the slot is handed back to the timeline immediately.
-       */
-      const giveUp = (reason: 'stall' | 'nostart' | 'overrun') => {
-        if (cancelled || gaveUp) return;
-        gaveUp = true;
-        if (reason === 'overrun') {
-          videoPlaybackActiveRef.current = false;
-          if (!jumpToClock()) scheduleAdvance();
-          return;
-        }
-        stallCountRef.current += 1;
-        // A local clip that simply never opened is usually a decoder hiccup,
-        // so it gets another try next lap. Everything else waits out a
-        // cooldown instead of failing on every pass.
-        if (reason === 'stall' || !isLocal) {
-          holdCooldownRef.current.set(
-            item.mediaUrl,
-            Date.now() + VIDEO_HOLD_COOLDOWN_MS,
-          );
-        }
-        if (isLocal && reason === 'stall') {
-          // Decoder stalls can be transient on Tizen. Preserve the only local
-          // copy while disconnected; with a live API it is safe to replace it.
-          destroyVideo(video);
-          videoUrlRef.current = null;
-          if (socketRef.current?.connected) {
-            void invalidateVideoBlob(item.mediaUrl);
-            kioskToast('Copia local ilegible — se descarga de nuevo', 'warn');
-          } else {
-            kioskToast('Video local pausado — se reintentará', 'warn');
-          }
-        } else if (!isLocal) {
-          kioskToast('Video sin datos — se omite este pase', 'warn');
-        }
-        holdSlot();
-      };
-
-      const onMetadata = () => {
-        if (cancelled) return;
-        const expected = item.durationMs || 0;
-        const actual = Number.isFinite(video.duration) ? video.duration * 1000 : 0;
-        // A file that is much shorter than expected is a truncated download.
-        if (expected > 0 && actual > 0 && actual < expected * 0.75) {
-          giveUp('stall');
-        }
-      };
-
-      const onEnded = () => {
-        if (cancelled) return;
-        videoPlaybackActiveRef.current = false;
-        setVideoCovered(true);
-        if (itemsRef.current.length <= 1) {
-          scheduleVideoPlay(src, null);
-          return;
-        }
         if (epochMsRef.current == null) {
           advance();
           return;
         }
-        // Let the shared timeline move us. Advancing here while the clock is
-        // still inside this item makes the drift check pull us back, which
-        // restarts the clip over and over.
-        const at = positionAt(
-          durationsRef.current,
-          epochMsRef.current,
-          nowServer(),
-        );
-        if (at && at.index !== indexRef.current) {
-          indexRef.current = at.index;
-          setIndex(at.index);
-        }
-      };
+        if (jumpToClock()) return;
+        timerRef.current = window.setTimeout(() => {
+          if (!jumpToClock() && itemsRef.current.length > 1) advance();
+        }, 150);
+      }, Math.max(40, wait));
+    };
 
-      const onError = () => {
-        if (cancelled) return;
-        emitStatus({
-          index,
-          total: items.length,
-          lastError: 'Error al reproducir video',
-        });
-        giveUp('stall');
-      };
-
-      video.addEventListener('loadedmetadata', onMetadata);
-      video.addEventListener('ended', onEnded);
-      video.addEventListener('error', onError);
-      video.addEventListener('playing', uncover);
-      video.addEventListener('timeupdate', uncover);
-
-      const slotStartedAt = Date.now();
-      let lastTime = -1;
-      let lastProgressAt = Date.now();
-      let lastNudgeAt = Date.now();
-      let playRetries = 0;
-
-      /**
-       * Tizen fires `waiting`/`stalled` inconsistently, so progress is measured
-       * off currentTime instead. The same pass catches a play() that was
-       * rejected silently and a clip running past its slot.
-       */
-      const watchdog = window.setInterval(() => {
-        if (cancelled || gaveUp) return;
-        const durationMs =
-          Number.isFinite(video.duration) && video.duration > 0
-            ? video.duration * 1000
-            : 0;
-        const budgetMs =
-          Math.max(remainingMs, durationMs) + VIDEO_END_GRACE_MS;
-        if (Date.now() - slotStartedAt > budgetMs) {
-          giveUp('overrun');
-          return;
-        }
-        if (video.ended) return;
-
-        if (video.paused) {
-          // Still holding for the coordinated start.
-          if (playAtTimerRef.current != null) return;
-          if (
-            playRetries < VIDEO_PLAY_RETRY_MAX &&
-            Date.now() - lastNudgeAt > VIDEO_PLAY_RETRY_MS
-          ) {
-            playRetries += 1;
-            lastNudgeAt = Date.now();
-            lastProgressAt = Date.now();
-            void video.play().catch(() => undefined);
-          }
-          return;
-        }
-
-        const t = video.currentTime;
-        if (t > lastTime + 0.01) {
-          lastTime = t;
-          lastProgressAt = Date.now();
-          return;
-        }
-        // Before the first frame the decoder is still opening, which is not a
-        // stall and must not cost us a healthy clip.
-        const started = lastTime > 0;
-        const limitMs = started ? VIDEO_STALL_GIVEUP_MS : VIDEO_START_GRACE_MS;
-        if (Date.now() - lastProgressAt > limitMs) {
-          giveUp(started ? 'stall' : 'nostart');
-        }
-      }, VIDEO_WATCHDOG_MS);
-
-      const alreadyPlaying =
-        videoSrcMatches(video, src) &&
-        !video.paused &&
-        !video.ended &&
-        video.currentTime > 0.05;
-      const playKey = `${src}@${epochMsRef.current ?? 'now'}`;
-
-      if (alreadyPlaying) {
-        setVideoCovered(false);
-      } else if (waitingGoRef.current) {
-        setVideoCovered(true);
-      } else if (scheduledPlayKeyRef.current !== playKey) {
-        setVideoCovered(true);
-        scheduleVideoPlay(src, epochMsRef.current);
-      }
-
-      return () => {
-        cancelled = true;
-        videoPlaybackActiveRef.current = false;
-        window.clearTimeout(coverTimer);
-        window.clearInterval(watchdog);
-        video.removeEventListener('loadedmetadata', onMetadata);
-        video.removeEventListener('ended', onEnded);
-        video.removeEventListener('error', onError);
-        video.removeEventListener('playing', uncover);
-        video.removeEventListener('timeupdate', uncover);
-        clearTimer();
-        clearHoldRecheck();
-        // Let the next visit to this item schedule its own start.
-        scheduledPlayKeyRef.current = null;
-      };
+    if (item.mediaType !== 'video') {
+      videoPlaybackActiveRef.current = false;
+      setHold(false);
+      setVideoCovered(true);
+      pauseVideoQuiet(videoRef.current);
+      stillEntryOffsetMsRef.current = pos?.offsetMs ?? 0;
+      scheduleAdvance();
+      return clearTimer;
     }
 
-    videoPlaybackActiveRef.current = false;
-    setHold(false);
-    pauseVideoQuiet(videoRef.current);
-    lastStillUrlRef.current = screenCastOfflineMediaUrl(item.mediaUrl);
-    stillEntryOffsetMsRef.current = slotOffsetMs;
-    stillShownAtPerfRef.current = performance.now();
+    stillShownAtPerfRef.current = null;
+    stillEntryOffsetMsRef.current = 0;
+    const video = videoRef.current;
+    if (!video) return;
 
-    scheduleAdvance();
+    const url = mediaSource(item);
+    const solo = items.length === 1;
+    let failed = false;
+    let started = false;
+    const startedAt = Date.now();
+    let lastProgressAt = startedAt;
+    let lastTime = 0;
+    let retries = 0;
+    let lastRetryAt = startedAt;
+
+    const reportFirstFrame = () => {
+      if (failed || video.readyState < 2 || video.currentTime <= 0.01) return;
+      if (!started) {
+        started = true;
+        videoPlaybackActiveRef.current = true;
+        setVideoCovered(false);
+        reportMediaError(null);
+      }
+    };
+
+    const fail = () => {
+      if (failed) return;
+      failed = true;
+      stallCountRef.current += 1;
+      videoPlaybackActiveRef.current = false;
+      setHold(true);
+      setVideoCovered(true);
+      reportMediaError('Video sin datos. Reintentando…');
+      clearPlayAtTimer();
+      destroyVideo(video);
+      if (solo) {
+        clearTimer();
+        timerRef.current = window.setTimeout(() => {
+          setPlaybackGen((generation) => generation + 1);
+        }, CONFIG_RETRY_MS);
+      } else if (epochMsRef.current == null) {
+        clearTimer();
+        timerRef.current = window.setTimeout(advance, 900);
+      } else if (!jumpToClock()) {
+        scheduleAdvance();
+      }
+    };
+
+    const onEnded = () => {
+      if (failed) return;
+      videoPlaybackActiveRef.current = false;
+      if (solo) scheduleVideoPlay(url, null);
+      else if (epochMsRef.current == null) advance();
+      else if (!jumpToClock()) scheduleAdvance();
+    };
+
+    video.addEventListener('ended', onEnded);
+    video.addEventListener('error', fail);
+    video.addEventListener('playing', reportFirstFrame);
+    video.addEventListener('timeupdate', reportFirstFrame);
+    video.loop = solo;
+    setHold(false);
+    if (videoSrcMatches(video, url) && !video.paused && !video.ended && video.currentTime > 0.01) {
+      reportFirstFrame();
+    } else {
+      setVideoCovered(true);
+      scheduleVideoPlay(url, epoch);
+    }
+
+    const watchdog = window.setInterval(() => {
+      if (failed || video.ended || playAtTimerRef.current !== null) return;
+      const now = Date.now();
+      const time = video.currentTime;
+      if (time > lastTime + 0.01 || (solo && time < lastTime)) {
+        lastProgressAt = now;
+        lastTime = time;
+        reportFirstFrame();
+      }
+      if (video.paused && retries < VIDEO_PLAY_RETRY_MAX && now - lastRetryAt > VIDEO_PLAY_RETRY_MS) {
+        retries += 1;
+        lastRetryAt = now;
+        void video.play().catch(() => undefined);
+      }
+      const limit = started ? VIDEO_STALL_GIVEUP_MS : VIDEO_START_GRACE_MS;
+      if (now - lastProgressAt > limit && (!pos || now - startedAt > pos.waitMs + limit)) {
+        fail();
+        return;
+      }
+      const durationMs = Number.isFinite(video.duration) ? video.duration * 1_000 : 0;
+      if (started && !solo && epoch != null && now - startedAt >
+          Math.max(remainingMs, durationMs) + VIDEO_END_GRACE_MS) {
+        videoPlaybackActiveRef.current = false;
+        pauseVideoQuiet(video);
+        if (!jumpToClock()) scheduleAdvance();
+      }
+    }, VIDEO_WATCHDOG_MS);
+
     return () => {
+      window.clearInterval(watchdog);
+      video.removeEventListener('ended', onEnded);
+      video.removeEventListener('error', fail);
+      video.removeEventListener('playing', reportFirstFrame);
+      video.removeEventListener('timeupdate', reportFirstFrame);
+      videoPlaybackActiveRef.current = false;
       clearTimer();
+      clearPlayAtTimer();
     };
   }, [
-    index,
-    config,
-    playbackGen,
-    advance,
-    clearHoldRecheck,
-    clearPlayAtTimer,
-    clearTimer,
-    emitStatus,
-    holdFrameFor,
-    jumpToClock,
-    kioskToast,
-    nowServer,
-    resolveVideoPlayback,
-    scheduleVideoPlay,
-    setHold,
+    index, config, playbackGen, advance, clearPlayAtTimer, clearTimer,
+    emitStatus, jumpToClock, nowServer, reportMediaError, scheduleVideoPlay, setHold,
   ]);
 
   useEffect(() => {
@@ -1877,8 +1225,7 @@ export function ScreenCastPlayerPage() {
       if (
         !currentItem ||
         currentItem.mediaType === 'video' ||
-        waitingGoRef.current ||
-        syncingRef.current
+        waitingGoRef.current
       ) {
         return;
       }
@@ -1929,231 +1276,86 @@ export function ScreenCastPlayerPage() {
       const items = itemsRef.current;
       const item = items[indexRef.current];
       const epoch = epochMsRef.current;
-      const src = video?.currentSrc || video?.getAttribute('src') || '';
-      const holding = videoHoldingRef.current;
-      const source = holding
-        ? 'EN ESPERA'
-        : src.startsWith('blob:')
-          ? 'local'
-          : src
-            ? 'streaming'
-            : '—';
-      const dur = video && Number.isFinite(video.duration) ? video.duration : 0;
-      const buffered = video ? bufferedAheadSeconds(video) : 0;
-      const stats = videoCacheStats(
-        items
-          .filter((entry) => entry.mediaType === 'video')
-          .map((entry) => entry.mediaUrl),
-      );
-      const slot =
-        epoch == null
-          ? null
-          : positionAt(durationsRef.current, epoch, nowServer());
+      const slot = epoch == null
+        ? null
+        : positionAt(durationsRef.current, epoch, nowServer());
+      const source = videoHoldingRef.current ? 'EN ESPERA' : video?.currentSrc ? 'streaming' : '—';
       setDebugLines([
         `build ${screenCastBuildId()}`,
         `ws ${socketRef.current?.connected ? 'ok' : 'CAÍDA'} · sync ${syncIdRef.current?.slice(0, 6) ?? '—'}`,
         `reloj ${Math.round(clockOffsetRef.current)}ms · rtt ${Number.isFinite(bestRttRef.current) ? Math.round(bestRttRef.current) : '—'}ms`,
-        `item ${indexRef.current + 1}/${items.length} ${item?.mediaType ?? '—'} · slot ${slot ? `${(slot.offsetMs / 1000).toFixed(1)}s` : '—'} · epoch ${epoch == null ? '—' : `${((nowServer() - epoch) / 1000).toFixed(1)}s`}`,
+        `item ${indexRef.current + 1}/${items.length} ${item?.mediaType ?? '—'} · slot ${slot ? (slot.offsetMs / 1000).toFixed(1) + 's' : '—'}`,
         item?.mediaType === 'video'
-          ? `video ${source} · ${video ? video.currentTime.toFixed(1) : '—'}/${dur ? dur.toFixed(1) : '?'}s · ${video?.paused ? 'pausado' : 'play'}${video?.ended ? ' fin' : ''} · rs${video?.readyState ?? '—'} · buf ${buffered.toFixed(1)}s`
+          ? `video ${source} · ${video?.currentTime.toFixed(1) ?? '—'}s · buf ${video ? bufferedAheadSeconds(video).toFixed(1) : '—'}s · cortes ${stallCountRef.current}`
           : 'video —',
-        `local ${stats.ready}/${stats.total}${stats.activeSrc ? ` · bajando ${stats.activePercent}%` : ''}${stats.unavailable ? ` · sin copia ${stats.unavailable}` : ''}`,
-        `grupo ${playableKnownRef.current ? `${playableUrlsRef.current.length}/${stats.total}` : '—'} · esperas ${heldCountRef.current} · cortes ${stallCountRef.current}`,
       ]);
     }, DEBUG_HUD_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, [isDebug, nowServer]);
 
-  useEffect(() => {
-    if (isPreview) return;
-    const onOffline = () => {
-      kioskToast('Sin red — usando contenido local', 'warn');
-      // Socket.IO otherwise keeps opening handshakes against an unreachable
-      // API. Playback keeps its last shared clock and reconnects on `online`.
-      socketRef.current?.disconnect();
-    };
-    const onOnline = () => {
-      kioskToast('Red restablecida', 'ok');
-      // Downloads that exhausted their retries deserve a fresh chance.
-      for (const entry of itemsRef.current) {
-        if (entry.mediaType === 'video') retryVideoDownload(entry.mediaUrl);
-      }
-      holdCooldownRef.current.clear();
-      const socket = socketRef.current;
-      if (socket && !socket.connected) {
-        socket.connect();
-        return;
-      }
-      if (waitingGoRef.current || syncingRef.current) {
-        void recoverWithSharedClock();
-      }
-    };
-    window.addEventListener('offline', onOffline);
-    window.addEventListener('online', onOnline);
-    const recoveryPoll = window.setInterval(() => {
-      const socket = socketRef.current;
-      if (
-        navigator.onLine !== false &&
-        socket &&
-        !socket.connected &&
-        !socket.active
-      ) {
-        socket.connect();
-      }
-    }, SOCKET_RECOVERY_POLL_MS);
-    return () => {
-      window.removeEventListener('offline', onOffline);
-      window.removeEventListener('online', onOnline);
-      window.clearInterval(recoveryPoll);
-    };
-  }, [isPreview, kioskToast, recoverWithSharedClock]);
-
-  useEffect(() => {
-    if (isPreview) return;
-    const id = window.setInterval(() => {
-      if (!waitingGoRef.current && !syncingRef.current) return;
-      const since = syncStuckSinceRef.current;
-      if (since == null || Date.now() - since < STUCK_SYNC_RECOVERY_MS) return;
-      void recoverWithSharedClock();
-    }, STUCK_SYNC_POLL_MS);
-    return () => window.clearInterval(id);
-  }, [isPreview, recoverWithSharedClock]);
-
   const current = config?.items[index];
-  const holdUi = loading || syncing;
-  const showImage =
-    !!current &&
-    !holdUi &&
-    (current.mediaType === 'image' || current.mediaType === 'gif');
-  const currentImageUrl = current
-    ? screenCastOfflineMediaUrl(current.mediaUrl)
-    : '';
-  const imageUsesCors = !!current && isCorsCacheableMediaUrl(currentImageUrl);
-  const isVideoItem =
-    !!current && current.mediaType === 'video' && !error && !config?.empty;
-  /** The element is only on screen when a clip is actually running. */
-  const videoVisible = isVideoItem && !videoHolding;
-  const videoActive = videoVisible && !holdUi;
-  const showHoldFrame =
-    isVideoItem && videoHolding && !holdUi && !!holdFrameUrl;
-  const crossfadeOn = !!config?.crossfade;
-  const kenBurnsOn = !!config?.kenBurns;
+  const image = current && current.mediaType !== 'video' ? current : null;
+  const imageUrl = image ? mediaSource(image) : '';
+  const imageKey = image ? `${index}:${imageUrl}:${imageRetry}` : '';
+  const nextStill = image ? {
+    slideKey: imageKey,
+    mediaUrl: imageUrl,
+    useCors: isCorsCacheableMediaUrl(imageUrl),
+    kenVariant: index % 4,
+  } : null;
+  const videoVisible = current?.mediaType === 'video' && !videoHolding && !videoCovered;
+  const canRenderStill = !!config && !config.empty && !error;
+  const stills = [outgoingStill, shownStill, nextStill].filter(
+    (item, index, layers): item is StillSlide =>
+      item !== null && !layers.slice(index + 1).some((other) => other?.slideKey === item.slideKey),
+  );
 
   useLayoutEffect(() => {
-    if (crossfadeClearRef.current != null) {
-      window.clearTimeout(crossfadeClearRef.current);
-      crossfadeClearRef.current = null;
-    }
-
-    if (!showImage || !current) {
-      prevStillRef.current = null;
-      setStillBack(null);
-      setStillBackTransform(null);
-      setStillFrontOpaque(true);
-      setKenBurnsAnim(null);
-      return;
-    }
-
-    const next: StillSlide = {
-      mediaUrl: screenCastOfflineMediaUrl(current.mediaUrl),
-      slideKey: `${current.mediaUrl}-${index}`,
-      useCors: isCorsCacheableMediaUrl(
-        screenCastOfflineMediaUrl(current.mediaUrl),
-      ),
-      kenVariant: index % 4,
+    if (!imageKey) return;
+    stillShownAtPerfRef.current = null;
+    return () => {
+      if (imageRetryTimerRef.current != null) window.clearTimeout(imageRetryTimerRef.current);
+      imageRetryTimerRef.current = null;
     };
-    const outgoing = prevStillRef.current;
-    const shouldFade =
-      crossfadeOn &&
-      !!outgoing &&
-      outgoing.slideKey !== next.slideKey;
+  }, [imageKey]);
 
-    // Freeze Ken Burns timing once per slide so crossfade re-renders don't
-    // rewrite animation-delay (that was the mid-fade jump).
-    const durationMs = Math.max(current.durationMs || 10_000, 1_000);
-    let offsetMs = 0;
-    const epoch = epochMsRef.current;
-    if (epoch != null) {
-      const pos = positionAt(durationsRef.current, epoch, nowServer());
-      if (pos && pos.index === index) {
-        offsetMs = Math.min(Math.max(0, pos.offsetMs), durationMs);
-      }
-    }
-    if (kenBurnsOn) {
-      setKenBurnsAnim((prev) => {
-        if (
-          prev &&
-          prev.slideKey === next.slideKey &&
-          prev.durationMs === durationMs &&
-          prev.delayMs === -offsetMs &&
-          prev.variant === next.kenVariant
-        ) {
-          return prev;
-        }
-        return {
-          slideKey: next.slideKey,
-          variant: next.kenVariant,
-          durationMs,
-          delayMs: -offsetMs,
-        };
-      });
-    } else {
-      setKenBurnsAnim(null);
-    }
+  function showStill(slide: StillSlide) {
+    if (!image || slide.slideKey !== imageKey) return;
+    const alreadyShown = shownStill?.slideKey === slide.slideKey;
+    const previous = alreadyShown ? null : shownStill;
+    stillShownAtPerfRef.current = performance.now();
+    reportMediaError(null);
+    if (alreadyShown) return;
 
-    if (shouldFade) {
-      // Outgoing was at the end of its Ken Burns path; keep that transform
-      // while it fades out so it doesn't snap back to scale(1).
-      setStillBack(outgoing);
-      setStillBackTransform(
-        kenBurnsOn
-          ? kenBurnsTransform(outgoing.kenVariant, 1)
-          : null,
-      );
-      setStillFrontOpaque(false);
-      let nestedRaf = 0;
-      const raf = window.requestAnimationFrame(() => {
-        nestedRaf = window.requestAnimationFrame(() =>
-          setStillFrontOpaque(true),
-        );
-      });
+    const durationMs = Math.max(image.durationMs || 10_000, 1_000);
+    setKenBurnsAnim(config?.kenBurns ? {
+      slideKey: slide.slideKey,
+      variant: slide.kenVariant,
+      durationMs,
+      delayMs: -Math.min(Math.max(0, stillEntryOffsetMsRef.current), durationMs),
+    } : null);
+
+    if (crossfadeClearRef.current != null) window.clearTimeout(crossfadeClearRef.current);
+    if (previous && config?.crossfade) {
+      setOutgoingStill(previous);
       crossfadeClearRef.current = window.setTimeout(() => {
-        setStillBack(null);
-        setStillBackTransform(null);
+        setOutgoingStill(null);
         crossfadeClearRef.current = null;
       }, IMAGE_CROSSFADE_MS + 80);
-      prevStillRef.current = next;
-      return () => {
-        window.cancelAnimationFrame(raf);
-        if (nestedRaf) window.cancelAnimationFrame(nestedRaf);
-      };
+    } else {
+      setOutgoingStill(null);
     }
+    setShownStill(slide);
+  }
 
-    setStillBack(null);
-    setStillBackTransform(null);
-    setStillFrontOpaque(true);
-    prevStillRef.current = next;
-  }, [
-    showImage,
-    current?.mediaUrl,
-    current?.durationMs,
-    index,
-    crossfadeOn,
-    kenBurnsOn,
-    playbackGen,
-    nowServer,
-  ]);
-
-  const orientation = parseOrientation(config?.orientation);
-
-  function handleImageError(_e: SyntheticEvent<HTMLImageElement>) {
-    emitStatus({
-      index,
-      total: itemsRef.current.length,
-      lastError: 'Error al cargar imagen',
-    });
-    if (epochMsRef.current != null) jumpToClock();
-    else advance();
+  function handleImageError(slide: StillSlide) {
+    if (slide.slideKey !== imageKey) return;
+    reportMediaError('Imagen sin datos. Reintentando…');
+    if (imageRetryTimerRef.current != null) return;
+    imageRetryTimerRef.current = window.setTimeout(() => {
+      imageRetryTimerRef.current = null;
+      setImageRetry((attempt) => attempt + 1);
+    }, CONFIG_RETRY_MS);
   }
 
   return (
@@ -2161,109 +1363,65 @@ export function ScreenCastPlayerPage() {
       <div
         className="screen-cast-stage overflow-hidden"
         style={stageStyle(
-          orientation,
-          viewportPortrait,
-          viewportSize.vw,
-          viewportSize.vh,
+          parseOrientation(config?.orientation), viewportPortrait,
+          viewportSize.vw, viewportSize.vh,
         )}
       >
-        {(loading || syncing) && <KioskLoader hint={loaderHint} />}
-
-        {!holdUi && error && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
-            <p className="text-lg font-medium">No se pudo cargar la pantalla</p>
-            <p className="text-sm opacity-70">{error}</p>
-          </div>
-        )}
-
-        {!holdUi && !error && config?.empty && (
-          <div className="absolute inset-0 flex items-center justify-center px-6 text-center">
-            <p className="text-2xl font-medium tracking-wide">
-              Sin contenido asignado
-            </p>
-          </div>
-        )}
-
         <video
           ref={videoRef}
           className="pointer-events-none"
-          style={{
-            ...MEDIA_FILL_STYLE,
-            opacity: videoVisible ? 1 : 0,
-          }}
-          muted
-          playsInline
-          autoPlay={false}
-          controls={false}
-          loop={false}
-          preload="auto"
+          style={{ ...MEDIA_FILL_STYLE, opacity: videoVisible ? 1 : 0 }}
+          muted playsInline preload="auto"
         />
-
-        {videoActive && videoCovered && (
-          <div className="absolute inset-0 z-2 bg-black" aria-hidden />
-        )}
-
-        {showHoldFrame && holdFrameUrl && (
-          <img
-            key={`hold-${holdFrameUrl}`}
-            src={holdFrameUrl}
-            alt=""
-            style={MEDIA_FILL_STYLE}
-            draggable={false}
-            {...(isCorsCacheableMediaUrl(holdFrameUrl)
-              ? { crossOrigin: 'anonymous' as const }
-              : {})}
-          />
-        )}
-
-        {showImage && stillBack && (
-          <img
-            key={`back-${stillBack.slideKey}`}
-            src={stillBack.mediaUrl}
-            alt=""
-            style={{
-              ...MEDIA_FILL_STYLE,
-              zIndex: 0,
-              ...(stillBackTransform
-                ? { transform: stillBackTransform }
-                : null),
-            }}
-            draggable={false}
-            {...(stillBack.useCors
-              ? { crossOrigin: 'anonymous' as const }
-              : {})}
-          />
-        )}
-
-        {showImage && current && (
-          <img
-            key={`front-${current.mediaUrl}-${index}`}
-            src={currentImageUrl}
-            alt=""
-            className={
-              kenBurnsAnim
-                ? `screen-cast-kenburns screen-cast-kenburns-${kenBurnsAnim.variant}`
-                : undefined
-            }
-            style={{
-              ...MEDIA_FILL_STYLE,
-              ...(kenBurnsAnim
-                ? {
-                    ['--sc-kb-duration' as string]: `${kenBurnsAnim.durationMs}ms`,
-                    ['--sc-kb-delay' as string]: `${kenBurnsAnim.delayMs}ms`,
-                  }
-                : null),
-              zIndex: 1,
-              opacity: stillFrontOpaque ? 1 : 0,
-              transition:
-                crossfadeOn && stillBack
+        {canRenderStill && stills.map((slide) => {
+          const isCurrent = slide.slideKey === imageKey;
+          const isShown = slide.slideKey === shownStill?.slideKey;
+          const animation = isShown && kenBurnsAnim?.slideKey === slide.slideKey
+            ? kenBurnsAnim
+            : null;
+          return (
+            <img
+              key={slide.slideKey}
+              src={slide.mediaUrl}
+              alt=""
+              draggable={false}
+              crossOrigin={slide.useCors ? 'anonymous' : undefined}
+              className={animation
+                ? `screen-cast-kenburns screen-cast-kenburns-${animation.variant}`
+                : undefined}
+              style={{
+                ...MEDIA_FILL_STYLE,
+                zIndex: isCurrent ? 2 : isShown ? 1 : 0,
+                opacity: !videoVisible && (isShown || !isCurrent) ? 1 : 0,
+                transition: isCurrent && config?.crossfade && stills.length > 1
                   ? `opacity ${IMAGE_CROSSFADE_MS}ms ease`
                   : undefined,
-            }}
-            draggable={false}
-            {...(imageUsesCors ? { crossOrigin: 'anonymous' as const } : {})}
-            onError={handleImageError}
-          />
+                ...(!isCurrent && config?.kenBurns && !animation
+                  ? { transform: kenBurnsTransform(slide.kenVariant, 1) }
+                  : null),
+                ...(animation ? {
+                  ['--sc-kb-duration' as string]: `${animation.durationMs}ms`,
+                  ['--sc-kb-delay' as string]: `${animation.delayMs}ms`,
+                } : null),
+              }}
+              onLoad={isCurrent ? () => showStill(slide) : undefined}
+              onError={isCurrent ? () => handleImageError(slide) : undefined}
+            />
+          );
+        })}
+        {(loading || (!error && !config?.empty && !videoVisible && !shownStill)) && (
+          <KioskLoader hint={mediaError ?? 'Cargando contenido…'} />
+        )}
+        {error && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
+            <p className="text-lg font-medium">No se pudo cargar la pantalla</p>
+            <p className="text-sm opacity-70">{error}. Reintentando…</p>
+          </div>
+        )}
+        {config?.empty && !error && (
+          <div className="absolute inset-0 flex items-center justify-center px-6 text-center">
+            <p className="text-2xl font-medium tracking-wide">Sin contenido asignado</p>
+          </div>
         )}
         {isDebug && <KioskDebugHud lines={debugLines} />}
         <KioskToastStack toasts={toasts} />

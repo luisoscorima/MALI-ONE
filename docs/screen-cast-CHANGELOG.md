@@ -4,6 +4,12 @@ Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del m�
 
 ## [Unreleased]
 
+- Configuración y medios priorizan la red. El respaldo de arranque e imágenes se
+  consulta tras un fallo, con una espera acotada. Los videos se transmiten por
+  rangos y el reproductor reintenta la configuración por HTTPS.
+- Las transiciones de agenda validan la playlist y la sesión antes de aceptar
+  confirmaciones. El reproductor mantiene la última imagen cargada durante
+  cambios de medios y muestra un estado de recuperación si aún no hay imagen.
 - El indicador `Live` de playlists usa la programación vigente del monitor
   conectado. Al terminar la programación, vuelve a la playlist predeterminada.
 - `/screen-cast` carga su propio HTML y bundle con los mismos enlaces de

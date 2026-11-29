@@ -5,12 +5,14 @@ import { ScreenCastService } from './screen-cast.service';
 
 /** Backup poll; primary transitions also arm exact timers on CRUD. */
 const POLL_MS_CRON = '*/15 * * * * *';
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 @Injectable()
 export class ScreenCastScheduleScheduler {
   private readonly logger = new Logger(ScreenCastScheduleScheduler.name);
   private readonly lastEffective = new Map<string, string | null>();
   private boundaryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private ticking = false;
 
   constructor(
     private readonly service: ScreenCastService,
@@ -30,7 +32,7 @@ export class ScreenCastScheduleScheduler {
     for (const at of [startMs, endMs]) {
       if (!Number.isFinite(at)) continue;
       const delay = at - now;
-      if (delay < -2_000) continue;
+      if (delay < -2_000 || delay + 250 > MAX_TIMER_DELAY_MS) continue;
       const key = `t:${at}`;
       if (this.boundaryTimers.has(key)) continue;
       const wait = Math.max(0, delay) + 250;
@@ -44,6 +46,8 @@ export class ScreenCastScheduleScheduler {
 
   @Cron(POLL_MS_CRON)
   async tickScheduleBoundaries() {
+    if (this.ticking) return;
+    this.ticking = true;
     try {
       const rows = await this.service.listMonitorEffectivePlaylistIds();
       for (const row of rows) {
@@ -59,8 +63,8 @@ export class ScreenCastScheduleScheduler {
           `schedule:boundary screen=${key} from=${prev ?? 'none'} to=${row.playlistId ?? 'none'}`,
         );
         try {
-          await this.gateway.applyScheduleTransition(key);
-          this.lastEffective.set(key, row.playlistId);
+          const applied = await this.gateway.applyScheduleTransition(key);
+          this.lastEffective.set(key, applied);
         } catch (err) {
           // Keep `prev` so the next tick retries this screen; do not abort the
           // rest of the monitors in this poll.
@@ -82,6 +86,8 @@ export class ScreenCastScheduleScheduler {
           err instanceof Error ? err.message : String(err)
         }`,
       );
+    } finally {
+      this.ticking = false;
     }
   }
 }

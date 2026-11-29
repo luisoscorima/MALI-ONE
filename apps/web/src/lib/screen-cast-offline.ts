@@ -1,36 +1,23 @@
 import type { ScreenCastPublicConfigDto } from '@mali-one/shared';
 
-const SW_URL = '/screen-cast-sw.js';
-/** Keep these names aligned with public/screen-cast-sw.js. */
+const WORKER_SCOPE = '/screen-cast';
+const WORKER_URL = '/screen-cast-sw.js';
 const CONFIG_CACHE = 'screen-cast-config-v7';
-const MEDIA_CACHE = 'screen-cast-media-v7';
+const FALLBACK_READ_MS = 750;
+
+function useOfflineFallback(): boolean {
+  const path = window.location.pathname;
+  return path === WORKER_SCOPE || path === WORKER_SCOPE + '/';
+}
 
 function configUrl(screenKey: string): string {
   return `/api/screen-cast/screens/${encodeURIComponent(screenKey)}/config`;
 }
 
-/**
- * True only for same-origin URLs. Safe to set crossOrigin="anonymous".
- * S3 signed URLs usually lack bucket CORS — do NOT set crossOrigin on them
- * or the browser (and service worker) will fail the load.
- */
+/** Only same-origin media can safely use anonymous CORS on every deployment. */
 export function isCorsCacheableMediaUrl(url: string): boolean {
   try {
-    const parsed = new URL(url, window.location.origin);
-    return parsed.origin === window.location.origin;
-  } catch {
-    return false;
-  }
-}
-
-export function isOfflineCacheableMediaUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url, window.location.origin);
-    if (parsed.origin === window.location.origin) return true;
-    const host = parsed.hostname.toLowerCase();
-    if (host.endsWith('.amazonaws.com')) return true;
-    if (host.endsWith('.cloudfront.net')) return true;
-    return false;
+    return new URL(url, window.location.origin).origin === window.location.origin;
   } catch {
     return false;
   }
@@ -52,8 +39,8 @@ function isManagedScreenCastMediaUrl(url: string): boolean {
 }
 
 /**
- * Stable same-origin playback URL. Stored S3 links may contain a seven-day
- * signature, but the API resolves the object key with its own credentials.
+ * Stream managed media through the same-origin proxy, which can resolve old
+ * signed URLs with current credentials and pass through video Range requests.
  */
 export function screenCastOfflineMediaUrl(url: string): string {
   return isManagedScreenCastMediaUrl(url)
@@ -61,37 +48,70 @@ export function screenCastOfflineMediaUrl(url: string): string {
     : url;
 }
 
-export async function registerScreenCastServiceWorker() {
-  if (!('serviceWorker' in navigator)) return;
+/** Start or update the network-first worker independently of page rendering. */
+export async function startScreenCastNetworkWorker() {
   try {
-    // A stable URL prevents tabs on different builds alternating registrations.
-    // The build stamp changes the worker bytes and triggers a new installation.
-    await navigator.serviceWorker.register(SW_URL, {
-      scope: '/screen-cast',
-      updateViaCache: 'none',
-    });
-    // CacheStorage can otherwise be evicted under storage pressure. Browsers
-    // that do not expose persistent storage simply keep their normal policy.
-    void navigator.storage?.persist?.().catch(() => false);
+    const serviceWorker = navigator.serviceWorker;
+    if (!serviceWorker) return;
+
+    if (useOfflineFallback()) {
+      await serviceWorker.register(WORKER_URL, {
+        scope: WORKER_SCOPE,
+        updateViaCache: 'none',
+      });
+      return;
+    }
+
+    // The recovery route can request an update for the kiosk scope without
+    // installing a worker or falling within that scope.
+    const origin = window.location.origin;
+    const scope = new URL(WORKER_SCOPE, origin).href;
+    const registration = await serviceWorker.getRegistration(scope);
+    if (registration?.scope !== scope) return;
+
+    const worker = registration.installing ?? registration.waiting ?? registration.active;
+    if (!worker) return;
+
+    const script = new URL(worker.scriptURL);
+    if (script.origin === origin && script.pathname === WORKER_URL) {
+      await registration.update();
+    }
   } catch {
-    // SW optional — player still works online
+    // Playback does not depend on service worker support or updating.
   }
 }
 
 export async function readCachedScreenCastConfig(
   screenKey: string,
 ): Promise<ScreenCastPublicConfigDto | null> {
-  if (!('caches' in window)) return null;
+  if (!useOfflineFallback() || !('caches' in window)) return null;
+  let timer: number | undefined;
   try {
-    const cache = await caches.open(CONFIG_CACHE);
-    const hit = await cache.match(configUrl(screenKey));
-    if (!hit?.ok) return null;
-    const data = (await hit.json()) as ScreenCastPublicConfigDto;
-    return data && typeof data === 'object' && Array.isArray(data.items)
-      ? data
-      : null;
+    const read = async () => {
+      const cache = await caches.open(CONFIG_CACHE);
+      const hit = await cache.match(configUrl(screenKey));
+      if (!hit?.ok) return null;
+      const data = (await hit.json()) as ScreenCastPublicConfigDto;
+      return data?.screenKey === screenKey && Array.isArray(data.items) ? data : null;
+    };
+    const deadline = new Promise<null>((resolve) => {
+      timer = window.setTimeout(() => resolve(null), FALLBACK_READ_MS);
+    });
+    return await Promise.race([read(), deadline]);
   } catch {
     return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function clearCachedScreenCastConfig(screenKey: string): Promise<void> {
+  if (!useOfflineFallback() || !('caches' in window)) return;
+  try {
+    const cache = await caches.open(CONFIG_CACHE);
+    await cache.delete(configUrl(screenKey));
+  } catch {
+    // A definitive server response still takes effect in the current player.
   }
 }
 
@@ -99,7 +119,7 @@ export async function cacheScreenCastConfig(
   screenKey: string,
   config: ScreenCastPublicConfigDto,
 ): Promise<void> {
-  if (!('caches' in window)) return;
+  if (!useOfflineFallback() || !('caches' in window)) return;
   try {
     const cache = await caches.open(CONFIG_CACHE);
     await cache.put(
@@ -109,100 +129,6 @@ export async function cacheScreenCastConfig(
       }),
     );
   } catch {
-    // CacheStorage is best-effort; the live response remains usable.
+    // Retaining the last configuration is best effort.
   }
-}
-
-export type CachePlaylistResult = {
-  total: number;
-  hits: number;
-  downloaded: number;
-  failed: number;
-  skipped: number;
-};
-
-/**
- * Background cache for config and images/GIFs. Videos are handled separately
- * by screen-cast-video-cache so a complete file can be validated first.
- * Never blocks playback.
- */
-export async function cacheScreenCastPlaylist(
-  screenKey: string,
-  config: ScreenCastPublicConfigDto,
-): Promise<CachePlaylistResult> {
-  const result: CachePlaylistResult = {
-    total: config.items.length,
-    hits: 0,
-    downloaded: 0,
-    failed: 0,
-    skipped: 0,
-  };
-  if (!('caches' in window)) return result;
-
-  try {
-    await cacheScreenCastConfig(screenKey, config);
-
-    const mediaCache = await caches.open(MEDIA_CACHE);
-    const keep = new Set<string>();
-
-    for (const item of config.items) {
-      if (item.mediaType === 'video' || !isOfflineCacheableMediaUrl(item.mediaUrl)) {
-        result.skipped += 1;
-        continue;
-      }
-      const localUrl = screenCastOfflineMediaUrl(item.mediaUrl);
-      keep.add(new URL(localUrl, window.location.origin).href);
-      try {
-        const existing = await mediaCache.match(localUrl);
-        if (existing) {
-          if (existing.type !== 'opaque' && existing.status !== 0) {
-            result.hits += 1;
-            continue;
-          }
-          // A previous build may have copied an opaque direct-S3 response to
-          // this proxy key. It cannot satisfy the CORS image request.
-          await mediaCache.delete(localUrl);
-        }
-
-        // Only migrate readable legacy responses. Direct S3 requests are
-        // normally opaque and cannot be replayed as a same-origin proxy result.
-        if (localUrl !== item.mediaUrl) {
-          const legacy = await mediaCache.match(item.mediaUrl);
-          if (legacy) {
-            if (legacy.type !== 'opaque' && legacy.status !== 0) {
-              await mediaCache.put(localUrl, legacy.clone());
-              result.hits += 1;
-              continue;
-            }
-            await mediaCache.delete(item.mediaUrl);
-          }
-        }
-
-        const sameOrigin = isCorsCacheableMediaUrl(localUrl);
-        const res = await fetch(localUrl, {
-          mode: sameOrigin ? 'cors' : 'no-cors',
-          credentials: 'omit',
-        });
-        if (res.ok || res.type === 'opaque') {
-          await mediaCache.put(localUrl, res.clone());
-          result.downloaded += 1;
-        } else {
-          result.failed += 1;
-        }
-      } catch {
-        result.failed += 1;
-      }
-    }
-
-    const keys = await mediaCache.keys();
-    await Promise.all(
-      keys.map(async (request) => {
-        if (!keep.has(request.url)) await mediaCache.delete(request);
-      }),
-    );
-  } catch {
-    // ignore — native <img>/<video> still load from S3
-  }
-
-  return result;
 }

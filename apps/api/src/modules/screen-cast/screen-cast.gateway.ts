@@ -183,6 +183,7 @@ export class ScreenCastGateway
   /** Last playback status reported by each screen. */
   private readonly playback = new Map<string, PlaybackStatus>();
   private readonly playlistByScreen = new Map<string, string>();
+  private readonly assignments = new Map<string, Promise<string | null>>();
   private readonly clocks = new Map<string, PlaylistClock>();
   private readonly sessions = new Map<string, SyncSession>();
   /** Screens whose disconnect is still inside the reconnect grace window. */
@@ -282,14 +283,15 @@ export class ScreenCastGateway
     const previous = client.data.screenKey as string | undefined;
     if (previous && previous !== key) {
       this.removeConnection(previous, client.id);
+      await client.leave(this.room(previous));
     }
     client.data.screenKey = key;
     this.addConnection(key, client.id);
     await client.join(this.room(key));
 
-    const playlistId = await this.service.getMonitorPlaylistId(key);
-    await this.bindPlaylistRoom(client, playlistId);
+    await this.refreshScreenAssignment(key, client);
     await this.service.recordHeartbeat(key);
+    const playlistId = (client.data.playlistId as string | null | undefined) ?? null;
     if (typeof body !== 'string') {
       this.recordLocalUrls(key, body?.localUrls, playlistId);
     }
@@ -300,19 +302,19 @@ export class ScreenCastGateway
     const liveSession = playlistId ? this.sessions.get(playlistId) : undefined;
     const midBarrier =
       !!liveSession &&
-      !liveSession.done &&
-      liveSession.members.has(key);
+      !liveSession.done;
     this.rejoinLiveSession(client, key, playlistId);
 
     // Wall already has a clock and no open barrier: catch this screen up onto
     // the shared epoch without restarting siblings.
     if (playlistId && this.clocks.has(playlistId) && !midBarrier) {
-      void this.catchUpScreen(key);
+      this.emitCatchUp(key, playlistId);
     }
 
     return {
       ok: true,
       screenKey: key,
+      playlistId,
       serverNow: Date.now(),
       // Mid-barrier the finished clock is stale relative to the open session;
       // rejoinLiveSession already sent playlist:sync for that syncId.
@@ -332,23 +334,28 @@ export class ScreenCastGateway
       return { ok: false, serverNow: Date.now() };
     }
     const key = screenKey.toLowerCase();
-    if (!client.data.screenKey) {
-      client.data.screenKey = key;
-      this.addConnection(key, client.id);
+    if (client.data.screenKey && client.data.screenKey !== key) {
+      return { ok: false, serverNow: Date.now() };
+    }
+    client.data.screenKey = key;
+    this.addConnection(key, client.id);
+    if (!client.rooms.has(this.room(key))) {
       await client.join(this.room(key));
     }
     const result = await this.service.recordHeartbeat(key);
-    const playlistId =
-      (client.data.playlistId as string | undefined) ||
-      this.playlistByScreen.get(key) ||
-      null;
+    const previous = (client.data.playlistId as string | null | undefined) ?? null;
+    const playlistId = await this.refreshScreenAssignment(key, client);
+    if (playlistId !== previous && !this.rejoinLiveSession(client, key, playlistId)) {
+      this.emitCatchUp(key, playlistId);
+    }
     if (typeof body !== 'string') {
       this.recordLocalUrls(key, body?.localUrls, playlistId);
     }
     return {
       ...result,
+      playlistId,
       serverNow: Date.now(),
-      clock: this.publicClock(playlistId),
+      clock: playlistId && this.sessions.has(playlistId) ? null : this.publicClock(playlistId),
       playableUrls: this.playableUrls(playlistId),
     };
   }
@@ -393,7 +400,7 @@ export class ScreenCastGateway
   }
 
   @SubscribeMessage('ready')
-  async handleReady(
+  handleReady(
     @ConnectedSocket() client: Socket,
     @MessageBody()
     body: {
@@ -404,41 +411,38 @@ export class ScreenCastGateway
       localUrls?: string[];
     },
   ) {
-    const key = (
-      body?.screenKey?.trim() ||
-      (client.data.screenKey as string | undefined) ||
-      ''
-    ).toLowerCase();
-    if (!key) return { ok: false };
-
-    const playlistId = (body?.playlistId || '').trim() || null;
-    if (playlistId) {
-      this.playlistByScreen.set(key, playlistId);
-      await this.bindPlaylistRoom(client, playlistId);
+    const key = client.data.screenKey as string | undefined;
+    const playlistId = client.data.playlistId as string | null | undefined;
+    if (
+      !key ||
+      !playlistId ||
+      this.playlistByScreen.get(key) !== playlistId ||
+      (body?.screenKey && body.screenKey.trim().toLowerCase() !== key) ||
+      (body?.playlistId && body.playlistId.trim() !== playlistId)
+    ) {
+      return { ok: false };
     }
-    this.recordLocalUrls(
-      key,
-      body?.localUrls,
-      playlistId ||
-        (client.data.playlistId as string | undefined) ||
-        this.playlistByScreen.get(key) ||
-        null,
-    );
 
-    const pid =
-      playlistId ||
-      (client.data.playlistId as string | undefined) ||
-      this.playlistByScreen.get(key);
-    if (!pid) return { ok: true };
+    // A ready message belongs to the server's current assignment and clock.
+    // Late acknowledgements must have no side effects, including local URLs.
+    const session = this.sessions.get(playlistId);
+    const clock = this.clocks.get(playlistId);
+    if (session && !session.done) {
+      if (!session.members.has(key) || body?.syncId !== session.syncId) {
+        return { ok: false };
+      }
+    } else if (body?.syncId && body.syncId !== clock?.syncId) {
+      return { ok: false };
+    }
 
+    this.recordLocalUrls(key, body?.localUrls, playlistId);
     const durations = Array.isArray(body?.durationsMs)
       ? body.durationsMs.map((n) =>
           Number.isFinite(n) && n > 0 ? n : 0,
         )
       : [];
 
-    const session = this.sessions.get(pid);
-    if (session && !session.done && body.syncId && body.syncId === session.syncId) {
+    if (session && !session.done) {
       session.ready.add(key);
       if (durations.length) {
         session.durations = mergeDurations(session.durations, durations);
@@ -447,15 +451,14 @@ export class ScreenCastGateway
       return { ok: true };
     }
 
-    const clock = this.clocks.get(pid);
     if (clock && durations.length && clock.durationsMs.length === 0) {
       clock.durationsMs = durations;
     }
     // Do not emit play:go here — that restarts every screen that reports
     // ready (reconnect, heartbeat race) and causes mid-video seeks.
     if (!clock) {
-      this.clocks.set(pid, {
-        syncId: 'live',
+      this.clocks.set(playlistId, {
+        syncId: randomUUID(),
         epochMs: Date.now(),
         durationsMs: durations,
         signature: null,
@@ -556,19 +559,15 @@ export class ScreenCastGateway
 
     const map = await this.service.getScreenPlaylistMap(unique);
     const playlistIds = new Set<string>();
-    const withoutPlaylist: string[] = [];
     for (const key of unique) {
-      const pid = map.get(key);
-      if (pid) playlistIds.add(pid);
-      else withoutPlaylist.push(key);
-    }
-
-    for (const key of withoutPlaylist) {
-      this.server.to(this.room(key)).emit('playlist:sync', {
-        empty: true,
-        serverNow: Date.now(),
-      });
-      this.server.to(this.room(key)).emit('playlist:updated');
+      const playlistId = map.get(key) ?? null;
+      if (!playlistId || (
+        this.isScreenConnected(key) &&
+        playlistId !== this.playlistByScreen.get(key)
+      )) {
+        await this.catchUpScreen(key);
+      }
+      if (playlistId) playlistIds.add(playlistId);
     }
 
     const reason = options.reason ?? 'unknown';
@@ -609,7 +608,13 @@ export class ScreenCastGateway
   /** Reload one screen onto the group's clock, without restarting the wall. */
   async catchUpScreen(screenKey: string) {
     const key = screenKey.trim().toLowerCase();
-    const playlistId = await this.service.getMonitorPlaylistId(key);
+    const playlistId = await this.refreshScreenAssignment(key);
+    if (!this.rejoinScreenSession(key, playlistId)) {
+      this.emitCatchUp(key, playlistId);
+    }
+  }
+
+  private emitCatchUp(key: string, playlistId: string | null) {
     if (!playlistId) {
       this.server.to(this.room(key)).emit('playlist:sync', {
         empty: true,
@@ -637,29 +642,27 @@ export class ScreenCastGateway
    */
   async applyScheduleTransition(screenKey: string) {
     const key = screenKey.trim().toLowerCase();
-    const playlistId = await this.service.getMonitorPlaylistId(key);
-
-    const socketIds = this.connections.get(key);
-    if (socketIds) {
-      for (const socketId of socketIds) {
-        const client = this.socketById(socketId);
-        if (client) await this.bindPlaylistRoom(client, playlistId);
-      }
-    } else if (playlistId) {
-      this.playlistByScreen.set(key, playlistId);
-    } else {
-      this.playlistByScreen.delete(key);
-    }
+    const playlistId = await this.refreshScreenAssignment(key);
+    if (this.rejoinScreenSession(key, playlistId)) return playlistId;
 
     // No destination playlist, or a live group clock exists → same path as
     // POST monitors/:id/sync (catchUp → client fetchConfig).
     if (!playlistId || this.clocks.has(playlistId)) {
-      await this.catchUpScreen(key);
-      return;
+      this.emitCatchUp(key, playlistId);
+    } else {
+      // First screen on this playlist: start a sync session (catchUp: false).
+      await this.restartSync([key], { reason: 'schedule:boundary' });
     }
+    return playlistId;
+  }
 
-    // First screen on this playlist: start a sync session (catchUp: false).
-    await this.restartSync([key], { reason: 'schedule:boundary' });
+  private rejoinScreenSession(key: string, playlistId: string | null): boolean {
+    let joined = false;
+    for (const socketId of this.connections.get(key) ?? []) {
+      const client = this.socketById(socketId);
+      if (client && this.rejoinLiveSession(client, key, playlistId)) joined = true;
+    }
+    return joined;
   }
 
   /** Resolve a live socket under the `/screen-cast` namespace. */
@@ -812,10 +815,11 @@ export class ScreenCastGateway
     client: Socket,
     screenKey: string,
     playlistId: string | null,
-  ) {
-    if (!playlistId) return;
+  ): boolean {
+    if (!playlistId) return false;
     const session = this.sessions.get(playlistId);
-    if (!session || session.done || !session.members.has(screenKey)) return;
+    if (!session || session.done) return false;
+    session.members.add(screenKey);
     session.pending.add(screenKey);
     session.ready.delete(screenKey);
     client.emit('playlist:sync', {
@@ -825,6 +829,7 @@ export class ScreenCastGateway
       playableUrls: this.playableUrls(playlistId),
       serverNow: Date.now(),
     });
+    return true;
   }
 
   /**
@@ -983,9 +988,12 @@ export class ScreenCastGateway
     }
   }
 
-  private publicClock(playlistId: string | null): PlaylistClock | null {
+  private publicClock(
+    playlistId: string | null,
+  ): (PlaylistClock & { playlistId: string }) | null {
     if (!playlistId) return null;
-    return this.clocks.get(playlistId) ?? null;
+    const clock = this.clocks.get(playlistId);
+    return clock ? { ...clock, playlistId } : null;
   }
 
   private goPayload(playlistId: string, clock: PlaylistClock) {
@@ -1079,17 +1087,55 @@ export class ScreenCastGateway
     });
   }
 
+  private async refreshScreenAssignment(key: string, joiningClient?: Socket) {
+    // A scheduled transition, join and heartbeat can all arrive while the
+    // database is resolving the effective playlist for the same screen.
+    const previousOperation = this.assignments.get(key) ?? Promise.resolve();
+    const operation = previousOperation.catch(() => undefined).then(async () => {
+      const playlistId = await this.service.getMonitorPlaylistId(key);
+      const previous = this.playlistByScreen.get(key);
+      if (playlistId && this.isScreenConnected(key)) {
+        this.playlistByScreen.set(key, playlistId);
+      } else {
+        this.playlistByScreen.delete(key);
+      }
+
+      for (const socketId of this.connections.get(key) ?? []) {
+        const client = socketId === joiningClient?.id
+          ? joiningClient
+          : this.socketById(socketId);
+        if (client) await this.bindPlaylistRoom(client, playlistId);
+      }
+
+      if (previous && previous !== playlistId) {
+        this.playback.delete(key);
+        const session = this.sessions.get(previous);
+        if (session && !session.done) {
+          session.members.delete(key);
+          session.pending.delete(key);
+          session.ready.delete(key);
+          if (this.allPendingReady(session)) {
+            this.finishSession(session, 'schedule-transition');
+          }
+        }
+        this.publishPlayable(previous);
+      }
+      return playlistId;
+    });
+    this.assignments.set(key, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.assignments.get(key) === operation) this.assignments.delete(key);
+    }
+  }
+
   private async bindPlaylistRoom(client: Socket, playlistId: string | null) {
-    const previous = client.data.playlistId as string | undefined;
-    if (previous && previous !== playlistId) {
-      await client.leave(this.playlistRoom(previous));
-    }
+    const previous = client.data.playlistId as string | null | undefined;
+    if (previous === playlistId) return;
     client.data.playlistId = playlistId;
-    if (playlistId) {
-      const key = client.data.screenKey as string | undefined;
-      if (key) this.playlistByScreen.set(key, playlistId);
-      await client.join(this.playlistRoom(playlistId));
-    }
+    if (previous) await client.leave(this.playlistRoom(previous));
+    if (playlistId) await client.join(this.playlistRoom(playlistId));
   }
 
   private addConnection(screenKey: string, socketId: string) {

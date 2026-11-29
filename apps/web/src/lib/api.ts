@@ -2016,7 +2016,7 @@ export const api = {
   getScreenCastPublicConfig: (screenKey: string, signal?: AbortSignal) =>
     request<import('@mali-one/shared').ScreenCastPublicConfigDto>(
       `/api/screen-cast/screens/${encodeURIComponent(screenKey)}/config`,
-      { signal },
+      { signal, cache: 'no-store' },
     ),
 
   listScreenCastS3Buckets: () =>

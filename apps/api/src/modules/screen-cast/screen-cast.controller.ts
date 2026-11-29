@@ -55,6 +55,7 @@ export class ScreenCastController {
 
   @Public()
   @Get('screens/:screenKey/config')
+  @Header('Cache-Control', 'no-store')
   getPublicConfig(@Param('screenKey') screenKey: string) {
     return this.service.getPublicConfig(screenKey);
   }
@@ -395,9 +396,7 @@ export class ScreenCastController {
     }
     if (!touches) return;
 
-    await this.gateway.applyScheduleTransition(screenKey);
-    const playlistId =
-      await this.service.getMonitorPlaylistId(screenKey);
+    const playlistId = await this.gateway.applyScheduleTransition(screenKey);
     this.scheduleScheduler.markEffective(screenKey, playlistId);
   }
 

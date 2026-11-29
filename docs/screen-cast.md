@@ -11,9 +11,19 @@ Gestiona **playlists**, **monitores** (tótems/quioscos/TVs) y **overrides de ag
 1. Un operador con módulo `screen_cast` crea playlists (ítems imagen/video con duración) y monitores con `screenKey` único.
 2. Cada monitor apunta a una playlist base; opcionalmente hay `ScreenCastScheduleOverride` por rango de fechas.
 3. El scheduler recalcula qué playlist aplica y emite sync a las pantallas conectadas.
-4. El player público pide `GET /api/screen-cast/screens/:screenKey/config`, cachea medios (Service Worker) y se une al gateway (`join`, `heartbeat`, `status`, `ready`, `local`).
-5. Soft-sync vía `play:tick` + drift local: corrige desfase entre hermanas **sin** interrumpir un video mid-play. Stills/GIF sí se reanclan mid-slot.
-6. Medios: subida a S3 (`POST .../s3/upload`, ffmpeg normaliza MP4/MOV→H.264) o picker S3 acotado al prefijo `screen-cast`.
+4. El reproductor pide la configuración por HTTPS y se une al gateway (`join`,
+   `heartbeat`, `status`, `ready`). Reintenta la configuración tras un fallo y
+   revisa la agenda por HTTPS aunque la conexión WebSocket esté interrumpida.
+5. Los videos gestionados se transmiten desde el proxy por rangos HTTP. La
+   precarga de archivos completos y la espera por copias de otros monitores
+   quedan fuera de la ruta de reproducción.
+6. Soft-sync vía `play:tick` + drift local: corrige desfase entre hermanas **sin** interrumpir un video mid-play. Stills/GIF sí se reanclan mid-slot.
+7. Medios: subida a S3 (`POST .../s3/upload`, ffmpeg normaliza MP4/MOV→H.264) o picker S3 acotado al prefijo `screen-cast`.
+
+El service worker de `/screen-cast` intenta la red antes de consultar el respaldo
+de arranque e imágenes. La configuración guardada se consulta únicamente tras
+un fallo transitorio. Para recuperar un televisor que todavía tenga un worker
+anterior, `/kiosk?id={screenKey}` abre el mismo reproductor fuera de su alcance.
 
 ## Sincronización de pantallas
 
@@ -46,6 +56,7 @@ Firma de playlist (`getPlaylistSignature`): `activo`, `crossfade`, `kenBurns` + 
 |------|-----|
 | `/admin/screen-cast` | Admin: playlists, ítems, monitores, agenda, sync (Config por defecto; `?tab=preview` abre Vista previa) |
 | `/screen-cast?id={screenKey}` | Player kiosco (público) |
+| `/kiosk?id={screenKey}` | Recuperación online fuera del service worker |
 
 ## API
 
@@ -104,7 +115,7 @@ UPLOAD_MAX_MB=25
 
 ## Notas operativas
 
-- **Upload de video:** MP4 y MOV se normalizan a **H.264 MP4** (CRF 23, lado largo ≤ 1920, AAC si hay audio). Si el origen ya es H.264 y el reencode pesaría más, se conserva el original. Así preview (Chrome) y TVs Tizen coinciden. Ítems HEVC ya publicados hay que **volver a subir** para que entren al pipeline.
+- **Upload de video:** MP4 y MOV se normalizan a **H.264 MP4** (CRF 23, lado largo ≤ 1920, dimensiones pares, YUV 4:2:0, AAC si hay audio y fast-start). Archivos incompatibles ya publicados se pueden volver a subir para normalizarlos.
 - **Coalesce:** varias ediciones seguidas de la misma playlist se agrupan ~2.5 s en un solo reinicio (`RESTART_COALESCE_MS`).
 - **Agenda / overrides:** el cron cada 15 s + timers exactos detectan cambio de playlist efectiva y llaman `applyScheduleTransition` (catch-up o sync). El gateway namespaced resuelve sockets con `namespace.sockets.get(id)`.
 - Detalle evolutivo: [screen-cast-CHANGELOG.md](./screen-cast-CHANGELOG.md).

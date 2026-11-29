@@ -1011,6 +1011,8 @@ export interface NewsletterAssetUploadResultDto {
 
 export interface ScreenCastPublicItemDto {
   mediaUrl: string;
+  /** Same-origin ranged stream for managed objects, raw URL for external media. */
+  playbackUrl?: string;
   mediaType: ScreenCastMediaType;
   durationMs: number;
 }

@@ -28,7 +28,7 @@ import {
 import {
   isMovUpload,
   isVideoUpload,
-  prepareScreenCastVideoUpload,
+  normalizeVideoToH264Mp4,
   probeVideoDurationMs,
 } from './screen-cast-video.util';
 
@@ -133,11 +133,10 @@ export class ScreenCastService {
       }
     } else if (isVideoUpload(mime, originalName)) {
       try {
-        const prepared = await prepareScreenCastVideoUpload(file.buffer, {
+        uploadBuffer = await normalizeVideoToH264Mp4(file.buffer, {
           fileName: originalName,
           mime,
         });
-        uploadBuffer = prepared.buffer;
         uploadMime = 'video/mp4';
         uploadName = toMp4FileName(originalName);
       } catch (e) {
@@ -187,11 +186,11 @@ export class ScreenCastService {
   async getPublicMedia(src: string | undefined, range?: string) {
     const raw = (src || '').trim();
     if (!raw) throw new BadRequestException('src requerido');
-    const key = this.parseAllowedScreenCastKey(raw);
-    return this.s3.getFileStream(key, range);
+    const { bucket, key } = this.parseAllowedScreenCastObject(raw);
+    return this.s3.getFileStream(key, range, bucket);
   }
 
-  private parseAllowedScreenCastKey(raw: string): string {
+  private parseAllowedScreenCastObject(raw: string): { bucket: string; key: string } {
     let url: URL;
     try {
       url = new URL(raw);
@@ -199,31 +198,55 @@ export class ScreenCastService {
       throw new BadRequestException('URL de media inválida');
     }
     const host = url.hostname.toLowerCase();
-    const bucket = this.config.getOrThrow<string>('AWS_S3_BUCKET').toLowerCase();
+    const defaultBucket = this.config.getOrThrow<string>('AWS_S3_BUCKET').toLowerCase();
+    const pickerBucket = this.config.get<string>('AWS_S3_SCREEN_CAST_BUCKET')
+      ?.trim().toLowerCase() || defaultBucket;
+    const pickerPrefix = (this.config.get<string>('AWS_S3_SCREEN_CAST_PREFIX') ?? 'screen-cast')
+      .trim().replace(/^\/+|\/+$/g, '');
     const allowedHost =
       host.endsWith('.amazonaws.com') || host.endsWith('.cloudfront.net');
     if (!allowedHost) {
       throw new BadRequestException('Origen de media no permitido');
     }
 
-    let key = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+    let key: string;
+    try {
+      key = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+    } catch {
+      throw new BadRequestException('Ruta de media inválida');
+    }
+    let bucket: string | undefined;
     if (host === 's3.amazonaws.com' || /^s3[.-]/.test(host)) {
       const [pathBucket, ...rest] = key.split('/');
-      if (pathBucket.toLowerCase() !== bucket) {
-        throw new BadRequestException('Bucket no permitido');
-      }
+      bucket = pathBucket?.toLowerCase();
       key = rest.join('/');
-    } else if (
-      !host.startsWith(`${bucket}.`) &&
-      !host.endsWith('.cloudfront.net')
-    ) {
+    } else if (host.endsWith('.cloudfront.net')) {
+      bucket = defaultBucket;
+    } else {
+      bucket = [defaultBucket, pickerBucket].find((name) =>
+        host.startsWith(`${name}.s3.`) || host.startsWith(`${name}.s3-`),
+      );
+    }
+    if (!bucket || (bucket !== defaultBucket && bucket !== pickerBucket)) {
       throw new BadRequestException('Bucket no permitido');
     }
 
-    if (!key.startsWith('screen-cast/') || key.includes('..')) {
+    const uploaded = bucket === defaultBucket && key.startsWith('screen-cast/');
+    const picked = bucket === pickerBucket && pickerPrefix &&
+      key.startsWith(`${pickerPrefix}/`);
+    if ((!uploaded && !picked) || key.includes('..')) {
       throw new BadRequestException('Solo media de screen-cast');
     }
-    return key;
+    return { bucket, key };
+  }
+
+  private playbackUrl(mediaUrl: string): string {
+    try {
+      this.parseAllowedScreenCastObject(mediaUrl);
+      return `/api/screen-cast/media?src=${encodeURIComponent(mediaUrl)}`;
+    } catch {
+      return mediaUrl;
+    }
   }
 
   // --- Playlists ---
@@ -778,6 +801,7 @@ export class ScreenCastService {
         ? []
         : playlist!.items.map((item) => ({
             mediaUrl: item.mediaUrl,
+            playbackUrl: this.playbackUrl(item.mediaUrl),
             mediaType: item.mediaType as ScreenCastMediaType,
             durationMs: item.durationMs,
           })),

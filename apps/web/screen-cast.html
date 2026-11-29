@@ -11,12 +11,42 @@
       .screen-cast-boot { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; padding: 24px; text-align: center; }
       .screen-cast-boot a { color: inherit; text-decoration: underline; }
     </style>
+    <script>
+      (function () {
+        var location = window.location;
+        var recovery = new URL(location.href);
+        recovery.pathname = '/kiosk';
+        recovery.searchParams.delete('__sc_boot');
+        var retryQueued = false;
+        document.addEventListener('DOMContentLoaded', function () {
+          document.getElementById('screen-cast-retry').href = recovery.href;
+        });
+        window.addEventListener('error', function (event) {
+          var target = event.target;
+          if (retryQueued || !target || target.tagName !== 'SCRIPT' || target.type !== 'module') return;
+          retryQueued = true;
+          var current = new URL(location.href);
+          var autoAttempts = Number(current.searchParams.get('__sc_boot') || 0);
+          var status = document.querySelector('.screen-cast-boot [role="status"]');
+          var retry = Number.isFinite(autoAttempts) && autoAttempts < 2;
+          if (status) status.textContent = retry
+            ? 'No se pudo cargar el reproductor. Reintentando…'
+            : 'No se pudo cargar el reproductor';
+          if (!retry) return;
+          var next = new URL(recovery.href);
+          next.searchParams.set('__sc_boot', String(autoAttempts + 1));
+          window.setTimeout(function () {
+            if (document.querySelector('.screen-cast-boot')) location.replace(next.href);
+          }, autoAttempts === 0 ? 2000 : 8000);
+        }, true);
+      })();
+    </script>
   </head>
   <body>
     <div id="root">
       <div class="screen-cast-boot">
         <span role="status">Iniciando la pantalla…</span>
-        <a href="">Recargar el reproductor</a>
+        <a id="screen-cast-retry" href="">Recargar el reproductor</a>
       </div>
     </div>
     <script type="module" src="/src/screen-cast-main.tsx"></script>

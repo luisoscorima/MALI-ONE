@@ -42,54 +42,6 @@ function inputExtensionForUpload(fileName: string, mime: string): string {
   return '.mp4';
 }
 
-function isH264Codec(codec: string | null): boolean {
-  if (!codec) return false;
-  const c = codec.toLowerCase();
-  return c === 'h264' || c === 'avc' || c === 'avc1' || c === 'avc3';
-}
-
-/** Probe the primary video codec name (h264, hevc, …) or null. */
-export async function probeVideoCodecName(
-  input: Buffer,
-  ext = '.mp4',
-): Promise<string | null> {
-  const ffprobe = resolveFfprobeBin();
-  const dir = await mkdtemp(join(tmpdir(), 'screen-cast-codec-'));
-  const inPath = join(dir, `input${ext.startsWith('.') ? ext : `.${ext}`}`);
-  try {
-    await writeFile(inPath, input);
-    return await new Promise<string | null>((resolve) => {
-      const args = [
-        '-v',
-        'error',
-        '-select_streams',
-        'v:0',
-        '-show_entries',
-        'stream=codec_name',
-        '-of',
-        'default=noprint_wrappers=1:nokey=1',
-        inPath,
-      ];
-      const proc = spawn(ffprobe, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '';
-      proc.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString();
-      });
-      proc.on('error', () => resolve(null));
-      proc.on('close', (code) => {
-        if (code !== 0) {
-          resolve(null);
-          return;
-        }
-        const name = stdout.trim().split(/\r?\n/)[0]?.trim() || '';
-        resolve(name || null);
-      });
-    });
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
-}
-
 /**
  * Normalize any screen-cast video to H.264 MP4 for Chrome preview + Tizen,
  * capped at 1920 on the long edge (CRF 23, same profile as legacy MOV convert).
@@ -136,7 +88,7 @@ export async function normalizeVideoToH264Mp4(
         '+faststart',
         // Cap long edge at 1920; keep aspect ratio.
         '-vf',
-        "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease",
+        "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
         outPath,
       ];
 
@@ -170,42 +122,6 @@ export async function normalizeVideoToH264Mp4(
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
-}
-
-/**
- * Transcode upload to H.264 MP4.
- * - MOV always becomes MP4 (container + codec for kiosks).
- * - MP4 already in H.264 is kept when re-encode would be larger.
- * - HEVC / other codecs always normalize for Chrome preview + TVs.
- */
-export async function prepareScreenCastVideoUpload(
-  input: Buffer,
-  opts: { fileName?: string; mime?: string } = {},
-): Promise<{ buffer: Buffer; reencoded: boolean }> {
-  const fileName = opts.fileName ?? 'video.mp4';
-  const mime = opts.mime ?? '';
-  const ext = inputExtensionForUpload(fileName, mime);
-  const codec = await probeVideoCodecName(input, ext);
-  const normalized = await normalizeVideoToH264Mp4(input, opts);
-
-  const canKeepOriginal =
-    !isMovUpload(mime, fileName) &&
-    isH264Codec(codec) &&
-    normalized.length >= input.length;
-
-  if (canKeepOriginal) {
-    return { buffer: input, reencoded: false };
-  }
-
-  return { buffer: normalized, reencoded: true };
-}
-
-/** @deprecated Prefer prepareScreenCastVideoUpload / normalizeVideoToH264Mp4. */
-export async function convertMovBufferToMp4(input: Buffer): Promise<Buffer> {
-  return normalizeVideoToH264Mp4(input, {
-    fileName: 'input.mov',
-    mime: 'video/quicktime',
-  });
 }
 
 function parseFfmpegDuration(stderr: string): number | null {

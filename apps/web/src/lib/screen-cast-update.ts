@@ -1,16 +1,16 @@
 const VERSION_URL = '/screen-cast-version.json';
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const INITIAL_DELAY_MS = 60_000;
-const DEFER_MS = 3 * 60 * 1000;
-const ATTEMPT_KEY = 'screen-cast-update-attempt';
-const MAX_ATTEMPTS = 2;
+const VERSION_TIMEOUT_MS = 8_000;
+const MAX_DEFER_MS = 3 * 60 * 1000;
+const DEFER_POLL_MS = 1_000;
+const UPDATE_PARAM = '__sc_build';
 
 type UpdateOptions = {
-  /** Defer reload while a video is playing (returns true if mid-playback). */
   isVideoPlaying?: () => boolean;
 };
 
-/** Build actually running on the screen ºw^~)Þt tells stale bundles apart. */
+/** Build running on the screen, also shown in the debug HUD. */
 export function screenCastBuildId(): string {
   return typeof __SCREEN_CAST_BUILD_ID__ === 'string'
     ? __SCREEN_CAST_BUILD_ID__
@@ -18,32 +18,29 @@ export function screenCastBuildId(): string {
 }
 
 async function fetchRemoteBuildId(): Promise<string | null> {
+  const controller = typeof AbortController === 'undefined' ? null : new AbortController();
+  let timer: number | undefined;
   try {
-    const res = await fetch(VERSION_URL, {
+    const request = fetch(VERSION_URL, {
       cache: 'no-store',
       credentials: 'same-origin',
+      signal: controller?.signal,
+    }).then(async (res) => {
+      if (!res.ok) return null;
+      const data = (await res.json()) as { buildId?: string };
+      return typeof data.buildId === 'string' ? data.buildId : null;
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { buildId?: string };
-    return typeof data.buildId === 'string' ? data.buildId : null;
+    const deadline = new Promise<null>((resolve) => {
+      timer = window.setTimeout(() => {
+        resolve(null);
+        controller?.abort();
+      }, VERSION_TIMEOUT_MS);
+    });
+    return await Promise.race([request, deadline]);
   } catch {
     return null;
-  }
-}
-
-function claimReloadAttempt(target: string): boolean {
-  try {
-    const raw = sessionStorage.getItem(ATTEMPT_KEY);
-    const previous = raw
-      ? (JSON.parse(raw) as { target?: string; count?: number })
-      : null;
-    const attempts = previous?.target === target ? previous.count ?? 0 : 0;
-    if (attempts >= MAX_ATTEMPTS) return false;
-    sessionStorage.setItem(ATTEMPT_KEY, JSON.stringify({ target, count: attempts + 1 }));
-    return true;
-  } catch {
-    // Without storage, an offline shell could reload indefinitely.
-    return false;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -52,47 +49,52 @@ export function startScreenCastAutoUpdate(options: UpdateOptions = {}) {
   const current = screenCastBuildId();
   if (current === 'dev') return;
 
+  const currentUrl = new URL(window.location.href);
+  if (currentUrl.searchParams.get(UPDATE_PARAM) === current) {
+    currentUrl.searchParams.delete(UPDATE_PARAM);
+    window.history.replaceState(window.history.state, '', currentUrl.href);
+  }
+
   let stopped = false;
   let checking = false;
   let reloadScheduled = false;
   let deferTimer: number | undefined;
 
   const checkVersion = async () => {
-    if (stopped || checking || reloadScheduled || navigator.onLine === false) return;
+    if (stopped || checking || reloadScheduled) return;
 
     checking = true;
     const remote = await fetchRemoteBuildId();
     checking = false;
     if (stopped || !remote || remote === 'dev' || remote === current) return;
 
+    // Keep the attempt in the URL until that build boots, even when storage
+    // is disabled. An intermediary serving stale HTML cannot cause a loop.
+    const target = new URL(window.location.href);
+    if (target.searchParams.get(UPDATE_PARAM) === remote) return;
+    target.searchParams.set(UPDATE_PARAM, remote);
+
     reloadScheduled = true;
+    const deadline = Date.now() + MAX_DEFER_MS;
     const reload = () => {
-      if (options.isVideoPlaying?.()) {
-        deferTimer = window.setTimeout(reload, DEFER_MS);
+      if (options.isVideoPlaying?.() && Date.now() < deadline) {
+        deferTimer = window.setTimeout(reload, DEFER_POLL_MS);
         return;
       }
-      if (claimReloadAttempt(remote)) window.location.reload();
+      window.location.replace(target.href);
     };
     reload();
   };
 
-  const runCheck = () => {
-    if (navigator.onLine === false) return;
-    void checkVersion();
-    void navigator.serviceWorker
-      ?.getRegistration('/screen-cast')
-      .then((reg) => reg?.update())
-      .catch(() => undefined);
-  };
   const onVisible = () => {
-    if (document.visibilityState === 'visible') runCheck();
+    if (document.visibilityState === 'visible') void checkVersion();
   };
 
-  // First install and repeat activation can happen on the current build.
   navigator.serviceWorker?.addEventListener('controllerchange', checkVersion);
+  window.addEventListener('online', checkVersion);
   document.addEventListener('visibilitychange', onVisible);
-  const initial = window.setTimeout(runCheck, INITIAL_DELAY_MS);
-  const interval = window.setInterval(runCheck, CHECK_INTERVAL_MS);
+  const initial = window.setTimeout(checkVersion, INITIAL_DELAY_MS);
+  const interval = window.setInterval(checkVersion, CHECK_INTERVAL_MS);
 
   return () => {
     stopped = true;
@@ -100,6 +102,7 @@ export function startScreenCastAutoUpdate(options: UpdateOptions = {}) {
     window.clearInterval(interval);
     window.clearTimeout(deferTimer);
     navigator.serviceWorker?.removeEventListener('controllerchange', checkVersion);
+    window.removeEventListener('online', checkVersion);
     document.removeEventListener('visibilitychange', onVisible);
   };
 }
