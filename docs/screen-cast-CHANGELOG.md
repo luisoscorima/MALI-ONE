@@ -10,6 +10,8 @@ Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del m�
 - Las transiciones de agenda validan la playlist y la sesión antes de aceptar
   confirmaciones. El reproductor mantiene la última imagen cargada durante
   cambios de medios y muestra un estado de recuperación si aún no hay imagen.
+- Documento de diseño **fase 2** (control de pantallas: telemetría IP/MAC/modelo,
+  modo noche, reload, puente LAN WoL/MDC): [screen-cast-fase-2.md](./screen-cast-fase-2.md).
 - El indicador `Live` de playlists usa la programación vigente del monitor
   conectado. Al terminar la programación, vuelve a la playlist predeterminada.
 - `/screen-cast` carga su propio HTML y bundle con los mismos enlaces de

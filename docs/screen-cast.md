@@ -1,6 +1,6 @@
 # Transmisión a pantallas (screen-cast)
 
-> Changelog: [screen-cast-CHANGELOG.md](./screen-cast-CHANGELOG.md) · Índice: [README.md](./README.md)
+> Changelog: [screen-cast-CHANGELOG.md](./screen-cast-CHANGELOG.md) · Fase 2 (control de pantallas): [screen-cast-fase-2.md](./screen-cast-fase-2.md) · Índice: [README.md](./README.md)
 
 ## Qué es
 
@@ -108,8 +108,13 @@ UPLOAD_MAX_MB=25
 - Módulo de acceso: `screen_cast`
 - Rutas admin autenticadas; config pública del player sin JWT (conocida por `screenKey`)
 
+## Siguiente fase
+
+Control operativo de dispositivo (telemetría IP/MAC/modelo, modo noche, recarga, encendido/apagado físico vía puente LAN): [screen-cast-fase-2.md](./screen-cast-fase-2.md).
+
 ## Relacionados
 
+- [screen-cast-fase-2.md](./screen-cast-fase-2.md) — diseño fase 2 (on/off, inventario, bridge)
 - [s3-manager.md](./s3-manager.md) — buckets / IAM
 - [plataforma.md](./plataforma.md) — WebSocket en NPM
 

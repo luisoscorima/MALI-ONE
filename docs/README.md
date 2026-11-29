@@ -29,7 +29,7 @@ Convención de nombres: kebab-case alineado a `apps/api/src/modules/<modulo>/` (
 | Enlaces y QR | [links.md](./links.md) | [CHANGELOG](./links-CHANGELOG.md) |
 | Gestor S3 | [s3-manager.md](./s3-manager.md) | [CHANGELOG](./s3-manager-CHANGELOG.md) |
 | Archivos TMS (SFTPGo) | [sftpgo-files.md](./sftpgo-files.md) | [CHANGELOG](./sftpgo-files-CHANGELOG.md) |
-| Transmisión a pantallas | [screen-cast.md](./screen-cast.md) | [CHANGELOG](./screen-cast-CHANGELOG.md) |
+| Transmisión a pantallas | [screen-cast.md](./screen-cast.md) · [Fase 2](./screen-cast-fase-2.md) | [CHANGELOG](./screen-cast-CHANGELOG.md) |
 | Kardex Bsale | [bsale.md](./bsale.md) | [CHANGELOG](./bsale-CHANGELOG.md) |
 | Verificación de pagos | [treasury.md](./treasury.md) | [CHANGELOG](./treasury-CHANGELOG.md) |
 
