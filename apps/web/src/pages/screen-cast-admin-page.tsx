@@ -553,6 +553,8 @@ export function ScreenCastAdminPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [playlistSearch, setPlaylistSearch] = useState('');
+  const [playlistLiveFilter, setPlaylistLiveFilter] = useState('all');
+  const [playlistActivoFilter, setPlaylistActivoFilter] = useState('all');
   const [monitorSearch, setMonitorSearch] = useState('');
   const [connectionFilter, setConnectionFilter] = useState('all');
   const [assignmentFilter, setAssignmentFilter] = useState('all');
@@ -1200,12 +1202,43 @@ export function ScreenCastAdminPage() {
   }
 
   const playlistQuery = playlistSearch.trim().toLocaleLowerCase();
-  const filteredPlaylists = playlists.filter(
-    (playlist) =>
-      !playlistQuery ||
-      playlist.name.toLocaleLowerCase().includes(playlistQuery),
+  const livePlaylistIds = new Set(
+    monitors
+      .filter(
+        (monitor) =>
+          monitor.online &&
+          (monitor.scheduleActive?.playlistId ?? monitor.playlistId),
+      )
+      .map(
+        (monitor) =>
+          monitor.scheduleActive?.playlistId ?? monitor.playlistId!,
+      ),
   );
-  const hasPlaylistSearch = !!playlistQuery;
+  const filteredPlaylists = playlists.filter((playlist) => {
+    const matchesSearch =
+      !playlistQuery ||
+      playlist.name.toLocaleLowerCase().includes(playlistQuery);
+    const isLive = livePlaylistIds.has(playlist.id);
+    const matchesLive =
+      playlistLiveFilter === 'all' ||
+      (playlistLiveFilter === 'live' ? isLive : !isLive);
+    const matchesActivo =
+      playlistActivoFilter === 'all' ||
+      (playlistActivoFilter === 'active'
+        ? playlist.activo
+        : !playlist.activo);
+    return matchesSearch && matchesLive && matchesActivo;
+  });
+  const hasPlaylistFilters = !!(
+    playlistQuery ||
+    playlistLiveFilter !== 'all' ||
+    playlistActivoFilter !== 'all'
+  );
+  function resetPlaylistFilters() {
+    setPlaylistSearch('');
+    setPlaylistLiveFilter('all');
+    setPlaylistActivoFilter('all');
+  }
 
   const monitorQuery = monitorSearch.trim().toLocaleLowerCase();
   const hasMonitorFilters = !!(monitorQuery || connectionFilter !== 'all' || assignmentFilter !== 'all');
@@ -1264,24 +1297,69 @@ export function ScreenCastAdminPage() {
                       Playlists reutilizables con imágenes, GIFs y videos.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-end gap-2">
-                    <label className="grid min-w-0 flex-1 basis-48 gap-1 text-sm">
-                      Buscar playlist
-                      <Input
-                        type="search"
-                        placeholder="Nombre de la playlist"
-                        value={playlistSearch}
-                        onChange={(event) =>
-                          setPlaylistSearch(event.target.value)
-                        }
-                      />
-                    </label>
-                    <Button type="button" onClick={openCreatePlaylist}>
-                      <Plus size={16} />
-                      Nueva playlist
-                    </Button>
-                  </div>
+                  <Button type="button" onClick={openCreatePlaylist}>
+                    <Plus size={16} />
+                    Nueva playlist
+                  </Button>
                 </div>
+
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="grid min-w-0 flex-1 basis-64 gap-1 text-sm">
+                    Buscar playlist
+                    <Input
+                      type="search"
+                      placeholder="Nombre de la playlist"
+                      value={playlistSearch}
+                      onChange={(event) =>
+                        setPlaylistSearch(event.target.value)
+                      }
+                    />
+                  </label>
+                  <div className="grid gap-1 text-sm">
+                    <Label htmlFor="playlist-live">Live</Label>
+                    <Select
+                      value={playlistLiveFilter}
+                      onValueChange={setPlaylistLiveFilter}
+                    >
+                      <SelectTrigger id="playlist-live" className="w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Todas</SelectItem>
+                        <SelectItem value="live">En vivo</SelectItem>
+                        <SelectItem value="idle">Sin live</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-1 text-sm">
+                    <Label htmlFor="playlist-activo">Estado</Label>
+                    <Select
+                      value={playlistActivoFilter}
+                      onValueChange={setPlaylistActivoFilter}
+                    >
+                      <SelectTrigger id="playlist-activo" className="w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Todas</SelectItem>
+                        <SelectItem value="active">Activas</SelectItem>
+                        <SelectItem value="inactive">Inactivas</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {hasPlaylistFilters ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={resetPlaylistFilters}
+                    >
+                      Restablecer filtros
+                    </Button>
+                  ) : null}
+                </div>
+                <p role="status" className="text-sm text-muted-foreground">
+                  {filteredPlaylists.length} de {playlists.length} playlists
+                </p>
 
                 {playlists.length === 0 ? (
                   <EmptyState
@@ -1289,21 +1367,10 @@ export function ScreenCastAdminPage() {
                     description="Crea una lista y añade imágenes o videos."
                   />
                 ) : filteredPlaylists.length === 0 ? (
-                  <div className="space-y-3">
-                    <EmptyState
-                      title="Sin coincidencias"
-                      description="Prueba otro nombre o limpia la búsqueda."
-                    />
-                    <div className="flex justify-center">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setPlaylistSearch('')}
-                      >
-                        Limpiar búsqueda
-                      </Button>
-                    </div>
-                  </div>
+                  <EmptyState
+                    title="Sin coincidencias"
+                    description="Prueba otra búsqueda o restablece los filtros."
+                  />
                 ) : (
                   <TableShell>
                     <Table>
@@ -1405,11 +1472,6 @@ export function ScreenCastAdminPage() {
                     </Table>
                   </TableShell>
                 )}
-                {hasPlaylistSearch && filteredPlaylists.length > 0 ? (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    {filteredPlaylists.length} de {playlists.length} playlists
-                  </p>
-                ) : null}
               </section>
             </TabsContent>
 
