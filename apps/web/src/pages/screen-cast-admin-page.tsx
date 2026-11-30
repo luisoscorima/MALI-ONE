@@ -1245,7 +1245,7 @@ export function ScreenCastAdminPage() {
         value={activeTab}
         onValueChange={(v) => setActiveTab(v as AdminTab)}
       >
-        <TabsList className="flex h-auto min-h-9 w-full flex-wrap justify-start gap-1 sm:w-auto">
+        <TabsList>
           <TabsTrigger value="playlists">Listas de reproducción</TabsTrigger>
           <TabsTrigger value="monitors">Monitores</TabsTrigger>
           <TabsTrigger value="schedule">Programación</TabsTrigger>
