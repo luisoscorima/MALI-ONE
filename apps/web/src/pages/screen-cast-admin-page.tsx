@@ -117,18 +117,20 @@ type MonitorDraft = {
   photoUrl: string;
 };
 
-type AdminTab = 'config' | 'preview';
-type ConfigSection = 'playlists' | 'monitors' | 'schedule';
+type AdminTab = 'playlists' | 'monitors' | 'schedule' | 'preview';
 
-const CONFIG_SECTIONS = new Set<ConfigSection>([
+const ADMIN_TABS = new Set<AdminTab>([
   'playlists',
   'monitors',
   'schedule',
+  'preview',
 ]);
 
-function parseConfigSection(value: string | null): ConfigSection {
-  if (value && CONFIG_SECTIONS.has(value as ConfigSection)) {
-    return value as ConfigSection;
+function parseAdminTab(tab: string | null, section: string | null): AdminTab {
+  if (tab && ADMIN_TABS.has(tab as AdminTab)) return tab as AdminTab;
+  // Compat: URLs anteriores con ?section= dentro de Configuración
+  if (section === 'monitors' || section === 'schedule' || section === 'playlists') {
+    return section;
   }
   return 'playlists';
 }
@@ -541,9 +543,10 @@ export function ScreenCastAdminPage() {
   const toast = useToast();
   const confirm = useConfirm();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab: AdminTab =
-    searchParams.get('tab') === 'preview' ? 'preview' : 'config';
-  const configSection = parseConfigSection(searchParams.get('section'));
+  const activeTab = parseAdminTab(
+    searchParams.get('tab'),
+    searchParams.get('section'),
+  );
 
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [monitors, setMonitors] = useState<ScreenCastMonitorDto[]>([]);
@@ -559,17 +562,9 @@ export function ScreenCastAdminPage() {
 
   function setActiveTab(next: AdminTab) {
     const params = new URLSearchParams(searchParams);
-    if (next === 'preview') params.set('tab', 'preview');
-    else params.delete('tab');
-    // Conservar `section` al ir a preview y al volver a configuración.
-    setSearchParams(params, { replace: true });
-  }
-
-  function setConfigSection(next: ConfigSection) {
-    const params = new URLSearchParams(searchParams);
-    params.delete('tab');
-    if (next === 'playlists') params.delete('section');
-    else params.set('section', next);
+    params.delete('section');
+    if (next === 'playlists') params.delete('tab');
+    else params.set('tab', next);
     setSearchParams(params, { replace: true });
   }
 
@@ -1200,7 +1195,7 @@ export function ScreenCastAdminPage() {
 
   function goToPlaylistFromMonitor(playlistId: string | null | undefined) {
     if (!playlistId) return;
-    setConfigSection('playlists');
+    setActiveTab('playlists');
     openPlaylistEditor(playlistId);
   }
 
@@ -1250,23 +1245,14 @@ export function ScreenCastAdminPage() {
         value={activeTab}
         onValueChange={(v) => setActiveTab(v as AdminTab)}
       >
-        <TabsList>
-          <TabsTrigger value="config">Configuración</TabsTrigger>
+        <TabsList className="flex h-auto min-h-9 w-full flex-wrap justify-start gap-1 sm:w-auto">
+          <TabsTrigger value="playlists">Listas de reproducción</TabsTrigger>
+          <TabsTrigger value="monitors">Monitores</TabsTrigger>
+          <TabsTrigger value="schedule">Programación</TabsTrigger>
           <TabsTrigger value="preview">Vista previa</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="config" className="space-y-4">
-          <Tabs
-            value={configSection}
-            onValueChange={(v) => setConfigSection(v as ConfigSection)}
-          >
-            <TabsList className="flex h-auto min-h-9 w-full flex-wrap justify-start gap-1 sm:w-auto">
-              <TabsTrigger value="playlists">Listas de reproducción</TabsTrigger>
-              <TabsTrigger value="monitors">Monitores</TabsTrigger>
-              <TabsTrigger value="schedule">Programación</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="playlists" className="space-y-4">
+        <TabsContent value="playlists" className="space-y-4">
               <section className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
@@ -1726,16 +1712,14 @@ export function ScreenCastAdminPage() {
               </section>
             </TabsContent>
 
-            <TabsContent value="schedule" className="space-y-4">
-              <ScreenCastSchedulePanel
-                monitors={monitors}
-                playlists={playlists}
-                monthCursor={scheduleMonthCursor}
-                onMonthChange={setScheduleMonthCursor}
-                onChanged={() => void loadLists()}
-              />
-            </TabsContent>
-          </Tabs>
+        <TabsContent value="schedule" className="space-y-4">
+          <ScreenCastSchedulePanel
+            monitors={monitors}
+            playlists={playlists}
+            monthCursor={scheduleMonthCursor}
+            onMonthChange={setScheduleMonthCursor}
+            onChanged={() => void loadLists()}
+          />
         </TabsContent>
 
         <TabsContent value="preview" className="space-y-4">
