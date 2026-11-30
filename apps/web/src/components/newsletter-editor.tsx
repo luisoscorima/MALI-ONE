@@ -959,7 +959,7 @@ export const NewsletterEditor = forwardRef<
               // Selection is optional after the upload.
             }
           } finally {
-            pendingUploads.current--;
+            pendingUploads.current = Math.max(0, pendingUploads.current - 1);
             if (active && !pendingUploads.current) setUploading(false);
           }
         },

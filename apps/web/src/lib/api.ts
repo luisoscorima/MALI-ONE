@@ -2066,13 +2066,23 @@ export const api = {
     const form = new FormData();
     form.append('file', file);
     if (scope) form.append('scope', scope);
+    // Allow time for the multipart transfer before the API starts its S3 deadline.
+    const signal = AbortSignal.timeout(300_000);
     return request<import('@mali-one/shared').NewsletterAssetUploadResultDto>(
       '/api/newsletters/assets/upload',
       {
         method: 'POST',
         body: form,
+        signal,
       },
-    );
+    ).catch((error: unknown) => {
+      if (signal.aborted) {
+        throw new Error(
+          'La subida tardó demasiado. Inténtalo de nuevo en unos segundos.',
+        );
+      }
+      throw error;
+    });
   },
 
   getBsaleOffices: () =>

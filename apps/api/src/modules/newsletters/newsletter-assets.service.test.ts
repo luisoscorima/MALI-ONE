@@ -60,6 +60,31 @@ test('reports an S3 write rejection separately from anonymous-read errors', asyn
     && error.message.includes('permisos de escritura'));
 });
 
+test('reports an expired S3 upload deadline as a retryable failure', async (t) => {
+  const png = await solidPng(16, 16);
+  const deadline = AbortSignal.abort(new DOMException('Expired', 'TimeoutError'));
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline);
+  let uploadSignal: AbortSignal | undefined;
+  const s3 = {
+    ...mockS3(),
+    async uploadFile(_key: string, _body: Buffer, _mime: string, signal?: AbortSignal) {
+      uploadSignal = signal;
+      signal?.throwIfAborted();
+      return 'https://example.test/image.jpg';
+    },
+  };
+  const service = new NewsletterAssetsService(s3 as never, mockConfig() as never);
+  await assert.rejects(() => service.upload({
+    originalname: 'timed-out.png',
+    mimetype: 'image/png',
+    size: png.length,
+    buffer: png,
+  }), (error: unknown) => error instanceof ServiceUnavailableException
+    && error.message.includes('S3 tardó demasiado'));
+  assert.deepEqual(timeout.mock.calls[0]?.arguments, [60_000]);
+  assert.equal(uploadSignal, deadline);
+});
+
 test('reports the effective configured upload limit within the multipart ceiling', () => {
   const s3 = mockS3();
   const limit = (config: Record<string, string>) =>

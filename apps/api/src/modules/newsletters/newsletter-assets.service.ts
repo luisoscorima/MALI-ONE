@@ -18,6 +18,8 @@ const ALLOWED_MIME = new Set([
 ]);
 
 export const NEWSLETTER_ASSET_MAX_BYTES = 40 * 1024 * 1024;
+const S3_UPLOAD_TIMEOUT_MS = 60_000;
+const S3_CLEANUP_TIMEOUT_MS = 5_000;
 
 type UploadedFile = {
   originalname: string;
@@ -96,18 +98,24 @@ export class NewsletterAssetsService {
 
     const scope = sanitizeScope(scopeRaw);
     const key = this.s3.buildNewsletterAssetKey(scope, uploadName);
+    const uploadSignal = AbortSignal.timeout(S3_UPLOAD_TIMEOUT_MS);
     let url: string;
     try {
-      url = await this.s3.uploadFile(key, image.buffer, image.mimeType);
+      url = await this.s3.uploadFile(key, image.buffer, image.mimeType, uploadSignal);
     } catch (error) {
       const code = error instanceof Error ? error.name : 'unknown';
       this.logger.warn(`No se pudo escribir una imagen de boletín en S3 (${code})`);
+      if (uploadSignal.aborted) {
+        throw new ServiceUnavailableException(
+          'S3 tardó demasiado en guardar la imagen. Inténtalo de nuevo en unos segundos.',
+        );
+      }
       throw new ServiceUnavailableException(
         'No se pudo guardar la imagen en S3. Si el error continúa, revisa los permisos de escritura del servidor.',
       );
     }
     if (!await this.s3.isPubliclyReadable(key).catch(() => false)) {
-      await this.s3.deleteFile(key).catch(() => undefined);
+      await this.s3.deleteFile(key, AbortSignal.timeout(S3_CLEANUP_TIMEOUT_MS)).catch(() => undefined);
       throw new ServiceUnavailableException(
         'La imagen no se puede abrir sin iniciar sesión. Verifica la lectura pública del prefijo de boletines en S3.',
       );

@@ -8,6 +8,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'crypto';
+import { addAbortListener } from 'node:events';
 import { Readable } from 'stream';
 import { optionalAwsCredentials } from '../aws/aws-client-options';
 
@@ -26,6 +27,8 @@ export class S3Service {
     const credentials = optionalAwsCredentials(config, 'AWS');
     this.client = new S3Client({
       region: this.region,
+      // Avoid the optional checksum header on PutObject in the deployed runtime.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
       ...(credentials ? { credentials } : {}),
     });
   }
@@ -74,17 +77,20 @@ export class S3Service {
     key: string,
     body: Buffer,
     mimeType: string,
+    abortSignal?: AbortSignal,
   ): Promise<string> {
     // Do not set object ACL: modern buckets use "Bucket owner enforced"
     // (ACLs disabled). Public access comes from bucket policy when
     // S3_PUBLIC_READ=true.
-    await this.client.send(
+    await this.sendWrite(
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
         Body: body,
         ContentType: mimeType,
+        ContentLength: body.length,
       }),
+      abortSignal,
     );
 
     if (this.publicRead) {
@@ -98,10 +104,34 @@ export class S3Service {
     );
   }
 
-  async deleteFile(key: string): Promise<void> {
-    await this.client.send(
+  async deleteFile(key: string, abortSignal?: AbortSignal): Promise<void> {
+    await this.sendWrite(
       new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
+      abortSignal,
     );
+  }
+
+  private async sendWrite(
+    command: PutObjectCommand | DeleteObjectCommand,
+    abortSignal?: AbortSignal,
+  ): Promise<void> {
+    if (!abortSignal) {
+      await this.client.send(command);
+      return;
+    }
+
+    abortSignal.throwIfAborted();
+    let rejectOnAbort!: (reason: unknown) => void;
+    const aborted = new Promise<never>((_, reject) => {
+      rejectOnAbort = reject;
+    });
+    const listener = addAbortListener(abortSignal, () => rejectOnAbort(abortSignal.reason));
+    try {
+      // End the caller's wait even if the SDK is sleeping before a retry.
+      await Promise.race([this.client.send(command, { abortSignal }), aborted]);
+    } finally {
+      listener[Symbol.dispose]();
+    }
   }
 
   async getReadableUrl(key: string): Promise<string> {
