@@ -16,6 +16,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { ScreenCastPlaybackErrorDto } from '@mali-one/shared';
 import { AppModule } from '@prisma/client';
 import type { Request, Response } from 'express';
 import { Public } from '../../core/guards/public.decorator';
@@ -287,6 +288,9 @@ export class ScreenCastController {
   ) {
     const before = await this.service.getMonitor(id);
     const monitor = await this.service.updateMonitor(id, body);
+    if (before.screenKey !== monitor.screenKey) {
+      this.gateway.forgetPlaybackStatus(before.screenKey);
+    }
     const keys = new Set<string>([before.screenKey, monitor.screenKey]);
     for (const key of keys) {
       await this.gateway.catchUpScreen(key);
@@ -296,8 +300,11 @@ export class ScreenCastController {
 
   @Delete('monitors/:id')
   @RequireModule(AppModule.screen_cast)
-  deleteMonitor(@Param('id') id: string) {
-    return this.service.deleteMonitor(id);
+  async deleteMonitor(@Param('id') id: string) {
+    const monitor = await this.service.getMonitor(id);
+    const result = await this.service.deleteMonitor(id);
+    this.gateway.forgetPlaybackStatus(monitor.screenKey);
+    return result;
   }
 
   // --- Schedule overrides ---
@@ -450,6 +457,7 @@ export class ScreenCastController {
     playbackIndex: number | null;
     playbackTotal: number | null;
     lastError: string | null;
+    lastErrorDetail: ScreenCastPlaybackErrorDto | null;
   } {
     const playback = this.gateway.getPlaybackStatus(monitor.screenKey);
     return {
@@ -461,6 +469,7 @@ export class ScreenCastController {
       playbackIndex: playback?.index ?? null,
       playbackTotal: playback?.total ?? null,
       lastError: playback?.lastError ?? null,
+      lastErrorDetail: playback?.lastErrorDetail ?? null,
     };
   }
 }

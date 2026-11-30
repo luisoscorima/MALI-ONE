@@ -4,6 +4,9 @@ Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del m�
 
 ## [Unreleased]
 
+- El panel permite copiar el enlace de recuperación de cada monitor. Los
+  errores de reproducción muestran el ítem, el nombre del archivo cuando está
+  disponible y la hora del primer reporte.
 - Configuración y medios priorizan la red. El respaldo de arranque e imágenes se
   consulta tras un fallo, con una espera acotada. Los videos se transmiten por
   rangos y el reproductor reintenta la configuración por HTTPS.

@@ -26,6 +26,7 @@ import {
   CopyPlus,
   Eye,
   Film,
+  LifeBuoy,
   ListMusic,
   Monitor,
   Pencil,
@@ -154,8 +155,8 @@ function emptyMonitorDraft(): MonitorDraft {
   };
 }
 
-function playerUrl(screenKey: string): string {
-  return `${window.location.origin}/screen-cast?id=${encodeURIComponent(screenKey)}`;
+function playerUrl(screenKey: string, path: '/screen-cast' | '/kiosk'): string {
+  return `${window.location.origin}${path}?id=${encodeURIComponent(screenKey)}`;
 }
 
 function orientationLabel(orientation: ScreenCastOrientation): string {
@@ -208,6 +209,38 @@ function OnlineStatusBadge({
         ) : null}
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+const playbackErrorDate = new Intl.DateTimeFormat('es-PE', {
+  dateStyle: 'short',
+  timeStyle: 'short',
+  timeZone: 'America/Lima',
+});
+
+function MonitorPlaybackError({
+  monitor,
+  className,
+}: {
+  monitor: ScreenCastMonitorDto;
+  className?: string;
+}) {
+  if (!monitor.lastError) return null;
+  const detail = monitor.lastErrorDetail;
+  const since = detail ? new Date(detail.since) : null;
+  const item = detail?.itemIndex == null ? null : `Ítem ${detail.itemIndex + 1}`;
+  const source = [item, detail?.mediaName].filter(Boolean).join(' · ');
+
+  return (
+    <div className={cn('space-y-0.5 text-destructive', className)}>
+      <p className="font-medium">{monitor.lastError}</p>
+      {source && <p className="break-all text-foreground">{source}</p>}
+      {since && !Number.isNaN(since.getTime()) && (
+        <p className="text-muted-foreground">
+          Desde <time dateTime={detail?.since}>{playbackErrorDate.format(since)}</time>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -1117,11 +1150,18 @@ export function ScreenCastAdminPage() {
     }
   }
 
-  function copyUrl(screenKey: string) {
-    void navigator.clipboard.writeText(playerUrl(screenKey)).then(
-      () => toast.success('URL copiada'),
-      () => toast.error('No se pudo copiar'),
-    );
+  async function copyUrl(
+    screenKey: string,
+    path: '/screen-cast' | '/kiosk' = '/screen-cast',
+  ) {
+    try {
+      await navigator.clipboard.writeText(playerUrl(screenKey, path));
+      toast.success(
+        path === '/kiosk' ? 'Enlace de recuperación copiado' : 'URL copiada',
+      );
+    } catch {
+      toast.error('No se pudo copiar');
+    }
   }
 
   function selectMonitorForPreview(monitorId: string) {
@@ -1397,7 +1437,7 @@ export function ScreenCastAdminPage() {
                     <TableHead>Orientación</TableHead>
                     <TableHead>Reproducción</TableHead>
                     <TableHead>Playlist</TableHead>
-                    <TableHead className="w-52 text-right">Acciones</TableHead>
+                    <TableHead className="w-60 text-right">Acciones</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1423,14 +1463,7 @@ export function ScreenCastAdminPage() {
                             <ScheduleActiveBadge
                               scheduleActive={m.scheduleActive}
                             />
-                            {m.lastError ? (
-                              <p
-                                className="max-w-40 truncate text-xs text-destructive"
-                                title={m.lastError}
-                              >
-                                {m.lastError}
-                              </p>
-                            ) : null}
+                            <MonitorPlaybackError monitor={m} className="max-w-56 text-xs" />
                           </div>
                         </TableCell>
                         <TableCell className="font-medium">
@@ -1509,9 +1542,16 @@ export function ScreenCastAdminPage() {
                             <IconActionButton
                               variant="ghost"
                               label="Copiar URL"
-                              onClick={() => copyUrl(m.screenKey)}
+                              onClick={() => void copyUrl(m.screenKey)}
                             >
                               <Copy size={16} />
+                            </IconActionButton>
+                            <IconActionButton
+                              variant="ghost"
+                              label="Copiar enlace de recuperación"
+                              onClick={() => void copyUrl(m.screenKey, '/kiosk')}
+                            >
+                              <LifeBuoy size={16} aria-hidden="true" />
                             </IconActionButton>
                             <IconActionButton
                               variant="ghost"
@@ -1591,9 +1631,7 @@ export function ScreenCastAdminPage() {
                       </span>
                     ) : null}
                   </p>
-                  {previewMonitor.lastError ? (
-                    <p className="text-destructive">{previewMonitor.lastError}</p>
-                  ) : null}
+                  <MonitorPlaybackError monitor={previewMonitor} />
                 </div>
               </div>
               <div className="flex justify-center">

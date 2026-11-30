@@ -57,3 +57,53 @@ test('the server owns playlist assignment and rejects delayed ready messages', a
   assert.notEqual(agenda.clock?.syncId, base.clock.syncId);
   assert.deepEqual(agenda.clock?.durationsMs, [2_000]);
 });
+
+test('the last media error survives status refreshes and reconnects until playback resumes', (t) => {
+  let now = Date.parse('2026-11-30T13:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const gateway = new ScreenCastGateway({} as ScreenCastService);
+  t.after(() => gateway.onModuleDestroy());
+  const client = {
+    id: 'lobby-socket',
+    handshake: { auth: { screenKey: 'lobby' } },
+    data: { playlistId: 'base' },
+  } as unknown as Socket;
+  gateway.handleConnection(client);
+
+  const failure = {
+    index: 2,
+    total: 5,
+    lastError: 'Video sin datos.',
+    lastErrorDetail: {
+      itemIndex: 2,
+      mediaType: 'video',
+      mediaName: 'https://mali.example/videos/visita.mp4?signature=hidden',
+      since: 'ignored: the server sets this',
+    },
+  };
+  assert.deepEqual(gateway.handleStatus(client, failure), { ok: true });
+  const first = gateway.getPlaybackStatus('lobby')?.lastErrorDetail;
+  assert.deepEqual(first, {
+    itemIndex: 2,
+    mediaType: 'video',
+    mediaName: 'visita.mp4',
+    since: '2026-11-30T13:00:00.000Z',
+  });
+
+  now += 5_000;
+  gateway.handleStatus(client, failure);
+  assert.deepEqual(gateway.getPlaybackStatus('lobby')?.lastErrorDetail, first);
+
+  gateway.handleDisconnect(client);
+  assert.deepEqual(gateway.getPlaybackStatus('lobby'), {
+    index: null, total: null, lastError: failure.lastError, lastErrorDetail: first,
+  });
+
+  gateway.handleConnection(client);
+  gateway.handleStatus(client, { index: 0, total: 0 });
+  assert.deepEqual(gateway.getPlaybackStatus('lobby')?.lastErrorDetail, first);
+  gateway.handleStatus(client, { index: 0, total: 5, lastError: null });
+  assert.deepEqual(gateway.getPlaybackStatus('lobby'), {
+    index: 0, total: 5, lastError: null, lastErrorDetail: null,
+  });
+});

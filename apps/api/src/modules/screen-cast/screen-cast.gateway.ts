@@ -8,6 +8,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Logger, OnModuleDestroy } from '@nestjs/common';
+import type { ScreenCastPlaybackErrorDto } from '@mali-one/shared';
 import { randomUUID } from 'crypto';
 import { Namespace, Server, Socket } from 'socket.io';
 import { Public } from '../../core/guards/public.decorator';
@@ -59,10 +60,27 @@ type PlaybackStatus = {
   index: number;
   total: number;
   lastError: string | null;
+  lastErrorDetail: ScreenCastPlaybackErrorDto | null;
   mediaTimeMs: number | null;
   holding: boolean;
   updatedAt: number;
 };
+
+function errorItem(detail: unknown): Omit<ScreenCastPlaybackErrorDto, 'since'> {
+  const item = detail && typeof detail === 'object'
+    ? detail as Record<string, unknown>
+    : {};
+  const name = typeof item.mediaName === 'string' ? item.mediaName : '';
+  const mediaName = name.split(/[?#]/, 1)[0]?.split(/[/\\]/).pop()
+    ?.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 160) || null;
+  return {
+    itemIndex: typeof item.itemIndex === 'number' && Number.isSafeInteger(item.itemIndex) &&
+      item.itemIndex >= 0 ? item.itemIndex : null,
+    mediaType: item.mediaType === 'image' || item.mediaType === 'gif' ||
+      item.mediaType === 'video' ? item.mediaType : null,
+    mediaName,
+  };
+}
 
 type PlaylistClock = {
   syncId: string;
@@ -369,16 +387,16 @@ export class ScreenCastGateway
       index?: number;
       total?: number;
       lastError?: string | null;
+      lastErrorDetail?: unknown;
       mediaTimeMs?: number | null;
       holding?: boolean;
     },
   ) {
-    const key = (
-      body?.screenKey?.trim() ||
-      (client.data.screenKey as string | undefined) ||
-      ''
-    ).toLowerCase();
-    if (!key) return { ok: false };
+    const key = client.data.screenKey as string | undefined;
+    const reportedKey = typeof body?.screenKey === 'string'
+      ? body.screenKey.trim().toLowerCase()
+      : '';
+    if (!key || (reportedKey && reportedKey !== key)) return { ok: false };
     const index = Number(body?.index);
     const total = Number(body?.total);
     const mediaRaw = body?.mediaTimeMs;
@@ -388,13 +406,35 @@ export class ScreenCastGateway
         : Number.isFinite(Number(mediaRaw))
           ? Math.max(0, Math.round(Number(mediaRaw)))
           : null;
+    const previous = this.playback.get(key);
+    const now = Date.now();
+    let lastError = previous?.lastError ?? null;
+    let lastErrorDetail = previous?.lastErrorDetail ?? null;
+    if (body?.lastError === null) {
+      lastError = null;
+      lastErrorDetail = null;
+    } else if (typeof body?.lastError === 'string' && client.data.playlistId) {
+      const message = body.lastError.trim().slice(0, 256);
+      if (message) {
+        const item = errorItem(body.lastErrorDetail);
+        const since = lastError === message && lastErrorDetail &&
+          lastErrorDetail.itemIndex === item.itemIndex &&
+          lastErrorDetail.mediaType === item.mediaType &&
+          lastErrorDetail.mediaName === item.mediaName
+          ? lastErrorDetail.since
+          : new Date(now).toISOString();
+        lastError = message;
+        lastErrorDetail = { ...item, since };
+      }
+    }
     this.playback.set(key, {
       index: Number.isFinite(index) ? index : 0,
       total: Number.isFinite(total) ? total : 0,
-      lastError: body?.lastError?.trim() || null,
+      lastError,
+      lastErrorDetail,
       mediaTimeMs,
       holding: body?.holding === true,
-      updatedAt: Date.now(),
+      updatedAt: now,
     });
     return { ok: true };
   }
@@ -518,18 +558,31 @@ export class ScreenCastGateway
   }
 
   getPlaybackStatus(screenKey: string): {
-    index: number;
-    total: number;
+    index: number | null;
+    total: number | null;
     lastError: string | null;
+    lastErrorDetail: ScreenCastPlaybackErrorDto | null;
   } | null {
     const row = this.playback.get(screenKey.trim().toLowerCase());
     if (!row) return null;
-    if (Date.now() - row.updatedAt > 120_000) return null;
+    const fresh = row.updatedAt !== 0 && Date.now() - row.updatedAt <= 120_000;
+    if (!fresh && !row.lastError) return null;
     return {
-      index: row.index,
-      total: row.total,
+      index: fresh ? row.index : null,
+      total: fresh ? row.total : null,
       lastError: row.lastError,
+      lastErrorDetail: row.lastErrorDetail,
     };
+  }
+
+  forgetPlaybackStatus(screenKey: string) {
+    this.playback.delete(screenKey);
+  }
+
+  private resetPlaybackProgress(screenKey: string) {
+    const row = this.playback.get(screenKey);
+    if (row?.lastError) row.updatedAt = 0;
+    else this.forgetPlaybackStatus(screenKey);
   }
 
   /**
@@ -1108,7 +1161,7 @@ export class ScreenCastGateway
       }
 
       if (previous && previous !== playlistId) {
-        this.playback.delete(key);
+        this.resetPlaybackProgress(key);
         const session = this.sessions.get(previous);
         if (session && !session.done) {
           session.members.delete(key);
@@ -1159,7 +1212,7 @@ export class ScreenCastGateway
     if (set.size === 0) {
       const playlistId = this.playlistByScreen.get(screenKey) ?? null;
       this.connections.delete(screenKey);
-      this.playback.delete(screenKey);
+      this.resetPlaybackProgress(screenKey);
       this.playlistByScreen.delete(screenKey);
       if (playlistId) this.publishPlayable(playlistId);
     }

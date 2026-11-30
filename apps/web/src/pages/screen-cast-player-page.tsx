@@ -10,6 +10,7 @@ import { io, type Socket } from 'socket.io-client';
 import {
   isScreenCastPortrait,
   type ScreenCastOrientation,
+  type ScreenCastPlaybackErrorDto,
   type ScreenCastPublicConfigDto,
   type ScreenCastPublicItemDto,
 } from '@mali-one/shared';
@@ -93,6 +94,28 @@ type StillSlide = {
   /** Ken Burns variant (0–3) while this slide was front. */
   kenVariant: number;
 };
+
+type MediaError = Omit<ScreenCastPlaybackErrorDto, 'since'> & { message: string };
+
+function createMediaError(
+  message: string,
+  item: ScreenCastPublicItemDto,
+  itemIndex: number,
+): MediaError {
+  let mediaName: string | null = null;
+  try {
+    // Use the source rather than the ranged playback URL, which embeds it.
+    const url = new URL(item.mediaUrl, window.location.origin);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      const name = decodeURIComponent(url.pathname.split('/').pop() || '');
+      mediaName = name.trim().slice(0, 160) || null;
+    }
+  } catch {
+    // The item number still identifies a malformed URL.
+  }
+
+  return { message, itemIndex, mediaType: item.mediaType, mediaName };
+}
 
 /** Keep in sync with `@keyframes sc-kenburns-*` in index.css. */
 function kenBurnsTransform(variant: number, progress: number): string {
@@ -283,7 +306,7 @@ export function ScreenCastPlayerPage() {
   const [debugLines, setDebugLines] = useState<string[]>([]);
   const [videoCovered, setVideoCovered] = useState(true);
   const [videoHolding, setVideoHolding] = useState(false);
-  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<MediaError | null>(null);
   const [viewportPortrait, setViewportPortrait] = useState(() =>
     typeof window !== 'undefined' ? isViewportPortrait() : true,
   );
@@ -327,7 +350,8 @@ export function ScreenCastPlayerPage() {
    * freeze the shared timeline. */
   const videoPlaybackActiveRef = useRef(false);
   const videoHoldingRef = useRef(false);
-  const mediaErrorRef = useRef<string | null>(null);
+  const mediaErrorRef = useRef<MediaError | null>(null);
+  const hasShownMediaRef = useRef(false);
   const stallCountRef = useRef(0);
   /**
    * Local still/GIF progress for sibling desync checks. Video uses
@@ -346,9 +370,10 @@ export function ScreenCastPlayerPage() {
     setVideoHolding(holding);
   }, []);
 
-  const reportMediaError = useCallback((message: string | null) => {
-    mediaErrorRef.current = message;
-    setMediaError(message);
+  const reportMediaError = useCallback((failure: MediaError | null) => {
+    if (failure === null) hasShownMediaRef.current = true;
+    mediaErrorRef.current = failure;
+    setMediaError(failure);
   }, []);
 
   const kioskToast = useCallback(
@@ -952,12 +977,12 @@ export function ScreenCastPlayerPage() {
   }, [screenKey, isPreview]);
 
   const emitStatus = useCallback(
-    (payload: { index: number; total: number; lastError?: string | null }) => {
+    (payload: { index: number; total: number }) => {
       if (isPreview) return;
       const socket = socketRef.current;
       if (!socket?.connected || !screenKey) return;
-      const holding =
-        videoHoldingRef.current || waitingGoRef.current || mediaErrorRef.current !== null;
+      const failure = mediaErrorRef.current;
+      const holding = videoHoldingRef.current || waitingGoRef.current || failure !== null;
       const video = videoRef.current;
       let mediaTimeMs: number | null = null;
       if (!holding) {
@@ -990,7 +1015,14 @@ export function ScreenCastPlayerPage() {
         screenKey,
         index: payload.index,
         total: payload.total,
-        lastError: payload.lastError ?? mediaErrorRef.current,
+        ...(failure ? {
+          lastError: failure.message,
+          lastErrorDetail: {
+            itemIndex: failure.itemIndex,
+            mediaType: failure.mediaType,
+            mediaName: failure.mediaName,
+          },
+        } : hasShownMediaRef.current ? { lastError: null } : {}),
         mediaTimeMs,
         holding,
       });
@@ -1010,6 +1042,12 @@ export function ScreenCastPlayerPage() {
     }, STATUS_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, [isPreview, screenKey, emitStatus]);
+
+  useEffect(() => {
+    if (mediaError || hasShownMediaRef.current) {
+      emitStatus({ index: indexRef.current, total: itemsRef.current.length });
+    }
+  }, [emitStatus, mediaError]);
 
   const jumpToClock = useCallback(() => {
     const epoch = epochMsRef.current;
@@ -1102,7 +1140,9 @@ export function ScreenCastPlayerPage() {
     let lastRetryAt = startedAt;
 
     const reportFirstFrame = () => {
-      if (failed || video.readyState < 2 || video.currentTime <= 0.01) return;
+      if (failed || !videoSrcMatches(video, url) || video.readyState < 2 || video.currentTime <= 0.01) {
+        return;
+      }
       if (!started) {
         started = true;
         videoPlaybackActiveRef.current = true;
@@ -1118,7 +1158,7 @@ export function ScreenCastPlayerPage() {
       videoPlaybackActiveRef.current = false;
       setHold(true);
       setVideoCovered(true);
-      reportMediaError('Video sin datos. Reintentando…');
+      reportMediaError(createMediaError('Video sin datos. Reintentando…', item, index));
       clearPlayAtTimer();
       destroyVideo(video);
       if (solo) {
@@ -1349,8 +1389,8 @@ export function ScreenCastPlayerPage() {
   }
 
   function handleImageError(slide: StillSlide) {
-    if (slide.slideKey !== imageKey) return;
-    reportMediaError('Imagen sin datos. Reintentando…');
+    if (!image || slide.slideKey !== imageKey) return;
+    reportMediaError(createMediaError('Imagen sin datos. Reintentando…', image, index));
     if (imageRetryTimerRef.current != null) return;
     imageRetryTimerRef.current = window.setTimeout(() => {
       imageRetryTimerRef.current = null;
@@ -1404,13 +1444,16 @@ export function ScreenCastPlayerPage() {
                   ['--sc-kb-delay' as string]: `${animation.delayMs}ms`,
                 } : null),
               }}
-              onLoad={isCurrent ? () => showStill(slide) : undefined}
+              onLoad={isCurrent ? (event) => {
+                if (event.currentTarget.naturalWidth > 0) showStill(slide);
+                else handleImageError(slide);
+              } : undefined}
               onError={isCurrent ? () => handleImageError(slide) : undefined}
             />
           );
         })}
         {(loading || (!error && !config?.empty && !videoVisible && !shownStill)) && (
-          <KioskLoader hint={mediaError ?? 'Cargando contenido…'} />
+          <KioskLoader hint={mediaError?.message ?? 'Cargando contenido…'} />
         )}
         {error && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">

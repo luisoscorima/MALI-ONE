@@ -943,6 +943,16 @@ export interface ScreenCastPlaylistPreviewDto {
   mediaType: ScreenCastMediaType;
 }
 
+export interface ScreenCastPlaybackErrorDto {
+  /** 0-based index of the failed item, when reported by the player. */
+  itemIndex: number | null;
+  mediaType: ScreenCastMediaType | null;
+  /** Display name only, without the media URL or its query string. */
+  mediaName: string | null;
+  /** ISO timestamp from the server's first report of this failure. */
+  since: string;
+}
+
 export interface ScreenCastMonitorDto {
   id: string;
   screenKey: string;
@@ -966,6 +976,7 @@ export interface ScreenCastMonitorDto {
   playbackIndex?: number | null;
   playbackTotal?: number | null;
   lastError?: string | null;
+  lastErrorDetail?: ScreenCastPlaybackErrorDto | null;
   createdAt: string;
   updatedAt: string;
 }
