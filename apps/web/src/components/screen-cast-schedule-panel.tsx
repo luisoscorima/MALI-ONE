@@ -144,16 +144,17 @@ export function ScreenCastSchedulePanel({
   monitors,
   playlists,
   onChanged,
+  monthCursor,
+  onMonthChange,
 }: {
   monitors: ScreenCastMonitorDto[];
   playlists: Array<ScreenCastPlaylistDto & { activo: boolean }>;
   onChanged: () => void;
+  monthCursor: Date;
+  onMonthChange: (next: Date) => void;
 }) {
   const toast = useToast();
   const confirm = useConfirm();
-  const [monthCursor, setMonthCursor] = useState(
-    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-  );
   const [overrides, setOverrides] = useState<ScreenCastScheduleOverrideDto[]>(
     [],
   );
@@ -320,7 +321,7 @@ export function ScreenCastSchedulePanel({
   }
 
   return (
-    <section className="space-y-4 border-t pt-8">
+    <section className="space-y-4">
       <div>
         <h3 className="flex items-center gap-2 text-lg font-medium">
           <CalendarDays size={18} />
@@ -338,7 +339,7 @@ export function ScreenCastSchedulePanel({
           variant="outline"
           size="sm"
           onClick={() =>
-            setMonthCursor(
+            onMonthChange(
               new Date(monthCursor.getFullYear(), monthCursor.getMonth() - 1, 1),
             )
           }
@@ -358,7 +359,7 @@ export function ScreenCastSchedulePanel({
           variant="outline"
           size="sm"
           onClick={() =>
-            setMonthCursor(
+            onMonthChange(
               new Date(monthCursor.getFullYear(), monthCursor.getMonth() + 1, 1),
             )
           }

@@ -54,9 +54,19 @@ Firma de playlist (`getPlaylistSignature`): `activo`, `crossfade`, `kenBurns` + 
 
 | Ruta | Uso |
 |------|-----|
-| `/admin/screen-cast` | Admin: playlists, ítems, monitores, agenda, sync (Config por defecto; `?tab=preview` abre Vista previa) |
+| `/admin/screen-cast` | Admin: playlists, ítems, monitores, agenda, sync |
 | `/screen-cast?id={screenKey}` | Player kiosco (público) |
 | `/kiosk?id={screenKey}` | Recuperación online fuera del service worker |
+
+**Admin (`/admin/screen-cast`):**
+
+- Pestañas principales: **Configuración** (por defecto) y **Vista previa** (`?tab=preview`).
+- Dentro de Configuración, sub-secciones vía `?section=`:
+  - `playlists` (default, se omite en la URL)
+  - `monitors`
+  - `schedule`
+- Al abrir Vista previa se conserva `section` (p. ej. `?tab=preview&section=monitors`) para volver a la misma sección con los filtros de monitores intactos.
+- **Ítem reportado** en Vista previa es la posición (`playbackIndex` / `playbackTotal`) que envía el monitor físico por WebSocket; se muestra fuera del marco del `iframe` de preview y no refleja el avance del reproductor embebido.
 
 ## API
 

@@ -118,6 +118,20 @@ type MonitorDraft = {
 };
 
 type AdminTab = 'config' | 'preview';
+type ConfigSection = 'playlists' | 'monitors' | 'schedule';
+
+const CONFIG_SECTIONS = new Set<ConfigSection>([
+  'playlists',
+  'monitors',
+  'schedule',
+]);
+
+function parseConfigSection(value: string | null): ConfigSection {
+  if (value && CONFIG_SECTIONS.has(value as ConfigSection)) {
+    return value as ConfigSection;
+  }
+  return 'playlists';
+}
 
 const DURATION_PRESETS_SEC = [5, 10, 15, 30] as const;
 
@@ -529,19 +543,33 @@ export function ScreenCastAdminPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab: AdminTab =
     searchParams.get('tab') === 'preview' ? 'preview' : 'config';
+  const configSection = parseConfigSection(searchParams.get('section'));
 
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [monitors, setMonitors] = useState<ScreenCastMonitorDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [playlistSearch, setPlaylistSearch] = useState('');
   const [monitorSearch, setMonitorSearch] = useState('');
   const [connectionFilter, setConnectionFilter] = useState('all');
   const [assignmentFilter, setAssignmentFilter] = useState('all');
+  const [scheduleMonthCursor, setScheduleMonthCursor] = useState(
+    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  );
 
   function setActiveTab(next: AdminTab) {
     const params = new URLSearchParams(searchParams);
     if (next === 'preview') params.set('tab', 'preview');
     else params.delete('tab');
+    // Conservar `section` al ir a preview y al volver a configuración.
+    setSearchParams(params, { replace: true });
+  }
+
+  function setConfigSection(next: ConfigSection) {
+    const params = new URLSearchParams(searchParams);
+    params.delete('tab');
+    if (next === 'playlists') params.delete('section');
+    else params.set('section', next);
     setSearchParams(params, { replace: true });
   }
 
@@ -1172,9 +1200,17 @@ export function ScreenCastAdminPage() {
 
   function goToPlaylistFromMonitor(playlistId: string | null | undefined) {
     if (!playlistId) return;
-    setActiveTab('config');
+    setConfigSection('playlists');
     openPlaylistEditor(playlistId);
   }
+
+  const playlistQuery = playlistSearch.trim().toLocaleLowerCase();
+  const filteredPlaylists = playlists.filter(
+    (playlist) =>
+      !playlistQuery ||
+      playlist.name.toLocaleLowerCase().includes(playlistQuery),
+  );
+  const hasPlaylistSearch = !!playlistQuery;
 
   const monitorQuery = monitorSearch.trim().toLocaleLowerCase();
   const hasMonitorFilters = !!(monitorQuery || connectionFilter !== 'all' || assignmentFilter !== 'all');
@@ -1219,438 +1255,594 @@ export function ScreenCastAdminPage() {
           <TabsTrigger value="preview">Vista previa</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="config" className="space-y-8">
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <h3 className="flex items-center gap-2 text-lg font-medium">
-                  <ListMusic size={18} />
-                  Listas de reproducción
-                </h3>
-                <p className="mt-1 text-sm text-muted">
-                  Playlists reutilizables con imágenes, GIFs y videos.
-                </p>
-              </div>
-              <Button type="button" onClick={openCreatePlaylist}>
-                <Plus size={16} />
-                Nueva playlist
-              </Button>
-            </div>
+        <TabsContent value="config" className="space-y-4">
+          <Tabs
+            value={configSection}
+            onValueChange={(v) => setConfigSection(v as ConfigSection)}
+          >
+            <TabsList className="flex h-auto min-h-9 w-full flex-wrap justify-start gap-1 sm:w-auto">
+              <TabsTrigger value="playlists">Listas de reproducción</TabsTrigger>
+              <TabsTrigger value="monitors">Monitores</TabsTrigger>
+              <TabsTrigger value="schedule">Programación</TabsTrigger>
+            </TabsList>
 
-          {playlists.length === 0 ? (
-            <EmptyState
-              title="Sin playlists"
-              description="Crea una lista y añade imágenes o videos."
-            />
-          ) : (
-            <TableShell>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Nombre</TableHead>
-                    <TableHead>Vista previa</TableHead>
-                    <TableHead>Estado</TableHead>
-                    <TableHead>Ítems</TableHead>
-                    <TableHead>Monitores</TableHead>
-                    <TableHead className="w-36" />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {playlists.map((p) => {
-                    const assigned = p.monitors ?? [];
-                    const liveMonitorNames = monitors
-                      .filter(
-                        (monitor) =>
-                          monitor.online &&
-                          (monitor.scheduleActive?.playlistId ?? monitor.playlistId) ===
-                            p.id,
-                      )
-                      .map((monitor) => monitor.name);
-                    return (
-                      <TableRow key={p.id}>
-                        <TableCell className="font-medium">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              className="text-left hover:underline"
-                              onClick={() => openPlaylistEditor(p.id)}
-                            >
-                              {p.name}
-                            </button>
-                            {p.activo ? (
-                              <LivePlaylistBadge monitorNames={liveMonitorNames} />
-                            ) : null}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <PlaylistPreviewStack items={p.previewItems ?? []} />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            <Switch
-                              checked={p.activo}
-                              onCheckedChange={(checked) =>
-                                void togglePlaylistActivo(p, checked)
-                              }
-                              aria-label={
-                                p.activo
-                                  ? `Desactivar ${p.name}`
-                                  : `Activar ${p.name}`
-                              }
-                            />
-                            <span className="text-sm text-muted-foreground">
-                              {p.activo ? 'Activa' : 'Inactiva'}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>{p._count?.items ?? 0}</TableCell>
-                        <TableCell>
-                          <MonitorAvatarStack monitors={assigned} />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex justify-end gap-1">
-                            <IconActionButton
-                              variant="ghost"
-                              label="Editar"
-                              onClick={() => openPlaylistEditor(p.id)}
-                            >
-                              <Pencil size={16} />
-                            </IconActionButton>
-                            <IconActionButton
-                              variant="ghost"
-                              label="Duplicar"
-                              onClick={() => void duplicatePlaylist(p)}
-                            >
-                              <CopyPlus size={16} />
-                            </IconActionButton>
-                            <IconActionButton
-                              variant="ghost"
-                              label="Eliminar"
-                              onClick={() => void removePlaylist(p)}
-                            >
-                              <Trash2 size={16} />
-                            </IconActionButton>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </TableShell>
-          )}
-          </section>
+            <TabsContent value="playlists" className="space-y-4">
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-lg font-medium">
+                      <ListMusic size={18} />
+                      Listas de reproducción
+                    </h3>
+                    <p className="mt-1 text-sm text-muted">
+                      Playlists reutilizables con imágenes, GIFs y videos.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="grid min-w-0 flex-1 basis-48 gap-1 text-sm">
+                      Buscar playlist
+                      <Input
+                        type="search"
+                        placeholder="Nombre de la playlist"
+                        value={playlistSearch}
+                        onChange={(event) =>
+                          setPlaylistSearch(event.target.value)
+                        }
+                      />
+                    </label>
+                    <Button type="button" onClick={openCreatePlaylist}>
+                      <Plus size={16} />
+                      Nueva playlist
+                    </Button>
+                  </div>
+                </div>
 
-          <section className="space-y-4 border-t pt-8">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h3 className="flex items-center gap-2 text-lg font-medium">
-                <Monitor size={18} />
-                Monitores
-              </h3>
-              <p className="mt-1 text-sm text-muted">
-                Registra pantallas físicas y asigna una playlist.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={syncingAll || filteredMonitors.length === 0}
-                onClick={() => void syncAllMonitors(filteredMonitors)}
-              >
-                <RefreshCw
-                  size={16}
-                  className={syncingAll ? 'animate-spin' : undefined}
-                />
-                {hasMonitorFilters
-                  ? `Sincronizar visibles (${filteredMonitors.length})`
-                  : `Sincronizar todos (${monitors.length})`}
-              </Button>
-              <Button type="button" onClick={openMonitorCreate}>
-                <Plus size={16} />
-                Nuevo monitor
-              </Button>
-            </div>
-          </div>
-
-          <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {[
-              ['Total', monitors.length],
-              ['Conectados', connectedCount],
-              ['Desconectados', monitors.length - connectedCount],
-              ['Sin playlist', unassignedCount],
-            ].map(([label, count]) => (
-              <div key={label} className="rounded-lg border bg-card p-3">
-                <dt className="text-sm text-muted-foreground">{label}</dt>
-                <dd className="mt-1 text-xl font-semibold tabular-nums">{count}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="grid min-w-0 flex-1 basis-64 gap-1 text-sm">
-              Buscar monitores
-              <Input type="search" placeholder="Nombre, identificador, ubicación o playlist" value={monitorSearch} onChange={(event) => setMonitorSearch(event.target.value)} />
-            </label>
-            <div className="grid gap-1 text-sm">
-              <Label htmlFor="monitor-connection">Conexión</Label>
-              <Select value={connectionFilter} onValueChange={setConnectionFilter}>
-                <SelectTrigger id="monitor-connection" className="w-44"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Todas</SelectItem>
-                  <SelectItem value="online">Conectados</SelectItem>
-                  <SelectItem value="offline">Desconectados</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-1 text-sm">
-              <Label htmlFor="monitor-assignment">Asignación</Label>
-              <Select value={assignmentFilter} onValueChange={setAssignmentFilter}>
-                <SelectTrigger id="monitor-assignment" className="w-44"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Todas</SelectItem>
-                  <SelectItem value="assigned">Con playlist</SelectItem>
-                  <SelectItem value="unassigned">Sin playlist</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            {hasMonitorFilters && <Button type="button" variant="ghost" onClick={resetMonitorFilters}>Restablecer filtros</Button>}
-          </div>
-          <p role="status" className="text-sm text-muted-foreground">
-            {filteredMonitors.length} de {monitors.length} monitores
-          </p>
-          {monitors.length === 0 ? (
-            <EmptyState
-              title="Sin monitores"
-              description="Crea el primero para obtener su URL de reproducción."
-            />
-          ) : filteredMonitors.length === 0 ? (
-            <EmptyState title="Sin coincidencias" description="Prueba otra búsqueda o restablece los filtros." />
-          ) : (
-            <TableShell>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Estado</TableHead>
-                    <TableHead>Nombre</TableHead>
-                    <TableHead>ID</TableHead>
-                    <TableHead>Orientación</TableHead>
-                    <TableHead>Reproducción</TableHead>
-                    <TableHead>Playlist</TableHead>
-                    <TableHead className="w-60 text-right">Acciones</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredMonitors.map((m) => {
-                    const slideLabel =
-                      m.online &&
-                      m.playbackTotal != null &&
-                      m.playbackTotal > 0 &&
-                      m.playbackIndex != null
-                        ? `${m.playbackIndex + 1}/${m.playbackTotal}`
-                        : '—';
-                    return (
-                      <TableRow key={m.id}>
-                        <TableCell>
-                          <div className="space-y-1">
-                            <OnlineStatusBadge
-                              online={m.online}
-                              lastSeenAt={m.lastSeenAt}
-                            />
-                            <p className="text-xs text-muted-foreground">
-                              Última conexión: {formatLastSeen(m.lastSeenAt)}
-                            </p>
-                            <ScheduleActiveBadge
-                              scheduleActive={m.scheduleActive}
-                            />
-                            <MonitorPlaybackError monitor={m} className="max-w-56 text-xs" />
-                          </div>
-                        </TableCell>
-                        <TableCell className="font-medium">
-                          <div className="flex items-center gap-2">
-                            <MonitorAvatar
-                              name={m.name}
-                              photoUrl={m.photoUrl}
-                            />
-                            <div>
-                              <p>{m.name}</p>
-                              {m.location && <p className="text-xs font-normal text-muted-foreground">{m.location}</p>}
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="font-mono text-sm">
-                          {m.screenKey}
-                        </TableCell>
-                        <TableCell>
-                          {orientationLabel(m.orientation)}
-                        </TableCell>
-                        <TableCell className="tabular-nums">
-                          {slideLabel}
-                        </TableCell>
-                        <TableCell>
-                          {m.playlistName ? (
-                            <button
-                              type="button"
-                              className="flex max-w-56 items-center gap-2 text-left text-sm underline-offset-2 hover:underline"
-                              onClick={() =>
-                                goToPlaylistFromMonitor(m.playlistId)
-                              }
-                            >
-                              {m.playlistPreview ? (
-                                <span className="size-8 shrink-0 overflow-hidden rounded bg-muted">
-                                  <MediaThumb
-                                    mediaUrl={m.playlistPreview.mediaUrl}
-                                    mediaType={m.playlistPreview.mediaType}
-                                    className="h-full w-full"
+                {playlists.length === 0 ? (
+                  <EmptyState
+                    title="Sin playlists"
+                    description="Crea una lista y añade imágenes o videos."
+                  />
+                ) : filteredPlaylists.length === 0 ? (
+                  <div className="space-y-3">
+                    <EmptyState
+                      title="Sin coincidencias"
+                      description="Prueba otro nombre o limpia la búsqueda."
+                    />
+                    <div className="flex justify-center">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setPlaylistSearch('')}
+                      >
+                        Limpiar búsqueda
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <TableShell>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Nombre</TableHead>
+                          <TableHead>Vista previa</TableHead>
+                          <TableHead>Estado</TableHead>
+                          <TableHead>Ítems</TableHead>
+                          <TableHead>Monitores</TableHead>
+                          <TableHead className="w-36" />
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {filteredPlaylists.map((p) => {
+                          const assigned = p.monitors ?? [];
+                          const liveMonitorNames = monitors
+                            .filter(
+                              (monitor) =>
+                                monitor.online &&
+                                (monitor.scheduleActive?.playlistId ??
+                                  monitor.playlistId) === p.id,
+                            )
+                            .map((monitor) => monitor.name);
+                          return (
+                            <TableRow key={p.id}>
+                              <TableCell className="font-medium">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    className="text-left hover:underline"
+                                    onClick={() => openPlaylistEditor(p.id)}
+                                  >
+                                    {p.name}
+                                  </button>
+                                  {p.activo ? (
+                                    <LivePlaylistBadge
+                                      monitorNames={liveMonitorNames}
+                                    />
+                                  ) : null}
+                                </div>
+                              </TableCell>
+                              <TableCell>
+                                <PlaylistPreviewStack
+                                  items={p.previewItems ?? []}
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex items-center gap-2">
+                                  <Switch
+                                    checked={p.activo}
+                                    onCheckedChange={(checked) =>
+                                      void togglePlaylistActivo(p, checked)
+                                    }
+                                    aria-label={
+                                      p.activo
+                                        ? `Desactivar ${p.name}`
+                                        : `Activar ${p.name}`
+                                    }
                                   />
-                                </span>
-                              ) : (
-                                <span className="flex size-8 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
-                                  <Film size={14} />
-                                </span>
-                              )}
-                              <span className="truncate">{m.playlistName}</span>
-                            </button>
-                          ) : (
-                            <span className="text-muted-foreground">Sin asignar</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex justify-end gap-1">
-                            <IconActionButton
-                              variant="ghost"
-                              label="Previsualizar"
-                              onClick={() => selectMonitorForPreview(m.id)}
-                            >
-                              <Eye size={16} />
-                            </IconActionButton>
-                            <IconActionButton
-                              variant="ghost"
-                              label="Sincronizar"
-                              disabled={syncingMonitorId === m.id}
-                              onClick={() => void syncOneMonitor(m)}
-                            >
-                              <RefreshCw
-                                size={16}
-                                className={
-                                  syncingMonitorId === m.id
-                                    ? 'animate-spin'
-                                    : undefined
-                                }
-                              />
-                            </IconActionButton>
-                            <IconActionButton
-                              variant="ghost"
-                              label="Copiar URL"
-                              onClick={() => void copyUrl(m.screenKey)}
-                            >
-                              <Copy size={16} />
-                            </IconActionButton>
-                            <IconActionButton
-                              variant="ghost"
-                              label="Copiar enlace de recuperación"
-                              onClick={() => void copyUrl(m.screenKey, '/kiosk')}
-                            >
-                              <LifeBuoy size={16} aria-hidden="true" />
-                            </IconActionButton>
-                            <IconActionButton
-                              variant="ghost"
-                              label="Editar"
-                              onClick={() => openMonitorEdit(m)}
-                            >
-                              <Pencil size={16} />
-                            </IconActionButton>
-                            <IconActionButton
-                              variant="ghost"
-                              label="Eliminar"
-                              onClick={() => void removeMonitor(m)}
-                            >
-                              <Trash2 size={16} />
-                            </IconActionButton>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </TableShell>
-          )}
-          </section>
+                                  <span className="text-sm text-muted-foreground">
+                                    {p.activo ? 'Activa' : 'Inactiva'}
+                                  </span>
+                                </div>
+                              </TableCell>
+                              <TableCell>{p._count?.items ?? 0}</TableCell>
+                              <TableCell>
+                                <MonitorAvatarStack monitors={assigned} />
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex justify-end gap-1">
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Editar"
+                                    onClick={() => openPlaylistEditor(p.id)}
+                                  >
+                                    <Pencil size={16} />
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Duplicar"
+                                    onClick={() => void duplicatePlaylist(p)}
+                                  >
+                                    <CopyPlus size={16} />
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Eliminar"
+                                    onClick={() => void removePlaylist(p)}
+                                  >
+                                    <Trash2 size={16} />
+                                  </IconActionButton>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </TableShell>
+                )}
+                {hasPlaylistSearch && filteredPlaylists.length > 0 ? (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {filteredPlaylists.length} de {playlists.length} playlists
+                  </p>
+                ) : null}
+              </section>
+            </TabsContent>
 
-          <ScreenCastSchedulePanel
-            monitors={monitors}
-            playlists={playlists}
-            onChanged={() => void loadLists()}
-          />
+            <TabsContent value="monitors" className="space-y-4">
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-lg font-medium">
+                      <Monitor size={18} />
+                      Monitores
+                    </h3>
+                    <p className="mt-1 text-sm text-muted">
+                      Registra pantallas físicas y asigna una playlist.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={syncingAll || filteredMonitors.length === 0}
+                      onClick={() => void syncAllMonitors(filteredMonitors)}
+                    >
+                      <RefreshCw
+                        size={16}
+                        className={syncingAll ? 'animate-spin' : undefined}
+                      />
+                      {hasMonitorFilters
+                        ? `Sincronizar visibles (${filteredMonitors.length})`
+                        : `Sincronizar todos (${monitors.length})`}
+                    </Button>
+                    <Button type="button" onClick={openMonitorCreate}>
+                      <Plus size={16} />
+                      Nuevo monitor
+                    </Button>
+                  </div>
+                </div>
+
+                <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  {[
+                    ['Total', monitors.length],
+                    ['Conectados', connectedCount],
+                    ['Desconectados', monitors.length - connectedCount],
+                    ['Sin playlist', unassignedCount],
+                  ].map(([label, count]) => (
+                    <div key={label} className="rounded-lg border bg-card p-3">
+                      <dt className="text-sm text-muted-foreground">{label}</dt>
+                      <dd className="mt-1 text-xl font-semibold tabular-nums">
+                        {count}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="grid min-w-0 flex-1 basis-64 gap-1 text-sm">
+                    Buscar monitores
+                    <Input
+                      type="search"
+                      placeholder="Nombre, identificador, ubicación o playlist"
+                      value={monitorSearch}
+                      onChange={(event) => setMonitorSearch(event.target.value)}
+                    />
+                  </label>
+                  <div className="grid gap-1 text-sm">
+                    <Label htmlFor="monitor-connection">Conexión</Label>
+                    <Select
+                      value={connectionFilter}
+                      onValueChange={setConnectionFilter}
+                    >
+                      <SelectTrigger
+                        id="monitor-connection"
+                        className="w-44"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Todas</SelectItem>
+                        <SelectItem value="online">Conectados</SelectItem>
+                        <SelectItem value="offline">Desconectados</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-1 text-sm">
+                    <Label htmlFor="monitor-assignment">Asignación</Label>
+                    <Select
+                      value={assignmentFilter}
+                      onValueChange={setAssignmentFilter}
+                    >
+                      <SelectTrigger
+                        id="monitor-assignment"
+                        className="w-44"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Todas</SelectItem>
+                        <SelectItem value="assigned">Con playlist</SelectItem>
+                        <SelectItem value="unassigned">Sin playlist</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {hasMonitorFilters ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={resetMonitorFilters}
+                    >
+                      Restablecer filtros
+                    </Button>
+                  ) : null}
+                </div>
+                <p role="status" className="text-sm text-muted-foreground">
+                  {filteredMonitors.length} de {monitors.length} monitores
+                </p>
+                {monitors.length === 0 ? (
+                  <EmptyState
+                    title="Sin monitores"
+                    description="Crea el primero para obtener su URL de reproducción."
+                  />
+                ) : filteredMonitors.length === 0 ? (
+                  <EmptyState
+                    title="Sin coincidencias"
+                    description="Prueba otra búsqueda o restablece los filtros."
+                  />
+                ) : (
+                  <TableShell>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Estado</TableHead>
+                          <TableHead>Nombre</TableHead>
+                          <TableHead>ID</TableHead>
+                          <TableHead>Orientación</TableHead>
+                          <TableHead>Reproducción</TableHead>
+                          <TableHead>Playlist</TableHead>
+                          <TableHead className="w-60 text-right">
+                            Acciones
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {filteredMonitors.map((m) => {
+                          const slideLabel =
+                            m.online &&
+                            m.playbackTotal != null &&
+                            m.playbackTotal > 0 &&
+                            m.playbackIndex != null
+                              ? `${m.playbackIndex + 1}/${m.playbackTotal}`
+                              : '—';
+                          return (
+                            <TableRow key={m.id}>
+                              <TableCell>
+                                <div className="space-y-1.5">
+                                  <OnlineStatusBadge
+                                    online={m.online}
+                                    lastSeenAt={m.lastSeenAt}
+                                  />
+                                  <p className="text-xs text-muted-foreground">
+                                    Última conexión:{' '}
+                                    {formatLastSeen(m.lastSeenAt)}
+                                  </p>
+                                  {m.scheduleActive ? (
+                                    <div>
+                                      <ScheduleActiveBadge
+                                        scheduleActive={m.scheduleActive}
+                                      />
+                                    </div>
+                                  ) : null}
+                                  <MonitorPlaybackError
+                                    monitor={m}
+                                    className="max-w-56 text-xs"
+                                  />
+                                </div>
+                              </TableCell>
+                              <TableCell className="font-medium">
+                                <div className="flex items-center gap-2">
+                                  <MonitorAvatar
+                                    name={m.name}
+                                    photoUrl={m.photoUrl}
+                                  />
+                                  <div>
+                                    <p>{m.name}</p>
+                                    {m.location ? (
+                                      <p className="text-xs font-normal text-muted-foreground">
+                                        {m.location}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              </TableCell>
+                              <TableCell className="font-mono text-sm">
+                                {m.screenKey}
+                              </TableCell>
+                              <TableCell>
+                                {orientationLabel(m.orientation)}
+                              </TableCell>
+                              <TableCell className="tabular-nums">
+                                {slideLabel}
+                              </TableCell>
+                              <TableCell>
+                                {m.playlistName ? (
+                                  <button
+                                    type="button"
+                                    className="flex max-w-56 items-center gap-2 text-left text-sm underline-offset-2 hover:underline"
+                                    onClick={() =>
+                                      goToPlaylistFromMonitor(m.playlistId)
+                                    }
+                                  >
+                                    {m.playlistPreview ? (
+                                      <span className="size-8 shrink-0 overflow-hidden rounded bg-muted">
+                                        <MediaThumb
+                                          mediaUrl={
+                                            m.playlistPreview.mediaUrl
+                                          }
+                                          mediaType={
+                                            m.playlistPreview.mediaType
+                                          }
+                                          className="h-full w-full"
+                                        />
+                                      </span>
+                                    ) : (
+                                      <span className="flex size-8 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
+                                        <Film size={14} />
+                                      </span>
+                                    )}
+                                    <span className="truncate">
+                                      {m.playlistName}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <span className="text-muted-foreground">
+                                    Sin asignar
+                                  </span>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex justify-end gap-1">
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Previsualizar"
+                                    onClick={() =>
+                                      selectMonitorForPreview(m.id)
+                                    }
+                                  >
+                                    <Eye size={16} />
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Sincronizar"
+                                    disabled={syncingMonitorId === m.id}
+                                    onClick={() => void syncOneMonitor(m)}
+                                  >
+                                    <RefreshCw
+                                      size={16}
+                                      className={
+                                        syncingMonitorId === m.id
+                                          ? 'animate-spin'
+                                          : undefined
+                                      }
+                                    />
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Copiar URL"
+                                    onClick={() => void copyUrl(m.screenKey)}
+                                  >
+                                    <Copy size={16} />
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Copiar enlace de recuperación"
+                                    onClick={() =>
+                                      void copyUrl(m.screenKey, '/kiosk')
+                                    }
+                                  >
+                                    <LifeBuoy size={16} aria-hidden="true" />
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Editar"
+                                    onClick={() => openMonitorEdit(m)}
+                                  >
+                                    <Pencil size={16} />
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Eliminar"
+                                    onClick={() => void removeMonitor(m)}
+                                  >
+                                    <Trash2 size={16} />
+                                  </IconActionButton>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </TableShell>
+                )}
+              </section>
+            </TabsContent>
+
+            <TabsContent value="schedule" className="space-y-4">
+              <ScreenCastSchedulePanel
+                monitors={monitors}
+                playlists={playlists}
+                monthCursor={scheduleMonthCursor}
+                onMonthChange={setScheduleMonthCursor}
+                onChanged={() => void loadLists()}
+              />
+            </TabsContent>
+          </Tabs>
         </TabsContent>
 
         <TabsContent value="preview" className="space-y-4">
           {previewScreenKey && previewMonitor ? (
             <div className="space-y-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                <div className="w-full max-w-sm space-y-2">
-                  <Label htmlFor="sc-preview-monitor">
-                    Monitor a previsualizar
-                  </Label>
-                  <Select
-                    value={previewMonitor.id}
-                    onValueChange={(id) => selectMonitorForPreview(id)}
+              <div className="w-full max-w-sm space-y-2">
+                <Label htmlFor="sc-preview-monitor">
+                  Monitor a previsualizar
+                </Label>
+                <Select
+                  value={previewMonitor.id}
+                  onValueChange={(id) => selectMonitorForPreview(id)}
+                >
+                  <SelectTrigger id="sc-preview-monitor">
+                    <SelectValue placeholder="Elige un monitor" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {monitors.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.name} ({m.screenKey})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,20rem)] lg:items-start">
+                <div className="flex justify-center lg:justify-start">
+                  <div
+                    key={`${previewKey}-${previewMonitor.id}`}
+                    className={cn(
+                      'overflow-hidden rounded-lg border border-border bg-black shadow-sm',
+                      isScreenCastPortrait(previewMonitor.orientation)
+                        ? 'aspect-9/16 w-[min(100%,360px)]'
+                        : 'aspect-video w-full max-w-4xl',
+                    )}
                   >
-                    <SelectTrigger id="sc-preview-monitor">
-                      <SelectValue placeholder="Elige un monitor" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {monitors.map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          {m.name} ({m.screenKey})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1 text-sm text-muted">
-                  <p>
-                    {previewMonitor.playlistName
-                      ? `Playlist: ${previewMonitor.playlistName}`
-                      : 'Sin playlist asignada'}
-                  </p>
-                  <p className="flex flex-wrap items-center gap-2">
-                    <OnlineStatusBadge
-                      online={previewMonitor.online}
-                      lastSeenAt={previewMonitor.lastSeenAt}
+                    <iframe
+                      title={`Vista previa ${previewMonitor.name}`}
+                      src={`/screen-cast?id=${encodeURIComponent(previewScreenKey)}&preview=1`}
+                      className="h-full w-full border-0 bg-black"
+                      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
                     />
+                  </div>
+                </div>
+
+                <aside className="space-y-4 rounded-lg border border-border bg-card p-4">
+                  <h3 className="text-sm font-medium">Estado del monitor</h3>
+                  <div className="space-y-3 text-sm">
+                    <div className="space-y-1">
+                      <p className="text-xs text-muted-foreground">Playlist</p>
+                      {previewMonitor.scheduleActive ? (
+                        <div className="space-y-2">
+                          <p className="font-medium">
+                            {previewMonitor.scheduleActive.playlistName}
+                          </p>
+                          <ScheduleActiveBadge
+                            scheduleActive={previewMonitor.scheduleActive}
+                          />
+                          {previewMonitor.playlistName ? (
+                            <p className="text-xs text-muted-foreground">
+                              Por defecto: {previewMonitor.playlistName}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <p className="font-medium">
+                          {previewMonitor.playlistName ??
+                            'Sin playlist asignada'}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <p className="text-xs text-muted-foreground">Conexión</p>
+                      <OnlineStatusBadge
+                        online={previewMonitor.online}
+                        lastSeenAt={previewMonitor.lastSeenAt}
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Última conexión:{' '}
+                        {formatLastSeen(previewMonitor.lastSeenAt)}
+                      </p>
+                    </div>
+
                     {previewMonitor.online &&
                     previewMonitor.playbackTotal != null &&
                     previewMonitor.playbackTotal > 0 &&
                     previewMonitor.playbackIndex != null ? (
-                      <span className="tabular-nums">
-                        Slide{' '}
-                        {previewMonitor.playbackIndex + 1}/
-                        {previewMonitor.playbackTotal}
-                      </span>
+                      <div className="space-y-1">
+                        <p className="text-xs text-muted-foreground">
+                          Ítem reportado
+                        </p>
+                        <p className="tabular-nums font-medium">
+                          {previewMonitor.playbackIndex + 1} /{' '}
+                          {previewMonitor.playbackTotal}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Posición reportada por el monitor físico (no por esta
+                          vista previa).
+                        </p>
+                      </div>
                     ) : null}
-                  </p>
-                  <MonitorPlaybackError monitor={previewMonitor} />
-                </div>
-              </div>
-              <div className="flex justify-center">
-                <div
-                  key={`${previewKey}-${previewMonitor.id}`}
-                  className={cn(
-                    'overflow-hidden rounded-lg border border-border bg-black shadow-sm',
-                    isScreenCastPortrait(previewMonitor.orientation)
-                      ? 'aspect-9/16 w-[min(100%,360px)]'
-                      : 'aspect-video w-full max-w-4xl',
-                  )}
-                >
-                  <iframe
-                    title={`Vista previa ${previewMonitor.name}`}
-                    src={`/screen-cast?id=${encodeURIComponent(previewScreenKey)}&preview=1`}
-                    className="h-full w-full border-0 bg-black"
-                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
-                  />
-                </div>
+
+                    <MonitorPlaybackError monitor={previewMonitor} />
+                  </div>
+                </aside>
               </div>
             </div>
           ) : (
@@ -1919,23 +2111,7 @@ export function ScreenCastAdminPage() {
                       />
                     </div>
 
-                    <SettingSwitchInline
-                      label="Animación entre imágenes (crossfade)"
-                      checked={playlistCrossfade}
-                      onCheckedChange={setPlaylistCrossfade}
-                      activeLabel="Activa"
-                      inactiveLabel="Inactiva"
-                    />
-
-                    <SettingSwitchInline
-                      label="Movimiento suave en cada imagen (Ken Burns)"
-                      checked={playlistKenBurns}
-                      onCheckedChange={setPlaylistKenBurns}
-                      activeLabel="Activa"
-                      inactiveLabel="Inactiva"
-                    />
-
-                    <div className="border-t pt-4">
+                    <div>
                       <h4 className="mb-3 font-medium">
                         Ítems ({items.length})
                       </h4>
@@ -1972,6 +2148,24 @@ export function ScreenCastAdminPage() {
                           </div>
                         </SortableContext>
                       </DndContext>
+                    </div>
+
+                    <div className="space-y-3 border-t pt-4">
+                      <h4 className="font-medium">Transiciones</h4>
+                      <SettingSwitchInline
+                        label="Animación entre imágenes (crossfade)"
+                        checked={playlistCrossfade}
+                        onCheckedChange={setPlaylistCrossfade}
+                        activeLabel="Activa"
+                        inactiveLabel="Inactiva"
+                      />
+                      <SettingSwitchInline
+                        label="Movimiento suave en cada imagen (Ken Burns)"
+                        checked={playlistKenBurns}
+                        onCheckedChange={setPlaylistKenBurns}
+                        activeLabel="Activa"
+                        inactiveLabel="Inactiva"
+                      />
                     </div>
                   </>
                 )}
