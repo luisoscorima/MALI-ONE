@@ -29,6 +29,7 @@ export const NEWSLETTER_LAST_NAME_MERGE_TAG = '{{last_name}}';
 export type NewsletterEditorHandle = {
   getExport: () => NewsletterEditorExport;
   hasPendingUploads: () => boolean;
+  hasUnsavedChanges: () => boolean;
   /** Inserts {{first_name}} at the caret, into the selection, or as a greeting block. */
   insertFirstNameMergeTag: () => boolean;
   insertNameMergeTag: (tag: string) => boolean;
@@ -795,6 +796,7 @@ export const NewsletterEditor = forwardRef<
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
+  const initialProjectRef = useRef<string | null>(null);
   const assetScopeRef = useRef(assetScope);
   const [assetLimit, setAssetLimit] = useState<number | null>(null);
   const assetLimitRef = useRef<number | null>(null);
@@ -831,6 +833,13 @@ export const NewsletterEditor = forwardRef<
 
   useImperativeHandle(ref, () => ({
     hasPendingUploads: () => pendingUploads.current > 0,
+    hasUnsavedChanges: () => {
+      const editor = editorRef.current;
+      return Boolean(
+        (linkComponent && linkValue !== linkDestination(linkComponent)) ||
+        (editor && JSON.stringify(editor.getProjectData()) !== initialProjectRef.current),
+      );
+    },
     getExport: () => {
       const editor = editorRef.current;
       if (!editor) {
@@ -1132,6 +1141,7 @@ export const NewsletterEditor = forwardRef<
 
     registerMaliBlocks(editor, brand);
     loadInitialContent(editor, initialDesignJson, initialHtml, brand);
+    initialProjectRef.current = JSON.stringify(editor.getProjectData());
     editorRef.current = editor;
     const stopTypography = showEffectiveTypography(editor, containerRef.current);
 

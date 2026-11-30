@@ -31,6 +31,7 @@ import { PageHeader } from '@/components/page-header';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import { useConfirm } from '@/hooks/use-confirm';
+import { useNewsletterDiscard } from '@/hooks/use-newsletter-discard';
 import { ApiRequestError, api } from '@/lib/api';
 import { slugify } from '@/lib/coordinates';
 import {
@@ -42,10 +43,7 @@ import {
   workspaceNewsletterEditHref,
   type EmailHubTab,
 } from '@/lib/email-admin-routes';
-import {
-  exportNewsletterForSave,
-  preserveEditorExport,
-} from '@/lib/newsletter-editor-save';
+import { exportNewsletterForSave } from '@/lib/newsletter-editor-save';
 import {
   Badge,
   Button,
@@ -77,6 +75,7 @@ export function NewslettersPage() {
   const toast = useToast();
   const confirm = useConfirm();
   const editorRef = useRef<NewsletterEditorHandle>(null);
+  const { resetDraft, preserveDraftContent, confirmDiscard } = useNewsletterDiscard(editorRef);
   const uploadedImages = useRef(new Map<string, string>());
   const openedFromQueryRef = useRef<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -149,6 +148,7 @@ export function NewslettersPage() {
   }, [listPage, load]);
 
   function resetMeta() {
+    resetDraft({ title: '', subject: '', brand: null, slug: '', status: 'draft' });
     setSlug('');
     setSlugManual(false);
     setTitle('');
@@ -169,12 +169,14 @@ export function NewslettersPage() {
   const openEdit = useCallback(async (id: string) => {
     try {
       const n = await api.getNewsletter(id);
+      const savedStatus = n.status === 'published' ? 'published' : 'draft';
+      resetDraft({ title: n.title, subject: n.subject, brand: n.brand ?? null, slug: n.slug, status: savedStatus });
       setEditingId(n.id);
       setSlug(n.slug);
       setTitle(n.title);
       setSubject(n.subject);
       setBrand(n.brand ?? null);
-      setStatus(n.status === 'published' ? 'published' : 'draft');
+      setStatus(savedStatus);
       setInitialDesignJson(n.designJson ?? null);
       setInitialHtml(n.htmlBody);
       setMode('edit');
@@ -182,7 +184,7 @@ export function NewslettersPage() {
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'No se pudo abrir');
     }
-  }, [toast]);
+  }, [resetDraft, toast]);
 
   useEffect(() => {
     const requestedId = searchParams.get('edit');
@@ -196,9 +198,14 @@ export function NewslettersPage() {
     resetMeta();
   }
 
+  async function handleCancel() {
+    if (saving) return;
+    if (await confirmDiscard({ title, subject, brand, slug, status })) closeEditor();
+  }
+
   function applyBrand(next: NewsletterBrand | null) {
     try {
-      const exported = preserveEditorExport(editorRef);
+      const exported = preserveDraftContent();
       if (exported) {
         setInitialHtml(exported.htmlBody);
         setInitialDesignJson(exported.designJson);
@@ -336,7 +343,7 @@ export function NewslettersPage() {
             </Button>
           ) : mode !== 'closed' ? (
             <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" onClick={closeEditor}>
+              <Button type="button" variant="outline" onClick={() => void handleCancel()} disabled={saving}>
                 Cancelar
               </Button>
               <Button

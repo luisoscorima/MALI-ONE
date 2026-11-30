@@ -13,11 +13,9 @@ import {
 import { type NewsletterEditorHandle } from '@/components/newsletter-editor';
 import { AlertBanner } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
+import { useNewsletterDiscard } from '@/hooks/use-newsletter-discard';
 import { ApiRequestError, api } from '@/lib/api';
-import {
-  exportNewsletterForSave,
-  preserveEditorExport,
-} from '@/lib/newsletter-editor-save';
+import { exportNewsletterForSave } from '@/lib/newsletter-editor-save';
 import {
   Button,
   Input,
@@ -45,6 +43,7 @@ export function WorkspaceIcContentEditor({
 }) {
   const toast = useToast();
   const editorRef = useRef<NewsletterEditorHandle>(null);
+  const { resetDraft, preserveDraftContent, confirmDiscard } = useNewsletterDiscard(editorRef);
   const uploadedImages = useRef(new Map<string, string>());
   const [loading, setLoading] = useState(mode === 'edit');
   const [saving, setSaving] = useState(false);
@@ -67,6 +66,7 @@ export function WorkspaceIcContentEditor({
     setSaveConflict(false);
     try {
       const row = await api.getInternalContent(contentId);
+      resetDraft({ title: row.title, subject: row.subject, brand: row.brand ?? null });
       setTitle(row.title);
       setSubject(row.subject);
       setBrand(row.brand ?? null);
@@ -79,7 +79,7 @@ export function WorkspaceIcContentEditor({
     } finally {
       setLoading(false);
     }
-  }, [contentId, mode]);
+  }, [contentId, mode, resetDraft]);
 
   useEffect(() => {
     void load();
@@ -87,7 +87,7 @@ export function WorkspaceIcContentEditor({
 
   function applyBrand(next: NewsletterBrand | null) {
     try {
-      const exported = preserveEditorExport(editorRef);
+      const exported = preserveDraftContent();
       if (exported) {
         setInitialHtml(exported.htmlBody);
         setInitialDesignJson(exported.designJson ?? null);
@@ -97,6 +97,11 @@ export function WorkspaceIcContentEditor({
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'No se pudo cambiar la marca.');
     }
+  }
+
+  async function handleCancel() {
+    if (saving) return;
+    if (await confirmDiscard({ title, subject, brand })) onClose();
   }
 
   async function handleSave() {
@@ -185,7 +190,7 @@ export function WorkspaceIcContentEditor({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void handleCancel()} disabled={saving}>
             <ArrowLeft className="size-4" aria-hidden />
             Volver al listado
           </Button>
@@ -196,12 +201,17 @@ export function WorkspaceIcContentEditor({
             Catálogo de boletines de campañas internas.
           </p>
         </div>
-        <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-          {saving ? (
-            <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
-          ) : null}
-          Guardar
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => void handleCancel()} disabled={saving}>
+            Cancelar
+          </Button>
+          <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
+            {saving ? (
+              <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
+            ) : null}
+            Guardar
+          </Button>
+        </div>
       </div>
 
       {saveConflict ? (
