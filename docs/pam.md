@@ -4,7 +4,7 @@
 
 ## Qué es
 
-API admin de **settings, planes, registros (ledger)** y reenvío de welcome (SMTP/WhatsApp). La vitrina pública es el widget PAM; la operación comercial es CRM PAM.
+API admin de **settings, planes, registros (ledger)** y reenvío de bienvenida por correo y WhatsApp. La vitrina pública es el widget PAM y la operación comercial es CRM PAM.
 
 ## Cómo funciona
 
@@ -37,18 +37,14 @@ Widget público: `/api/widgets/pam/config`, `registrations`, `webhooks/mercadopa
 | Sistema | Uso |
 |---------|-----|
 | **Mercado Pago** | Checkout + webhook |
-| **SMTP PAM** | Correos welcome |
+| **Amazon SES** | Correos de bienvenida y vencimiento desde `pam@mali.pe` |
 | **WhatsApp CRM + template Meta** | Sync persona / welcome WA |
 
 ## Variables de entorno
 
 ```env
-PAM_SMTP_HOST=
-PAM_SMTP_PORT=587
-PAM_SMTP_USER=
-PAM_SMTP_PASS=
-PAM_SMTP_FROM=pam@mali.pe
-PAM_WA_WELCOME_TEMPLATE=
+AWS_SES_ENABLED=true
+PAM_WA_WELCOME_TEMPLATE=confirmacion_membresia_pam
 WHATSAPP_CRM_BASE_URL=
 WHATSAPP_CRM_SERVICE_TOKEN=
 ```

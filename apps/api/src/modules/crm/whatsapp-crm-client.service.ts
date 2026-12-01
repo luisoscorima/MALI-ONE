@@ -4,6 +4,8 @@ import type { EducacionLead, PamRegistration } from '@prisma/client';
 import { planToPamSegmentSlug } from '@mali-one/shared';
 import { PrismaService } from '../../core/prisma/prisma.service';
 
+const PAM_MEMBERSHIP_CONFIRMATION_TEMPLATE = 'confirmacion_membresia_pam';
+
 /** Error tipado del CRM WhatsApp (p. ej. RQ0017 missing_fields). */
 export class WhatsAppCrmClientError extends Error {
   readonly status: number;
@@ -223,7 +225,7 @@ export class WhatsappCrmClientService {
 
   /**
    * Plantilla WhatsApp de bienvenida al confirmar pago (approved/authorized).
-   * Requiere PAM_WA_WELCOME_TEMPLATE (= nombre exacto de plantilla APPROVED en área pam).
+   * Mali WhatsApp resuelve la línea predeterminada y la plantilla aprobada del área PAM.
    * Idempotente por id de registro salvo `force`.
    */
   async sendPamWelcomeIfNeeded(reg: PamRegistration): Promise<void> {
@@ -254,20 +256,9 @@ export class WhatsappCrmClientService {
       return null;
     }
 
-    const templateName = String(
-      this.config.get('PAM_WA_WELCOME_TEMPLATE') ?? '',
-    ).trim();
-    if (!templateName) {
-      if (opts.throwOnError) {
-        throw new BadRequestException(
-          'PAM_WA_WELCOME_TEMPLATE no configurado',
-        );
-      }
-      this.logger.debug(
-        'PAM_WA_WELCOME_TEMPLATE no configurado; omitiendo bienvenida WhatsApp',
-      );
-      return null;
-    }
+    const templateName =
+      this.config.get<string>('PAM_WA_WELCOME_TEMPLATE')?.trim() ||
+      PAM_MEMBERSHIP_CONFIRMATION_TEMPLATE;
 
     if (
       !reg.mpStatus ||
@@ -291,16 +282,28 @@ export class WhatsappCrmClientService {
       return null;
     }
 
-    // Mismos valores que el sync CRM: name + attr `plan`
-    const planAttr = String(reg.plan ?? '').trim();
+    const bodyParams = [reg.nombres.trim(), reg.plan.trim() || 'PAM'];
+    if (templateName === PAM_MEMBERSHIP_CONFIRMATION_TEMPLATE) {
+      if (!reg.expiryDate) {
+        const message = 'Guarda la fecha de caducidad antes de enviar la bienvenida por WhatsApp';
+        if (opts.throwOnError) throw new BadRequestException(message);
+        this.logger.warn(`Bienvenida WA omitida para ${reg.id}: ${message}`);
+        return null;
+      }
+      bodyParams.push(
+        reg.expiryDate.toLocaleDateString('es-PE', {
+          dateStyle: 'long',
+          timeZone: 'UTC',
+        }),
+      );
+    }
 
     try {
       const payload: Record<string, unknown> = {
         area: 'pam',
         phone,
         template_name: templateName,
-        // Plantilla: {{Nombre}}, {{Plan}} (= attr CRM slug `plan`)
-        body_params: [reg.nombres.trim(), planAttr || 'PAM'],
+        body_params: bodyParams,
       };
       if (!opts.force) {
         payload.idempotency_key = reg.id;

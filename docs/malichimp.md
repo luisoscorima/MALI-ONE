@@ -12,7 +12,7 @@ Base de audiencia de correo independiente de los CRM de WhatsApp. Conserva conta
 - **Campañas y Boletines (hub):** catálogo de boletines (`shared`), registro de campañas y remitentes globales; no opera envíos MALICHIMP.
 - **Motor de correo:** cola, tracking y transporte reutilizable por AWS SES en `apps/api/src/core/email-delivery/`.
 - **CRM PAM / CRM WhatsApp:** no dependen de SES ni aportan audiencia a MALICHIMP.
-- **SMTP PAM (`PAM_SMTP_*`):** canal aparte para welcome `pam@mali.pe`; no forma parte de este módulo ni del motor SES.
+- **Correo transaccional de PAM:** usa el motor SES compartido con remitente `pam@mali.pe`.
 
 ## Datos
 

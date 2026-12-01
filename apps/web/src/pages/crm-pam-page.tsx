@@ -859,7 +859,11 @@ export function CrmPamPage() {
     try {
       const updated = await api.resendPamWelcome(id);
       updatePaymentInState(updated);
-      toast.success('Correo de bienvenida reenviado (SMTP)');
+      if (updated.welcomeEmail === 'ENVIADO') {
+        toast.success('Correo de bienvenida reenviado');
+      } else {
+        toast.error('El correo de bienvenida no se pudo enviar');
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Error al reenviar correo');
     }
@@ -2203,7 +2207,7 @@ export function CrmPamPage() {
                           <Save className="size-4" />
                         </IconActionButton>
                         <IconActionButton
-                          label="Reenviar bienvenida SMTP"
+                          label="Reenviar correo de bienvenida"
                           disabled={
                             !p.mpStatus ||
                             !CONFIRMED_MP.includes(p.mpStatus)

@@ -59,7 +59,7 @@ apps/web/src/pages/widget-*.tsx
 | **mali-whatsapp** | Sync leads / PAM (cliente `crm` global) |
 | **Redis** | Rate limit en captura de leads |
 | **Mercado Pago** | Membresías PAM (webhook) |
-| **SMTP PAM** | Welcome mail desde flujo widget |
+| **Amazon SES** | Correo de bienvenida PAM desde `pam@mali.pe` |
 | **WordPress plugin mali-one-embed** | Shortcodes |
 | **S3 `mali-assets`** | Assets públicos referenciados por widgets |
 
@@ -240,13 +240,9 @@ GOOGLE_MAPS_API_KEY=          # mapa educación
 GOOGLE_CALENDAR_API_KEY=      # calendario educación
 # Orígenes de sitios que cargan widgets vía fetch (selector, popup)
 CORS_ORIGINS=https://educacion.mali.pe,https://biblioteca.mali.pe,https://mali.pe
-PAM_SMTP_HOST=
-PAM_SMTP_PORT=587
-PAM_SMTP_USER=
-PAM_SMTP_PASS=
-PAM_SMTP_FROM=pam@mali.pe
-# Plantilla WhatsApp APPROVED en área pam (nombre exacto en Meta)
-PAM_WA_WELCOME_TEMPLATE=
+AWS_SES_ENABLED=true
+# Plantilla aprobada en la línea predeterminada del área PAM.
+PAM_WA_WELCOME_TEMPLATE=confirmacion_membresia_pam
 WHATSAPP_CRM_BASE_URL=
 WHATSAPP_CRM_SERVICE_TOKEN=
 # Espejo transitorio Sheet (leads Educación). Apagar al activar CRM Educación.

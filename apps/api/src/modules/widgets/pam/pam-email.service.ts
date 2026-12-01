@@ -1,11 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { PamEmailStatus, PamMpStatus, PamRegistration } from '@prisma/client';
-import * as nodemailer from 'nodemailer';
+import { EmailDeliveryService } from '../../../core/email-delivery/email-delivery.service';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { MP_CONFIRMED } from './pam-widgets.service';
 
 const DIAS_ANTES_AVISO = 5;
+const PAM_EMAIL_SENDER = {
+  fromEmail: 'pam@mali.pe',
+  fromName: 'Programa Amigos del MALI',
+};
 
 /** Off hasta integración MP de renovaciones. Reactivar el cron cambiando a true. */
 const EXPIRY_NOTICES_AUTO_ENABLED = false;
@@ -27,22 +30,8 @@ export class PamEmailService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly config: ConfigService,
+    private readonly emailDelivery: EmailDeliveryService,
   ) {}
-
-  private getTransport() {
-    const host = this.config.get<string>('PAM_SMTP_HOST');
-    const user = this.config.get<string>('PAM_SMTP_USER');
-    const pass = this.config.get<string>('PAM_SMTP_PASS');
-    if (!host || !user || !pass) return null;
-
-    return nodemailer.createTransport({
-      host,
-      port: Number(this.config.get('PAM_SMTP_PORT') ?? 587),
-      secure: this.config.get('PAM_SMTP_SECURE') === 'true',
-      auth: { user, pass },
-    });
-  }
 
   private expiryWindow() {
     const now = new Date();
@@ -152,15 +141,14 @@ export class PamEmailService {
       return;
     }
 
-    const transport = this.getTransport();
-    if (!transport) {
-      this.logger.warn('PAM SMTP no configurado; omitiendo correo de bienvenida');
+    if (!this.emailDelivery.status.configured) {
+      this.logger.warn('SES no configurado; omitiendo correo de bienvenida PAM');
       return;
     }
 
     try {
-      await transport.sendMail({
-        from: 'pam@mali.pe',
+      await this.emailDelivery.sendHtml({
+        ...PAM_EMAIL_SENDER,
         to: reg.correo,
         subject: 'Bienvenido al Programa Amigos del MALI',
         html: `<p>¡Bienvenido/a al Programa Amigos del MALI!</p>
@@ -178,7 +166,7 @@ export class PamEmailService {
 </ul>
 <p>Además, recibirás información sobre nuevas exposiciones, actividades y beneficios exclusivos para miembros.</p>
 <p><strong>¿Tienes alguna consulta?</strong></p>
-<p>Si tienes dudas sobre tu membresía, beneficios o cómo utilizarlos, puedes comunicarte con nosotros a través de WhatsApp al 923998190. Estaremos encantados de ayudarte.</p>
+<p>Si tienes dudas sobre tu membresía, beneficios o cómo utilizarlos, puedes comunicarte con nosotros por <a href="https://wa.me/51907825846">WhatsApp al +51 907 825 846</a>. Estaremos encantados de ayudarte.</p>
 <p>¡Gracias por ser parte del Programa Amigos del MALI!<br>Esperamos verte pronto en el museo. 💙</p>
 <p>Programa Amigos del MALI (PAM)</p>`,
       });
@@ -197,19 +185,16 @@ export class PamEmailService {
       return 'error';
     }
 
-    const transport = this.getTransport();
-    if (!transport) {
-      this.logger.warn('PAM SMTP no configurado; omitiendo aviso de caducidad');
+    if (!this.emailDelivery.status.configured) {
+      this.logger.warn('SES no configurado; omitiendo aviso de caducidad PAM');
       return 'skipped';
     }
 
-    const from =
-      this.config.get('PAM_SMTP_FROM') ?? 'pam@mali.pe';
     const fecha = reg.expiryDate.toLocaleDateString('es-PE');
 
     try {
-      await transport.sendMail({
-        from,
+      await this.emailDelivery.sendHtml({
+        ...PAM_EMAIL_SENDER,
         to: reg.correo,
         subject: 'Tu membresía PAM está por vencer',
         html: `<p>Hola ${reg.nombres},</p>

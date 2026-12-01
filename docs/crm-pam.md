@@ -4,14 +4,14 @@
 
 ## Qué es
 
-Operación de **contactos PAM** (fuente WhatsApp), **ledger de pagos** y medios de pago. No contiene transporte SES ni campañas de correo. La vitrina del widget está en [pam.md](./pam.md) / [widgets.md](./widgets.md); la persona nativa vive en mali-whatsapp.
+Operación de **contactos PAM** (fuente WhatsApp), **ledger de pagos** y medios de pago. Los correos transaccionales se envían con el servicio SES compartido de MALI ONE. La vitrina está en [pam.md](./pam.md) y [widgets.md](./widgets.md). La persona nativa vive en mali-whatsapp.
 
 ## Cómo funciona
 
 ```text
 Widget / alta manual → PamRegistration (ledger ONE)
   → sync attrs a WhatsApp (payment_id, medio_pago, plan, …)
-  → welcome SMTP / WhatsApp template
+  → bienvenida por correo SES y plantilla WhatsApp
 ```
 
 Cruce: `contact.attributes.payment_id === PamRegistration.id`.
@@ -43,21 +43,20 @@ Prefijo `/api/crm-pam`: contacts, attribute-definitions, segments, payments y pa
 | Sistema | Uso |
 |---------|-----|
 | **mali-whatsapp** (`WHATSAPP_CRM_*`) | Contactos, attrs, segmentos área `pam` |
-| **SMTP PAM** | Welcome `pam@mali.pe` (canal propio; no usa SES ni MALICHIMP) |
+| **Amazon SES** | Bienvenida y avisos de vencimiento desde `pam@mali.pe` |
 | **Mercado Pago** | Checkout widget (webhook en widgets/pam) |
-| **Meta WhatsApp template** | `PAM_WA_WELCOME_TEMPLATE` |
+| **Mali WhatsApp** | Plantilla aprobada `confirmacion_membresia_pam` desde la línea predeterminada PAM, **+51 907 825 846** |
 
 ## Variables de entorno
 
 ```env
 WHATSAPP_CRM_BASE_URL=
 WHATSAPP_CRM_SERVICE_TOKEN=
-PAM_SMTP_HOST=
-PAM_SMTP_USER=
-PAM_SMTP_PASS=
-PAM_SMTP_FROM=pam@mali.pe
-PAM_WA_WELCOME_TEMPLATE=
+AWS_SES_ENABLED=true
+PAM_WA_WELCOME_TEMPLATE=confirmacion_membresia_pam
 ```
+
+La confirmación por WhatsApp usa el nombre, el plan y la fecha de caducidad del pago. Si el pago histórico no tiene caducidad, guárdala antes de usar el reenvío manual.
 
 ## Permisos
 
@@ -128,7 +127,7 @@ Widget → ONE ledger (medio = Mercado Pago)
       → ensure defs attrs WA (si faltan)
       → sync persona + payment_id + medio_pago
       → Pagos: marcar MP/caducidad / vincular
-      → Welcome SMTP
+      → Bienvenida por SES y WhatsApp
 ```
 
 ## Módulos
