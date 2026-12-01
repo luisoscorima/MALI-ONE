@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
+import { useSearchParams } from 'react-router-dom';
 import { ChevronRight, Columns3, ExternalLink, Link2, Mail, MessageCircle, Plus, RefreshCw, Save, Send, Trash2, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type {
@@ -85,6 +86,24 @@ type CrmContact = {
   segment_slugs: string[];
   attributes: Record<string, string>;
 };
+
+function contactDraftFromContact(contact: CrmContact) {
+  return {
+    name: contact.name,
+    last_name: contact.last_name,
+    email: contact.email ?? '',
+    dni: contact.dni ?? contact.attributes.dni ?? '',
+    segment_slugs: [...contact.segment_slugs],
+    attributes: { ...contact.attributes },
+  };
+}
+
+const CONTACT_FIELDS = [
+  { key: 'name', label: 'Nombre', type: 'text' },
+  { key: 'last_name', label: 'Apellido', type: 'text' },
+  { key: 'email', label: 'Correo', type: 'email' },
+  { key: 'dni', label: 'DNI', type: 'text' },
+] as const;
 
 type AttrDef = {
   id: number;
@@ -316,7 +335,22 @@ function waUsername(value: string | null) {
 export function CrmPamPage() {
   const toast = useToast();
   const confirm = useConfirm();
-  const [tab, setTab] = useState('contacts');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const tab = urlTab === 'payments' ? 'payments' : 'contacts';
+  useEffect(() => {
+    if (urlTab === tab) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tab);
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, tab, urlTab]);
+
+  const setTab = useCallback((value: string) => {
+    if ((value !== 'contacts' && value !== 'payments') || value === tab) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', value);
+    setSearchParams(next);
+  }, [searchParams, setSearchParams, tab]);
   const [loading, setLoading] = useState(false);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
   const [error, setError] = useState('');
@@ -341,17 +375,12 @@ export function CrmPamPage() {
     Array<{ slug: string; label: string; color_key?: string }>
   >([]);
 
-  const [expandedContactId, setExpandedContactId] = useState<number | null>(
-    null,
-  );
-  const [draftContact, setDraftContact] = useState<{
-    name: string;
-    last_name: string;
-    email: string;
-    dni: string;
-    opt_in_email: boolean;
-    segment_slugs: string[];
-    attributes: Record<string, string>;
+  const [selectedContact, setSelectedContact] = useState<CrmContact | null>(null);
+  const [contactDetailOpen, setContactDetailOpen] = useState(false);
+  const [draftContact, setDraftContact] = useState<ReturnType<typeof contactDraftFromContact> | null>(null);
+  const [contactPaymentLookup, setContactPaymentLookup] = useState<{
+    id: string;
+    payment: PamRegistrationDto | null;
   } | null>(null);
   const [savingContactId, setSavingContactId] = useState<number | null>(null);
 
@@ -744,23 +773,36 @@ export function CrmPamPage() {
     });
   }, [activePamPlans]);
 
-  function openContactEditor(c: CrmContact) {
-    setExpandedContactId((prev) =>
-      prev === c.contact_id ? null : c.contact_id,
-    );
-    setDraftContact({
-      name: c.name,
-      last_name: c.last_name,
-      email: c.email ?? '',
-      dni: c.dni ?? c.attributes.dni ?? '',
-      opt_in_email: c.opt_in_email,
-      segment_slugs: [...c.segment_slugs],
-      attributes: { ...c.attributes },
-    });
-  }
+  const openContactEditor = useCallback((contact: CrmContact) => {
+    setSelectedContact(contact);
+    setDraftContact(contactDraftFromContact(contact));
+    setContactDetailOpen(true);
+  }, []);
+
+  const contactPaymentId = selectedContact?.attributes.payment_id?.trim();
+  useEffect(() => {
+    if (tab !== 'contacts' || !contactDetailOpen || !contactPaymentId) return;
+    const controller = new AbortController();
+    void api.getCrmPamPayment(contactPaymentId, controller.signal)
+      .then((payment) => {
+        if (!controller.signal.aborted) setContactPaymentLookup({ id: contactPaymentId, payment });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setContactPaymentLookup({ id: contactPaymentId, payment: null });
+      });
+    return () => controller.abort();
+  }, [tab, contactDetailOpen, contactPaymentId]);
+
+  const savedContactDraft = selectedContact ? contactDraftFromContact(selectedContact) : null;
+  const contactEdited = !!(draftContact && savedContactDraft && (
+    CONTACT_FIELDS.some(({ key }) => draftContact[key] !== savedContactDraft[key]) ||
+    draftContact.segment_slugs.length !== savedContactDraft.segment_slugs.length ||
+    draftContact.segment_slugs.some((slug) => !savedContactDraft.segment_slugs.includes(slug)) ||
+    Object.entries(draftContact.attributes).some(([key, value]) => value !== (savedContactDraft.attributes[key] ?? ''))
+  ));
 
   async function saveContact(contactId: number) {
-    if (!draftContact) return;
+    if (!draftContact || !selectedContact || !contactEdited) return;
     setSavingContactId(contactId);
     try {
       await api.patchCrmPamContact(contactId, {
@@ -768,11 +810,17 @@ export function CrmPamPage() {
         last_name: draftContact.last_name,
         email: draftContact.email || null,
         dni: draftContact.dni || null,
-        opt_in_email: draftContact.opt_in_email,
         segment_slugs: draftContact.segment_slugs,
         attributes: draftContact.attributes,
       });
-      toast.success('Contacto actualizado en WhatsApp CRM');
+      const updated = {
+        ...selectedContact,
+        ...draftContact,
+        email: draftContact.email || null,
+        dni: draftContact.dni || null,
+      };
+      setSelectedContact((current) => current?.contact_id === contactId ? updated : current);
+      toast.success('Cambios del contacto guardados');
       await loadContacts();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Error al guardar');
@@ -785,6 +833,9 @@ export function CrmPamPage() {
     setPayments((prev) =>
       prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)),
     );
+    setContactPaymentLookup((current) => current?.payment?.id === updated.id
+      ? { ...current, payment: { ...current.payment, ...updated } }
+      : current);
   }, []);
 
   const refreshPayment = useCallback(async (id: string) => {
@@ -862,7 +913,7 @@ export function CrmPamPage() {
     setSuggestField(null);
     setShowNewPayment(true);
     setTab('payments');
-    setExpandedContactId(null);
+    setContactDetailOpen(false);
     toast.success('Formulario de pago precargado desde el contacto');
   }
 
@@ -1090,19 +1141,32 @@ export function CrmPamPage() {
           const pending =
             ledger &&
             (!ledger.mpStatus || !CONFIRMED_MP.includes(ledger.mpStatus));
-          const expanded = expandedContactId === c.contact_id;
           return (
-            <>
-              <span className="mr-1 text-muted-foreground">
-                {expanded ? '▾' : '▸'}
-              </span>
-              {dash(c.name)}
-              {ledger && pending ? (
-                <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-xs text-amber-700 dark:text-amber-400">
-                  pago pend.
-                </span>
-              ) : null}
-            </>
+            <div className="space-y-0.5">
+              <div>
+                {dash(c.name)}
+                {pending && (
+                  <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-xs text-amber-700 dark:text-amber-400">
+                    Pago pendiente
+                  </span>
+                )}
+              </div>
+              <Button
+                id={`pam-contact-toggle-${c.contact_id}`}
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="-ml-2 gap-1.5 px-2"
+                aria-haspopup="dialog"
+                aria-label={`Ver ficha de ${c.name} ${c.last_name}`.trim()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openContactEditor(c);
+                }}
+              >
+                Ver ficha <ChevronRight className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
           );
         },
       });
@@ -1222,13 +1286,18 @@ export function CrmPamPage() {
     visibleAttrDefs,
     segments,
     paymentsById,
-    expandedContactId,
+    openContactEditor,
   ]);
 
   const openPaymentDetail = useCallback((payment: PamRegistrationDto) => {
     setPaymentDraft(paymentDraftFromRegistration(payment));
     setPaymentDetailOpen(true);
   }, []);
+
+  useEffect(() => {
+    if (tab === 'contacts') setPaymentDetailOpen(false);
+    else setContactDetailOpen(false);
+  }, [tab]);
 
   const paymentColumns = useMemo<ColumnDef<PamRegistrationDto>[]>(
     () => [
@@ -1349,7 +1418,11 @@ export function CrmPamPage() {
     [linkedPaymentIds, paymentMethods, openPaymentDetail],
   );
 
-  const detailPayment = payments.find((p) => p.id === paymentDraft?.id);
+  const contactPayment = contactPaymentLookup?.id === contactPaymentId
+    ? contactPaymentLookup
+    : null;
+  const detailPayment = paymentsById.get(paymentDraft?.id ?? '') ??
+    (contactPaymentLookup?.payment?.id === paymentDraft?.id ? contactPaymentLookup?.payment : null);
   const savedDetail = detailPayment ? paymentDraftFromRegistration(detailPayment) : null;
   const paymentEdited = Boolean(savedDetail && paymentDraft && (
     savedDetail.mpStatus !== paymentDraft.mpStatus ||
@@ -1357,7 +1430,9 @@ export function CrmPamPage() {
     savedDetail.paymentMethod !== paymentDraft.paymentMethod
   ));
   const detailConfirmed = CONFIRMED_MP.includes(detailPayment?.mpStatus ?? '');
-  const detailLinked = detailPayment ? linkedPaymentIds.has(detailPayment.id) : false;
+  const detailLinked = detailPayment ? (
+    linkedPaymentIds.has(detailPayment.id) || contactPaymentId === detailPayment.id
+  ) : false;
   const detailSaving = !!detailPayment && savingId === detailPayment.id;
 
   return (
@@ -1532,146 +1607,10 @@ export function CrmPamPage() {
               data={contacts}
               getRowId={(c) => String(c.contact_id)}
               onRowClick={openContactEditor}
-              isRowExpanded={(c) => expandedContactId === c.contact_id}
               tableClassName="w-max min-w-full"
               tableStyle={{
                 minWidth: `${Math.max(visibleColCount * 140, 640)}px`,
               }}
-              renderExpandedRow={(c) =>
-                draftContact ? (
-                  <div
-                    className="sticky left-0 z-20 w-[min(100vw-4rem,42rem)] max-w-full border-t border-border bg-muted/40 p-4 shadow-sm"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <Label>Nombre</Label>
-                        <Input
-                          className="w-full min-w-0"
-                          value={draftContact.name}
-                          onChange={(e) =>
-                            setDraftContact({
-                              ...draftContact,
-                              name: e.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <Label>Apellido</Label>
-                        <Input
-                          className="w-full min-w-0"
-                          value={draftContact.last_name}
-                          onChange={(e) =>
-                            setDraftContact({
-                              ...draftContact,
-                              last_name: e.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <Label>Email</Label>
-                        <Input
-                          type="email"
-                          className="w-full min-w-0"
-                          value={draftContact.email}
-                          onChange={(e) =>
-                            setDraftContact({
-                              ...draftContact,
-                              email: e.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <Label>DNI</Label>
-                        <Input
-                          className="w-full min-w-0"
-                          value={draftContact.dni}
-                          onChange={(e) =>
-                            setDraftContact({
-                              ...draftContact,
-                              dni: e.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                      <fieldset className="space-y-2 sm:col-span-2">
-                        <legend className="text-sm font-medium">Segmentos</legend>
-                        <div className="flex flex-wrap gap-x-4 gap-y-2">
-                          {[...new Set([
-                            ...segments.map((item) => item.slug),
-                            ...c.segment_slugs,
-                          ])].map((slug) => {
-                            const definition = segments.find((item) => item.slug === slug);
-                            return (
-                              <label key={slug} className="flex items-center gap-2 text-sm">
-                                <input
-                                  type="checkbox"
-                                  checked={draftContact.segment_slugs.includes(slug)}
-                                  onChange={(event) => setDraftContact((current) => {
-                                    if (!current) return current;
-                                    const next = new Set(current.segment_slugs);
-                                    if (event.target.checked) next.add(slug);
-                                    else next.delete(slug);
-                                    return { ...current, segment_slugs: [...next] };
-                                  })}
-                                />
-                                {definition?.label ?? `${slug} (inactivo)`}
-                              </label>
-                            );
-                          })}
-                          {segments.length === 0 && c.segment_slugs.length === 0 ? (
-                            <span className="text-sm text-muted-foreground">
-                              No hay segmentos configurados.
-                            </span>
-                          ) : null}
-                        </div>
-                      </fieldset>
-                      {areaAttrDefs.map((d) => (
-                        <div
-                          key={d.id}
-                          className="flex min-w-0 flex-col gap-1.5"
-                        >
-                          <Label>{d.label}</Label>
-                          <Input
-                            className="w-full min-w-0"
-                            value={draftContact.attributes[d.slug] ?? ''}
-                            onChange={(e) =>
-                              setDraftContact({
-                                ...draftContact,
-                                attributes: {
-                                  ...draftContact.attributes,
-                                  [d.slug]: e.target.value,
-                                },
-                              })
-                            }
-                          />
-                        </div>
-                      ))}
-                      <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
-                        <IconActionButton
-                          label="Guardar en WhatsApp"
-                          variant="default"
-                          disabled={savingContactId === c.contact_id}
-                          onClick={() => void saveContact(c.contact_id)}
-                        >
-                          <Save className="size-4" />
-                        </IconActionButton>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => void openCreatePaymentFromContact(c)}
-                        >
-                          <Plus className="mr-1 size-4" />
-                          Crear pago
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                ) : null
-              }
               footer={
                 <Pagination
                   page={Math.max(1, page)}
@@ -2236,7 +2175,172 @@ export function CrmPamPage() {
 
       </Tabs>
 
-      <Sheet open={paymentDetailOpen && !!detailPayment} onOpenChange={setPaymentDetailOpen}>
+      <Sheet open={tab === 'contacts' && contactDetailOpen} onOpenChange={setContactDetailOpen}>
+        {selectedContact && draftContact && (
+          <SheetContent
+            id="pam-contact-detail"
+            showCloseButton={false}
+            className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-lg"
+            onCloseAutoFocus={(event) => {
+              const trigger = document.getElementById(`pam-contact-toggle-${selectedContact.contact_id}`);
+              if (trigger) {
+                event.preventDefault();
+                trigger.focus({ preventScroll: true });
+              }
+            }}
+          >
+            <SheetHeader className="relative shrink-0 gap-1 border-b border-border px-5 py-4 pr-14 sm:px-6 sm:pr-14">
+              <SheetDescription>Ficha del contacto</SheetDescription>
+              <SheetTitle className="break-words text-lg font-semibold">
+                {[selectedContact.name, selectedContact.last_name].filter(Boolean).join(' ') || 'Contacto sin nombre'}
+              </SheetTitle>
+              <SheetClose asChild>
+                <Button type="button" variant="ghost" size="icon" className="absolute right-4 top-4" aria-label="Cerrar ficha del contacto">
+                  <X aria-hidden="true" />
+                </Button>
+              </SheetClose>
+            </SheetHeader>
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6">
+              <dl className="grid gap-x-4 gap-y-3 border-b border-border py-4 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <dt className="text-xs text-muted-foreground">Teléfono</dt>
+                  <dd className="font-medium">{selectedContact.phone || 'Sin teléfono'}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-xs text-muted-foreground">Correo</dt>
+                  <dd className="break-all font-medium">{selectedContact.email || 'Sin correo'}</dd>
+                </div>
+              </dl>
+
+              <section aria-labelledby="pam-contact-payment-heading" className="space-y-2 border-b border-border py-4">
+                <h3 id="pam-contact-payment-heading" className="font-semibold">Pago vinculado</h3>
+                {!contactPaymentId ? (
+                  <p className="text-sm text-muted-foreground">Este contacto aún no tiene un pago vinculado.</p>
+                ) : !contactPayment ? (
+                  <p className="text-sm text-muted-foreground" role="status">Consultando el pago…</p>
+                ) : contactPayment.payment ? (
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <p className="break-words font-medium">
+                        {contactPayment.payment.plan} · {contactPayment.payment.frecuencia}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {PAYMENT_DETAIL_STATUS[contactPayment.payment.mpStatus ?? ''] ?? contactPayment.payment.mpStatus ?? 'Sin estado'}
+                        {contactPayment.payment.expiryDate ? ` · Vigencia hasta ${formatDate(contactPayment.payment.expiryDate)}` : ''}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const payment = contactPayment.payment;
+                        if (!payment) return;
+                        setContactDetailOpen(false);
+                        setTab('payments');
+                        openPaymentDetail(payment);
+                      }}
+                    >
+                      Ver pago <ChevronRight aria-hidden="true" />
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No se pudo consultar el pago vinculado.</p>
+                )}
+              </section>
+
+              <form
+                id="pam-contact-edit-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (contactEdited && savingContactId !== selectedContact.contact_id) void saveContact(selectedContact.contact_id);
+                }}
+              >
+                <fieldset disabled={savingContactId === selectedContact.contact_id} className="min-w-0">
+                  <section aria-labelledby="pam-contact-edit-heading" className="space-y-3 border-b border-border py-4">
+                    <h3 id="pam-contact-edit-heading" className="font-semibold">Editar contacto</h3>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {CONTACT_FIELDS.map(({ key, label, type }) => (
+                        <div key={key} className="min-w-0 space-y-1.5">
+                          <Label htmlFor={`pam-contact-${key}`}>{label}</Label>
+                          <Input
+                            id={`pam-contact-${key}`}
+                            type={type}
+                            value={draftContact[key]}
+                            onChange={(event) => setDraftContact({ ...draftContact, [key]: event.target.value })}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+
+                  <fieldset className="min-w-0 border-b border-border pb-4 pt-2">
+                    <legend className="pt-4 font-semibold">Segmentos</legend>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2">
+                      {[...new Set([...segments.map((segment) => segment.slug), ...selectedContact.segment_slugs])].map((slug) => {
+                        const label = segments.find((segment) => segment.slug === slug)?.label;
+                        return (
+                          <label key={slug} className="flex items-center gap-2 text-sm">
+                            <input
+                              type="checkbox"
+                              className="size-4 accent-primary"
+                              checked={draftContact.segment_slugs.includes(slug)}
+                              onChange={(event) => {
+                                const segmentSlugs = new Set(draftContact.segment_slugs);
+                                if (event.target.checked) segmentSlugs.add(slug);
+                                else segmentSlugs.delete(slug);
+                                setDraftContact({ ...draftContact, segment_slugs: [...segmentSlugs] });
+                              }}
+                            />
+                            {label ?? `${slug} (inactivo)`}
+                          </label>
+                        );
+                      })}
+                      {segments.length === 0 && selectedContact.segment_slugs.length === 0 && (
+                        <p className="text-sm text-muted-foreground">No hay segmentos configurados.</p>
+                      )}
+                    </div>
+                  </fieldset>
+
+                  {areaAttrDefs.length > 0 && (
+                    <details className="py-4">
+                      <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Atributos de WhatsApp</summary>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        {areaAttrDefs.map((definition) => (
+                          <div key={definition.id} className="min-w-0 space-y-1.5">
+                            <Label htmlFor={`pam-contact-attr-${definition.id}`}>{definition.label}</Label>
+                            <Input
+                              id={`pam-contact-attr-${definition.id}`}
+                              value={draftContact.attributes[definition.slug] ?? ''}
+                              onChange={(event) => setDraftContact({
+                                ...draftContact,
+                                attributes: { ...draftContact.attributes, [definition.slug]: event.target.value },
+                              })}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </fieldset>
+              </form>
+            </div>
+
+            <SheetFooter className="shrink-0 flex-row flex-wrap justify-between border-t border-border px-5 py-4 sm:px-6">
+              <Button type="button" variant="outline" onClick={() => void openCreatePaymentFromContact(selectedContact)}>
+                <Plus aria-hidden="true" /> Crear pago
+              </Button>
+              <Button type="submit" form="pam-contact-edit-form" disabled={!contactEdited || savingContactId === selectedContact.contact_id}>
+                <Save aria-hidden="true" />
+                {savingContactId === selectedContact.contact_id ? 'Guardando…' : 'Guardar cambios'}
+              </Button>
+            </SheetFooter>
+          </SheetContent>
+        )}
+      </Sheet>
+
+      <Sheet open={tab === 'payments' && paymentDetailOpen && !!detailPayment} onOpenChange={setPaymentDetailOpen}>
         {detailPayment && paymentDraft && (
           <SheetContent
             id="pam-payment-detail"
