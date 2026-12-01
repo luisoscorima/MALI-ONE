@@ -13,6 +13,7 @@ import { PAM_DEFAULT_PAYMENT_METHOD, formatLimaDateTime } from '@mali-one/shared
 import { PageHeader } from '@/components/page-header';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { IconActionButton } from '@/components/icon-action-button';
+import type { DataTableColumnMeta } from '@/components/ui/data-table';
 import { useToast } from '@/contexts/toast-context';
 import { useConfirm } from '@/hooks/use-confirm';
 import { api } from '@/lib/api';
@@ -216,6 +217,19 @@ type FixedColId =
   | 'mp_ledger'
   | 'expiry'
   | 'welcome';
+
+const CONTACT_COLUMN_WIDTHS: Record<string, number> = {
+  name: 144,
+  last_name: 120,
+  phone: 112,
+  wa_identity: 148,
+  email: 184,
+  dni: 84,
+  segments: 106,
+  mp_ledger: 118,
+  expiry: 88,
+  welcome: 86,
+};
 
 const FIXED_COLUMNS: Array<{ id: FixedColId; label: string; locked?: boolean }> =
   [
@@ -1125,14 +1139,18 @@ export function CrmPamPage() {
     }
   }
 
-  const contactColumns = useMemo<ColumnDef<CrmContact>[]>(() => {
+  const { columns: contactColumns, minWidth: contactTableMinWidth } = useMemo(() => {
     const cols: ColumnDef<CrmContact>[] = [];
 
     if (isColVisible('name')) {
       cols.push({
         id: 'name',
         header: 'Nombre',
-        meta: { className: 'sticky left-0 z-10 bg-background' },
+        meta: {
+          className: 'sticky left-0 z-10 bg-card before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-muted/50',
+          headerClassName: 'before:opacity-100',
+          cellClassName: 'before:opacity-0 before:transition-opacity [tr:hover>&]:before:opacity-100',
+        } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const c = row.original;
           const ledger = c.attributes.payment_id
@@ -1191,9 +1209,13 @@ export function CrmPamPage() {
       cols.push({
         id: 'wa_identity',
         header: 'Usuario WhatsApp',
-        cell: ({ row }) => <div className="min-w-36">
+        cell: ({ row }) => <div className="min-w-0">
           <div>{waUsername(row.original.wa_username) || (row.original.whatsapp_user_id ? 'Número privado' : '—')}</div>
-          {row.original.whatsapp_user_id && <div className="font-mono text-xs text-muted-foreground">{row.original.whatsapp_user_id}</div>}
+          {row.original.whatsapp_user_id && (
+            <div className="truncate font-mono text-[10px] text-muted-foreground" title={row.original.whatsapp_user_id}>
+              {row.original.whatsapp_user_id}
+            </div>
+          )}
         </div>,
       });
     }
@@ -1226,7 +1248,7 @@ export function CrmPamPage() {
               {slugs.map((slug) => {
                 const meta = segments.find((s) => s.slug === slug);
                 return (
-                  <Badge key={slug} variant="secondary" className="font-normal">
+                  <Badge key={slug} variant="secondary" className="h-auto max-w-full whitespace-normal font-normal [overflow-wrap:anywhere]">
                     {meta?.label ?? slug}
                   </Badge>
                 );
@@ -1280,7 +1302,18 @@ export function CrmPamPage() {
         },
       });
     }
-    return cols;
+    const widths = cols.map((column) => CONTACT_COLUMN_WIDTHS[column.id ?? ''] ?? 140);
+    const minWidth = widths.reduce((total, width) => total + width, 0);
+    return {
+      minWidth,
+      columns: cols.map((column, index) => ({
+        ...column,
+        meta: {
+          ...column.meta,
+          headerStyle: { width: `${widths[index] / minWidth * 100}%` },
+        } satisfies DataTableColumnMeta,
+      })),
+    };
   }, [
     isColVisible,
     visibleAttrDefs,
@@ -1607,10 +1640,8 @@ export function CrmPamPage() {
               data={contacts}
               getRowId={(c) => String(c.contact_id)}
               onRowClick={openContactEditor}
-              tableClassName="w-max min-w-full"
-              tableStyle={{
-                minWidth: `${Math.max(visibleColCount * 140, 640)}px`,
-              }}
+              tableClassName="table-fixed [&_th]:whitespace-normal [&_td]:whitespace-normal [&_th]:[overflow-wrap:anywhere] [&_td]:[overflow-wrap:anywhere]"
+              tableStyle={{ minWidth: contactTableMinWidth }}
               footer={
                 <Pagination
                   page={Math.max(1, page)}

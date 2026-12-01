@@ -21,6 +21,7 @@ import { TableShell } from '@/components/ui/table-shell';
 export type DataTableColumnMeta = {
   className?: string;
   headerClassName?: string;
+  headerStyle?: CSSProperties;
   cellClassName?: string;
 };
 
@@ -85,6 +86,7 @@ export function DataTable<TData, TValue = unknown>({
                   <TableHead
                     key={header.id}
                     className={cn(meta?.className, meta?.headerClassName)}
+                    style={meta?.headerStyle}
                   >
                     {header.isPlaceholder
                       ? null
