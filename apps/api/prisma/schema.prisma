@@ -703,6 +703,9 @@ model PamRegistration {
   aceptaPrivacidad Boolean
   mpStatus         PamMpStatus?
   welcomeEmail     PamEmailStatus @default(PENDIENTE)
+  welcomeEmailMessageId    String?
+  welcomeWhatsappMessageId String?
+  welcomeWhatsappFailed    Boolean        @default(false)
   expiryNotice     PamEmailStatus @default(PENDIENTE)
   expiryDate       DateTime?
 

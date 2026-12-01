@@ -6,6 +6,7 @@ import type {
   PamPaymentMethodDto,
   PamPlanDto,
   PamRegistrationDto,
+  PamWelcomeDeliveryStatus,
 } from '@mali-one/shared';
 import { PAM_DEFAULT_PAYMENT_METHOD, formatLimaDateTime } from '@mali-one/shared';
 import { PageHeader } from '@/components/page-header';
@@ -102,6 +103,54 @@ const MP_STATUSES = [
 ];
 
 const CONFIRMED_MP = ['approved', 'authorized'];
+const WELCOME_STATUS_COPY: Record<PamWelcomeDeliveryStatus, { label: string; tone?: string }> = {
+  pending: { label: 'Pendiente' },
+  sent: { label: 'Pendiente de entrega' },
+  delivered: { label: 'Entregado', tone: 'text-emerald-700 dark:text-emerald-400' },
+  bounced: { label: 'Rebotado', tone: 'text-destructive' },
+  failed: { label: 'Falló el envío', tone: 'text-destructive' },
+  invalid: { label: 'Correo inválido', tone: 'text-destructive' },
+  untracked: { label: 'Sin seguimiento' },
+  unavailable: { label: 'Estado no disponible' },
+};
+
+function WelcomeDeliveryCell({
+  channel,
+  status,
+  payment,
+  sending,
+  onResend,
+}: {
+  channel: 'email' | 'whatsapp';
+  status: PamWelcomeDeliveryStatus;
+  payment: PamRegistrationDto;
+  sending: boolean;
+  onResend: () => void;
+}) {
+  const copy = WELCOME_STATUS_COPY[status];
+  const label = channel === 'email' ? 'Reenviar correo de bienvenida' : 'Reenviar bienvenida por WhatsApp';
+  const Icon = channel === 'email' ? Mail : MessageCircle;
+  const confirmed = CONFIRMED_MP.includes(payment.mpStatus ?? '');
+  return (
+    <div className="flex items-center justify-between gap-1.5">
+      <span className={`text-xs ${copy.tone ?? 'text-muted-foreground'}`}>
+        {sending ? 'Enviando…' : copy.label}
+      </span>
+      {confirmed && (
+        <div onClick={(event) => event.stopPropagation()}>
+          <IconActionButton
+            label={`${label} a ${payment.nombres} ${payment.apellidos}`.trim()}
+            variant="ghost"
+            disabled={sending}
+            onClick={onResend}
+          >
+            <Icon className="size-4" aria-hidden="true" />
+          </IconActionButton>
+        </div>
+      )}
+    </div>
+  );
+}
 const HIDDEN_ATTR_SLUGS = new Set(['dni', 'email', 'correo']);
 const COLS_STORAGE_KEY = 'crm-pam-contact-cols-v2';
 const LEGACY_COLS_STORAGE_KEY = 'crm-pam-contact-cols-v1';
@@ -273,6 +322,7 @@ export function CrmPamPage() {
   const [draftExpiry, setDraftExpiry] = useState<Record<string, string>>({});
   const [draftMethod, setDraftMethod] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [resendingWelcome, setResendingWelcome] = useState<Record<string, boolean>>({});
   const [linking, setLinking] = useState(false);
   const [showNewPayment, setShowNewPayment] = useState(false);
   const [creatingPayment, setCreatingPayment] = useState(false);
@@ -694,11 +744,19 @@ export function CrmPamPage() {
     }
   }
 
-  function updatePaymentInState(updated: PamRegistrationDto) {
+  const updatePaymentInState = useCallback((updated: PamRegistrationDto) => {
     setPayments((prev) =>
-      prev.map((p) => (p.id === updated.id ? updated : p)),
+      prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)),
     );
-  }
+  }, []);
+
+  const refreshPayment = useCallback(async (id: string) => {
+    try {
+      updatePaymentInState(await api.getCrmPamPayment(id));
+    } catch {
+      toast.error('No se pudo actualizar el estado. Usa Actualizar para volver a consultarlo.');
+    }
+  }, [toast, updatePaymentInState]);
 
   async function savePayment(id: string) {
     setSavingId(id);
@@ -714,6 +772,7 @@ export function CrmPamPage() {
       updatePaymentInState(updated);
       toast.success('Pago actualizado (sync a CRM WhatsApp)');
       void loadContacts();
+      void refreshPayment(id);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Error al guardar pago');
     } finally {
@@ -855,31 +914,27 @@ export function CrmPamPage() {
     }
   }
 
-  async function resendWelcome(id: string) {
+  const resendWelcome = useCallback(async (id: string, channel: 'email' | 'whatsapp') => {
+    const key = `${id}-${channel}`;
+    setResendingWelcome((previous) => ({ ...previous, [key]: true }));
     try {
-      const updated = await api.resendPamWelcome(id);
-      updatePaymentInState(updated);
-      if (updated.welcomeEmail === 'ENVIADO') {
-        toast.success('Correo de bienvenida reenviado');
+      if (channel === 'email') {
+        const updated = await api.resendPamWelcome(id);
+        if (updated.welcomeEmail !== 'ENVIADO') {
+          toast.error('El correo de bienvenida no se pudo enviar');
+          return;
+        }
       } else {
-        toast.error('El correo de bienvenida no se pudo enviar');
+        await api.resendPamWelcomeWhatsapp(id);
       }
+      toast.success(channel === 'email' ? 'Correo de bienvenida enviado' : 'Bienvenida enviada por WhatsApp');
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Error al reenviar correo');
+      toast.error(e instanceof Error ? e.message : 'No se pudo reenviar la bienvenida');
+    } finally {
+      await refreshPayment(id);
+      setResendingWelcome((previous) => ({ ...previous, [key]: false }));
     }
-  }
-
-  async function resendWelcomeWhatsapp(id: string) {
-    try {
-      const updated = await api.resendPamWelcomeWhatsapp(id);
-      updatePaymentInState(updated);
-      toast.success('Bienvenida WhatsApp reenviada');
-    } catch (e) {
-      toast.error(
-        e instanceof Error ? e.message : 'Error al reenviar WhatsApp',
-      );
-    }
-  }
+  }, [refreshPayment, toast]);
 
   async function linkPayment(id: string) {
     try {
@@ -1205,9 +1260,30 @@ export function CrmPamPage() {
         cell: ({ row }) => formatDate(row.original.expiryDate),
       },
       {
-        id: 'welcomeEmail',
-        header: 'Welcome',
-        cell: ({ row }) => row.original.welcomeEmail,
+        id: 'welcomeEmailDelivery',
+        header: 'Correo de bienvenida',
+        cell: ({ row: { original: p } }) => (
+          <WelcomeDeliveryCell
+            channel="email"
+            status={p.welcomeEmailDelivery ?? 'untracked'}
+            payment={p}
+            sending={Boolean(resendingWelcome[`${p.id}-email`])}
+            onResend={() => void resendWelcome(p.id, 'email')}
+          />
+        ),
+      },
+      {
+        id: 'welcomeWhatsappDelivery',
+        header: 'WhatsApp de bienvenida',
+        cell: ({ row: { original: p } }) => (
+          <WelcomeDeliveryCell
+            channel="whatsapp"
+            status={p.welcomeWhatsappDelivery ?? 'untracked'}
+            payment={p}
+            sending={Boolean(resendingWelcome[`${p.id}-whatsapp`])}
+            onResend={() => void resendWelcome(p.id, 'whatsapp')}
+          />
+        ),
       },
       {
         id: 'linked',
@@ -1224,7 +1300,7 @@ export function CrmPamPage() {
           ),
       },
     ],
-    [expandedPaymentId, draftMethod, linkedPaymentIds, paymentMethods],
+    [expandedPaymentId, draftMethod, linkedPaymentIds, paymentMethods, resendingWelcome, resendWelcome],
   );
 
   return (
@@ -2069,7 +2145,7 @@ export function CrmPamPage() {
           ) : null}
 
           {paymentsLoading ? (
-            <TableShellSkeleton rows={8} cols={7} density="compact" />
+            <TableShellSkeleton rows={8} cols={9} density="compact" />
           ) : payments.length === 0 ? (
             <EmptyState
               title="Sin pagos"
@@ -2205,26 +2281,6 @@ export function CrmPamPage() {
                           onClick={() => void savePayment(p.id)}
                         >
                           <Save className="size-4" />
-                        </IconActionButton>
-                        <IconActionButton
-                          label="Reenviar correo de bienvenida"
-                          disabled={
-                            !p.mpStatus ||
-                            !CONFIRMED_MP.includes(p.mpStatus)
-                          }
-                          onClick={() => void resendWelcome(p.id)}
-                        >
-                          <Mail className="size-4" />
-                        </IconActionButton>
-                        <IconActionButton
-                          label="Reenviar bienvenida WhatsApp"
-                          disabled={
-                            !p.mpStatus ||
-                            !CONFIRMED_MP.includes(p.mpStatus)
-                          }
-                          onClick={() => void resendWelcomeWhatsapp(p.id)}
-                        >
-                          <MessageCircle className="size-4" />
                         </IconActionButton>
                         <IconActionButton
                           label="Vincular a este pago"

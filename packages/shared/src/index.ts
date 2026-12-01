@@ -1410,6 +1410,16 @@ export interface PamPlanDto {
   activo: boolean;
 }
 
+export type PamWelcomeDeliveryStatus =
+  | 'pending'
+  | 'sent'
+  | 'delivered'
+  | 'bounced'
+  | 'failed'
+  | 'invalid'
+  | 'untracked'
+  | 'unavailable';
+
 export interface PamRegistrationDto {
   id: string;
   createdAt: string;
@@ -1432,6 +1442,8 @@ export interface PamRegistrationDto {
   aceptaPrivacidad: boolean;
   mpStatus: string | null;
   welcomeEmail: string;
+  welcomeEmailDelivery?: PamWelcomeDeliveryStatus;
+  welcomeWhatsappDelivery?: PamWelcomeDeliveryStatus;
   expiryNotice: string;
   expiryDate: string | null;
 }

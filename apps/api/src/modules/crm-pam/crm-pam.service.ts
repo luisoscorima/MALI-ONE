@@ -1,13 +1,25 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import type { PamWelcomeDeliveryStatus } from '@mali-one/shared';
+import type { PamRegistration, SesEventType } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
 
+const EMAIL_DELIVERY_BY_EVENT = {
+  bounce: 'bounced',
+  reject: 'failed',
+  rendering_failure: 'failed',
+  delivery: 'delivered',
+} as const;
+
 @Injectable()
 export class CrmPamService {
+  private readonly logger = new Logger(CrmPamService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly crm: WhatsappCrmClientService,
@@ -115,12 +127,78 @@ export class CrmPamService {
       }),
     ]);
     return {
-      items,
+      items: await this.withWelcomeDelivery(items),
       total,
       page,
       limit,
       pages: Math.max(1, Math.ceil(total / limit)),
     };
+  }
+
+  async getPayment(id: string) {
+    const payment = await this.prisma.pamRegistration.findUnique({ where: { id } });
+    if (!payment) throw new NotFoundException('Pago PAM no encontrado');
+    const [updated] = await this.withWelcomeDelivery([payment]);
+    return updated;
+  }
+
+  private async withWelcomeDelivery(items: PamRegistration[]) {
+    const emailIds = items.flatMap((item) => item.welcomeEmailMessageId ?? []);
+    const whatsappIds = items.flatMap((item) => item.welcomeWhatsappMessageId ?? []);
+    const [emailEvents, whatsappStatuses] = await Promise.all([
+      emailIds.length ? this.prisma.sesEventRecord.groupBy({
+        by: ['messageId', 'type'],
+        where: {
+          messageId: { in: emailIds },
+          type: { in: ['bounce', 'reject', 'rendering_failure', 'delivery'] },
+        },
+      }) : [],
+      whatsappIds.length ? this.crm.fetchPamWelcomeDelivery(whatsappIds).catch((error: unknown) => {
+        this.logger.warn(`Consulta de entrega WhatsApp PAM fallida: ${String(error)}`);
+        return null;
+      }) : [],
+    ]);
+
+    const typesByEmail = new Map<string, Set<SesEventType>>();
+    for (const event of emailEvents) {
+      if (!event.messageId) continue;
+      const types = typesByEmail.get(event.messageId) ?? new Set<SesEventType>();
+      types.add(event.type);
+      typesByEmail.set(event.messageId, types);
+    }
+    const statusesByWhatsapp = new Map(whatsappStatuses?.map((row) => [
+      row.whatsapp_message_id, row.status,
+    ]));
+
+    return items.map((item) => {
+      const { welcomeEmailMessageId, welcomeWhatsappMessageId, welcomeWhatsappFailed, ...payment } = item;
+      const types = welcomeEmailMessageId ? typesByEmail.get(welcomeEmailMessageId) : undefined;
+      const event = (Object.keys(EMAIL_DELIVERY_BY_EVENT) as Array<keyof typeof EMAIL_DELIVERY_BY_EVENT>)
+        .find((type) => types?.has(type));
+
+      let welcomeEmailDelivery: PamWelcomeDeliveryStatus;
+      if (event) welcomeEmailDelivery = EMAIL_DELIVERY_BY_EVENT[event];
+      else if (payment.welcomeEmail === 'ERROR_TEMP') welcomeEmailDelivery = 'failed';
+      else if (payment.welcomeEmail === 'ERROR_DATOS') welcomeEmailDelivery = 'invalid';
+      else if (welcomeEmailMessageId) welcomeEmailDelivery = 'sent';
+      else welcomeEmailDelivery = payment.welcomeEmail === 'ENVIADO' ? 'untracked' : 'pending';
+
+      let welcomeWhatsappDelivery: PamWelcomeDeliveryStatus;
+      if (welcomeWhatsappFailed) welcomeWhatsappDelivery = 'failed';
+      else if (!welcomeWhatsappMessageId) {
+        welcomeWhatsappDelivery = payment.mpStatus === 'approved' || payment.mpStatus === 'authorized'
+          ? 'untracked'
+          : 'pending';
+      } else if (!whatsappStatuses) welcomeWhatsappDelivery = 'unavailable';
+      else {
+        const status = statusesByWhatsapp.get(welcomeWhatsappMessageId);
+        if (status === 'delivered' || status === 'read') welcomeWhatsappDelivery = 'delivered';
+        else if (status === 'failed') welcomeWhatsappDelivery = 'failed';
+        else if (status === 'sent' || status === 'accepted') welcomeWhatsappDelivery = 'sent';
+        else welcomeWhatsappDelivery = 'unavailable';
+      }
+      return { ...payment, welcomeEmailDelivery, welcomeWhatsappDelivery };
+    });
   }
 
   async ensureDefaultPaymentMethod() {

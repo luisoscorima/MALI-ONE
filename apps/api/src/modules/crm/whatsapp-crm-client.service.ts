@@ -243,6 +243,14 @@ export class WhatsappCrmClientService {
     return { message_id: result?.message_id ?? null };
   }
 
+  fetchPamWelcomeDelivery(messageIds: string[]) {
+    return this.request<Array<{ whatsapp_message_id: string; status: string }>>(
+      'POST',
+      '/api/crm/pam/welcome-delivery',
+      { message_ids: messageIds },
+    );
+  }
+
   private async sendPamWelcomeTemplate(
     reg: PamRegistration,
     opts: { force: boolean; throwOnError: boolean },
@@ -298,6 +306,7 @@ export class WhatsappCrmClientService {
       );
     }
 
+    let result: { skipped?: boolean; reason?: string; message_id?: string };
     try {
       const payload: Record<string, unknown> = {
         area: 'pam',
@@ -309,11 +318,11 @@ export class WhatsappCrmClientService {
         payload.idempotency_key = reg.id;
       }
 
-      const result = (await this.request(
+      result = await this.request<typeof result>(
         'POST',
         '/api/crm/send-template',
         payload,
-      )) as { skipped?: boolean; reason?: string; message_id?: string };
+      );
 
       if (result?.skipped) {
         this.logger.debug(
@@ -322,9 +331,12 @@ export class WhatsappCrmClientService {
         return result;
       }
 
-      this.logger.log(`Bienvenida WA enviada para PamRegistration ${reg.id}`);
-      return result;
+      if (!result?.message_id) throw new Error('WhatsApp no devolvió un ID de mensaje');
     } catch (err) {
+      await this.prisma.pamRegistration.update({
+        where: { id: reg.id },
+        data: { welcomeWhatsappMessageId: null, welcomeWhatsappFailed: true },
+      });
       const message =
         err instanceof Error ? err.message : String(err);
       if (opts.throwOnError) {
@@ -336,6 +348,12 @@ export class WhatsappCrmClientService {
       this.logger.warn(`Bienvenida WA fallida para ${reg.id}: ${message}`);
       return null;
     }
+    await this.prisma.pamRegistration.update({
+      where: { id: reg.id },
+      data: { welcomeWhatsappMessageId: result.message_id, welcomeWhatsappFailed: false },
+    });
+    this.logger.log(`Bienvenida WA enviada para PamRegistration ${reg.id}`);
+    return result;
   }
 
   /** Asegura defs de attrs PAM en WhatsApp (crea solo si no existen). */
@@ -831,6 +849,7 @@ export class WhatsappCrmClientService {
 
   /** Timeouts by operation class — lists fail fast; heavy mutations get more room. */
   private timeoutMsFor(method: 'GET' | 'POST' | 'PATCH', path: string): number {
+    if (path === '/api/crm/pam/welcome-delivery') return 2_500;
     const getMs = Number(this.config.get('WHATSAPP_CRM_GET_TIMEOUT_MS') ?? 12_000);
     const mutationMs = Number(
       this.config.get('WHATSAPP_CRM_MUTATION_TIMEOUT_MS') ?? 15_000,

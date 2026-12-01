@@ -146,8 +146,9 @@ export class PamEmailService {
       return;
     }
 
+    let messageId: string | null;
     try {
-      await this.emailDelivery.sendHtml({
+      ({ messageId } = await this.emailDelivery.sendHtml({
         ...PAM_EMAIL_SENDER,
         to: reg.correo,
         subject: 'Bienvenido al Programa Amigos del MALI',
@@ -169,12 +170,13 @@ export class PamEmailService {
 <p>Si tienes dudas sobre tu membresía, beneficios o cómo utilizarlos, puedes comunicarte con nosotros por <a href="https://wa.me/51907825846">WhatsApp al +51 907 825 846</a>. Estaremos encantados de ayudarte.</p>
 <p>¡Gracias por ser parte del Programa Amigos del MALI!<br>Esperamos verte pronto en el museo. 💙</p>
 <p>Programa Amigos del MALI (PAM)</p>`,
-      });
-      await this.setWelcomeStatus(reg.id, PamEmailStatus.ENVIADO);
+      }));
     } catch (err) {
       this.logger.error('Error enviando bienvenida PAM', err);
       await this.setWelcomeStatus(reg.id, PamEmailStatus.ERROR_TEMP);
+      return;
     }
+    await this.setWelcomeStatus(reg.id, PamEmailStatus.ENVIADO, messageId);
   }
 
   private async sendExpiryNotice(
@@ -215,10 +217,10 @@ export class PamEmailService {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   }
 
-  private setWelcomeStatus(id: string, status: PamEmailStatus) {
+  private setWelcomeStatus(id: string, status: PamEmailStatus, messageId: string | null = null) {
     return this.prisma.pamRegistration.update({
       where: { id },
-      data: { welcomeEmail: status },
+      data: { welcomeEmail: status, welcomeEmailMessageId: messageId },
     });
   }
 

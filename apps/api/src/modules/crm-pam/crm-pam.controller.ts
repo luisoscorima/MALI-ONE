@@ -87,6 +87,12 @@ export class CrmPamController {
     });
   }
 
+  @Get('payments/:id')
+  @RequirePermission('pam.registros.read')
+  getPayment(@Param('id') id: string) {
+    return this.crmPam.getPayment(id);
+  }
+
   @Get('payment-methods')
   @RequirePermission('pam.registros.read')
   listPaymentMethods() {

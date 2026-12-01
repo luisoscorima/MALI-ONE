@@ -2486,6 +2486,11 @@ export const api = {
     );
   },
 
+  getCrmPamPayment: (id: string) =>
+    request<import('@mali-one/shared').PamRegistrationDto>(
+      `/api/crm-pam/payments/${encodeURIComponent(id)}`,
+    ),
+
   listCrmPamPaymentMethods: (signal?: AbortSignal) =>
     request<import('@mali-one/shared').PamPaymentMethodDto[]>(
       '/api/crm-pam/payment-methods',
