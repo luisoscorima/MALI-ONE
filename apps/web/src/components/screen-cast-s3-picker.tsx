@@ -224,18 +224,23 @@ export function ScreenCastS3Picker({ open, onOpenChange, onSelect }: Props) {
   );
 }
 
-export function inferScreenCastMediaType(
-  url: string,
-): 'image' | 'video' | 'gif' {
-  let source = url;
+export function screenCastMediaSourceUrl(url: string): string {
   try {
     const parsed = new URL(url, 'https://screen-cast.invalid');
     if (parsed.pathname === '/api/screen-cast/media') {
-      source = parsed.searchParams.get('src') ?? url;
+      const source = parsed.searchParams.get('src');
+      if (source && /^https?:\/\//i.test(source)) return source;
     }
   } catch {
     // The operator can still be typing the URL.
   }
+  return url;
+}
+
+export function inferScreenCastMediaType(
+  url: string,
+): 'image' | 'video' | 'gif' {
+  const source = screenCastMediaSourceUrl(url);
   const path = source.toLowerCase().split('?')[0] ?? '';
   if (path.endsWith('.mp4') || path.endsWith('.webm') || path.endsWith('.mov'))
     return 'video';

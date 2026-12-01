@@ -15,6 +15,7 @@ import {
 import {
   ScreenCastS3Picker,
   inferScreenCastMediaType,
+  screenCastMediaSourceUrl,
 } from '@/components/screen-cast-s3-picker';
 
 type MediaType = 'image' | 'video' | 'gif';
@@ -89,6 +90,7 @@ export function ScreenCastMediaUrlField({
     null,
   );
   const [orientWarn, setOrientWarn] = useState<string | null>(null);
+  const displayUrl = screenCastMediaSourceUrl(value);
 
   const orientOpts = useMemo(
     () => ({ hasPortraitMonitors, hasLandscapeMonitors }),
@@ -169,7 +171,7 @@ export function ScreenCastMediaUrlField({
           <div className="flex gap-2">
             <Input
               id={id}
-              value={value}
+              value={displayUrl}
               placeholder={placeholder}
               onChange={(e) => {
                 const url = e.target.value;
@@ -267,7 +269,7 @@ export function ScreenCastMediaUrlField({
           </div>
           {(uploadedName || value) && mode === 'upload' && (
             <p className="mt-2 truncate text-xs text-muted">
-              {uploadedName ? `Listo: ${uploadedName}` : `URL: ${value}`}
+              {uploadedName ? `Listo: ${uploadedName}` : `URL: ${displayUrl}`}
             </p>
           )}
           {uploadMeta && (
