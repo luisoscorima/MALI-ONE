@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  GatewayTimeoutException,
   Get,
   Header,
   Param,
@@ -43,6 +44,8 @@ type UploadedMediaFile = {
   buffer: Buffer;
 };
 
+const MEDIA_RESPONSE_TIMEOUT_MS = 10_000;
+
 @Controller('screen-cast')
 export class ScreenCastController {
   constructor(
@@ -72,7 +75,40 @@ export class ScreenCastController {
   ) {
     const range =
       typeof req.headers.range === 'string' ? req.headers.range : undefined;
-    const media = await this.service.getPublicMedia(src, range);
+    const upstream = new AbortController();
+    let timedOut = false;
+    let stream: Awaited<ReturnType<ScreenCastService['getPublicMedia']>>['stream'] | undefined;
+    const onClose = () => {
+      if (!res.writableFinished) {
+        upstream.abort();
+        stream?.destroy();
+      }
+    };
+    res.once('close', onClose);
+    if (res.destroyed) {
+      res.off('close', onClose);
+      return;
+    }
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      upstream.abort();
+    }, MEDIA_RESPONSE_TIMEOUT_MS);
+    let media: Awaited<ReturnType<ScreenCastService['getPublicMedia']>>;
+    try {
+      media = await this.service.getPublicMedia(src, range, upstream.signal);
+      stream = media.stream;
+    } catch (error) {
+      res.off('close', onClose);
+      if (res.destroyed) return;
+      if (timedOut) throw new GatewayTimeoutException('Tiempo de espera agotado al abrir el medio');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (res.destroyed) {
+      stream.destroy();
+      return;
+    }
 
     res.setHeader('Accept-Ranges', 'bytes');
     if (media.etag) res.setHeader('ETag', media.etag);

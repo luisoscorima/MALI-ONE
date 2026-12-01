@@ -156,6 +156,7 @@ export class S3Service {
     key: string,
     range?: string,
     bucket = this.bucket,
+    signal?: AbortSignal,
   ): Promise<{
     stream: Readable;
     contentType: string;
@@ -170,6 +171,7 @@ export class S3Service {
         Key: key,
         ...(range ? { Range: range } : {}),
       }),
+      { abortSignal: signal },
     );
     const body = result.Body;
     if (!body || !(body instanceof Readable)) {

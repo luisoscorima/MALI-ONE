@@ -183,11 +183,11 @@ export class ScreenCastService {
    * every screen stalls the event loop long enough for every WebSocket to hit
    * its pong deadline at once.
    */
-  async getPublicMedia(src: string | undefined, range?: string) {
+  async getPublicMedia(src: string | undefined, range?: string, signal?: AbortSignal) {
     const raw = (src || '').trim();
     if (!raw) throw new BadRequestException('src requerido');
     const { bucket, key } = this.parseAllowedScreenCastObject(raw);
-    return this.s3.getFileStream(key, range, bucket);
+    return this.s3.getFileStream(key, range, bucket, signal);
   }
 
   private parseAllowedScreenCastObject(raw: string): { bucket: string; key: string } {
