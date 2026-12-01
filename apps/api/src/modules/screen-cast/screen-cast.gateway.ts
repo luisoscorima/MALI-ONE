@@ -49,6 +49,8 @@ const PING_TIMEOUT_MS = 45_000;
 const ONLINE_SEEN_MS = 90_000;
 /** Status older than this is ignored by the relative-desync watchdog. */
 const PLAYBACK_FRESH_MS = 15_000;
+/** Give the player two regular status intervals to recover before alerting. */
+const PLAYBACK_ERROR_CONFIRM_MS = 4_000;
 /** Sibling mediaTime delta that counts as a desync sample. */
 const DESYNC_MEDIA_MS = 1_200;
 /** Consecutive tick evaluations required before auto catch-up. */
@@ -59,8 +61,12 @@ const DESYNC_COOLDOWN_MS = 4 * 60_000;
 type PlaybackStatus = {
   index: number;
   total: number;
-  lastError: string | null;
-  lastErrorDetail: ScreenCastPlaybackErrorDto | null;
+  failure: {
+    message: string;
+    item: Omit<ScreenCastPlaybackErrorDto, 'since'>;
+    since: number;
+    reportedAt: number;
+  } | null;
   mediaTimeMs: number | null;
   holding: boolean;
   updatedAt: number;
@@ -408,32 +414,34 @@ export class ScreenCastGateway
           : null;
     const previous = this.playback.get(key);
     const now = Date.now();
-    let lastError = previous?.lastError ?? null;
-    let lastErrorDetail = previous?.lastErrorDetail ?? null;
-    if (body?.lastError === null) {
-      lastError = null;
-      lastErrorDetail = null;
+    const holding = body?.holding === true;
+    const madeProgress = Number.isSafeInteger(index) && Number.isSafeInteger(total) &&
+      index >= 0 && index < total && !holding && mediaTimeMs !== null && mediaTimeMs > 0 &&
+      (previous?.index !== index || mediaTimeMs > (previous.mediaTimeMs ?? 0));
+    let failure = previous?.index === index ? previous.failure : null;
+    if (body?.lastError === null || (body?.lastError === undefined && madeProgress)) {
+      failure = null;
     } else if (typeof body?.lastError === 'string' && client.data.playlistId) {
       const message = body.lastError.trim().slice(0, 256);
-      if (message) {
-        const item = errorItem(body.lastErrorDetail);
-        const since = lastError === message && lastErrorDetail &&
-          lastErrorDetail.itemIndex === item.itemIndex &&
-          lastErrorDetail.mediaType === item.mediaType &&
-          lastErrorDetail.mediaName === item.mediaName
-          ? lastErrorDetail.since
-          : new Date(now).toISOString();
-        lastError = message;
-        lastErrorDetail = { ...item, since };
+      const item = errorItem(body.lastErrorDetail);
+      // A player can still report the previous item's failure while loading the next.
+      if (item.itemIndex !== null && item.itemIndex !== index) {
+        failure = null;
+      } else if (message) {
+        const since = failure?.message === message &&
+          now - failure.reportedAt <= PLAYBACK_FRESH_MS &&
+          failure.item.itemIndex === item.itemIndex &&
+          failure.item.mediaType === item.mediaType &&
+          failure.item.mediaName === item.mediaName ? failure.since : now;
+        failure = { message, item, since, reportedAt: now };
       }
     }
     this.playback.set(key, {
       index: Number.isFinite(index) ? index : 0,
       total: Number.isFinite(total) ? total : 0,
-      lastError,
-      lastErrorDetail,
+      failure,
       mediaTimeMs,
-      holding: body?.holding === true,
+      holding,
       updatedAt: now,
     });
     return { ok: true };
@@ -565,24 +573,24 @@ export class ScreenCastGateway
   } | null {
     const row = this.playback.get(screenKey.trim().toLowerCase());
     if (!row) return null;
-    const fresh = row.updatedAt !== 0 && Date.now() - row.updatedAt <= 120_000;
-    if (!fresh && !row.lastError) return null;
+    const now = Date.now();
+    if (now - row.updatedAt > 120_000) return null;
+    const { failure } = row;
+    const activeFailure = failure && now - failure.reportedAt <= PLAYBACK_FRESH_MS &&
+      failure.reportedAt - failure.since >= PLAYBACK_ERROR_CONFIRM_MS ? failure : null;
     return {
-      index: fresh ? row.index : null,
-      total: fresh ? row.total : null,
-      lastError: row.lastError,
-      lastErrorDetail: row.lastErrorDetail,
+      index: row.index,
+      total: row.total,
+      lastError: activeFailure?.message ?? null,
+      lastErrorDetail: activeFailure ? {
+        ...activeFailure.item,
+        since: new Date(activeFailure.since).toISOString(),
+      } : null,
     };
   }
 
   forgetPlaybackStatus(screenKey: string) {
     this.playback.delete(screenKey);
-  }
-
-  private resetPlaybackProgress(screenKey: string) {
-    const row = this.playback.get(screenKey);
-    if (row?.lastError) row.updatedAt = 0;
-    else this.forgetPlaybackStatus(screenKey);
   }
 
   /**
@@ -1161,7 +1169,7 @@ export class ScreenCastGateway
       }
 
       if (previous && previous !== playlistId) {
-        this.resetPlaybackProgress(key);
+        this.forgetPlaybackStatus(key);
         const session = this.sessions.get(previous);
         if (session && !session.done) {
           session.members.delete(key);
@@ -1212,7 +1220,7 @@ export class ScreenCastGateway
     if (set.size === 0) {
       const playlistId = this.playlistByScreen.get(screenKey) ?? null;
       this.connections.delete(screenKey);
-      this.resetPlaybackProgress(screenKey);
+      this.forgetPlaybackStatus(screenKey);
       this.playlistByScreen.delete(screenKey);
       if (playlistId) this.publishPlayable(playlistId);
     }

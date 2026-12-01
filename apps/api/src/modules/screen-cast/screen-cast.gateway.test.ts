@@ -58,7 +58,7 @@ test('the server owns playlist assignment and rejects delayed ready messages', a
   assert.deepEqual(agenda.clock?.durationsMs, [2_000]);
 });
 
-test('the last media error survives status refreshes and reconnects until playback resumes', (t) => {
+test('only a sustained failure on the current item is visible as a playback error', (t) => {
   let now = Date.parse('2026-11-30T13:00:00Z');
   t.mock.method(Date, 'now', () => now);
   const gateway = new ScreenCastGateway({} as ScreenCastService);
@@ -73,6 +73,7 @@ test('the last media error survives status refreshes and reconnects until playba
   const failure = {
     index: 2,
     total: 5,
+    holding: true,
     lastError: 'Video sin datos.',
     lastErrorDetail: {
       itemIndex: 2,
@@ -82,26 +83,74 @@ test('the last media error survives status refreshes and reconnects until playba
     },
   };
   assert.deepEqual(gateway.handleStatus(client, failure), { ok: true });
-  const first = gateway.getPlaybackStatus('lobby')?.lastErrorDetail;
-  assert.deepEqual(first, {
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, null);
+
+  now += 2_000;
+  gateway.handleStatus(client, failure);
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, null);
+
+  now += 2_000;
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, null);
+  gateway.handleStatus(client, failure);
+  const confirmed = {
     itemIndex: 2,
     mediaType: 'video',
     mediaName: 'visita.mp4',
     since: '2026-11-30T13:00:00.000Z',
-  });
+  };
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, failure.lastError);
+  assert.deepEqual(gateway.getPlaybackStatus('lobby')?.lastErrorDetail, confirmed);
 
-  now += 5_000;
+  gateway.handleStatus(client, { index: 2, total: 5, holding: true, mediaTimeMs: 800 });
+  assert.deepEqual(gateway.getPlaybackStatus('lobby')?.lastErrorDetail, confirmed);
+  gateway.handleStatus(client, { index: 2, total: 5, mediaTimeMs: 1_200 });
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, null);
+
   gateway.handleStatus(client, failure);
-  assert.deepEqual(gateway.getPlaybackStatus('lobby')?.lastErrorDetail, first);
+  now += 4_000;
+  gateway.handleStatus(client, failure);
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, failure.lastError);
+  gateway.handleStatus(client, { ...failure, index: 3 });
+  assert.deepEqual(gateway.getPlaybackStatus('lobby'), {
+    index: 3, total: 5, lastError: null, lastErrorDetail: null,
+  });
+});
+
+test('playback errors expire without fresh confirmation and restart after reconnect', (t) => {
+  let now = Date.parse('2026-11-30T13:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const gateway = new ScreenCastGateway({} as ScreenCastService);
+  t.after(() => gateway.onModuleDestroy());
+  const client = {
+    id: 'lobby-socket',
+    handshake: { auth: { screenKey: 'lobby' } },
+    data: { playlistId: 'base' },
+  } as unknown as Socket;
+  gateway.handleConnection(client);
+  const failure = { index: 0, total: 5, holding: true, lastError: 'Video sin datos.' };
+
+  gateway.handleStatus(client, failure);
+  now += 4_000;
+  gateway.handleStatus(client, failure);
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, failure.lastError);
+  now += 15_001;
+  gateway.handleStatus(client, { index: 0, total: 5, holding: true });
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, null);
+  gateway.handleStatus(client, failure);
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, null);
+  now += 4_000;
+  gateway.handleStatus(client, failure);
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, failure.lastError);
 
   gateway.handleDisconnect(client);
-  assert.deepEqual(gateway.getPlaybackStatus('lobby'), {
-    index: null, total: null, lastError: failure.lastError, lastErrorDetail: first,
-  });
+  assert.equal(gateway.getPlaybackStatus('lobby'), null);
 
   gateway.handleConnection(client);
-  gateway.handleStatus(client, { index: 0, total: 0 });
-  assert.deepEqual(gateway.getPlaybackStatus('lobby')?.lastErrorDetail, first);
+  gateway.handleStatus(client, failure);
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, null);
+  now += 4_000;
+  gateway.handleStatus(client, failure);
+  assert.equal(gateway.getPlaybackStatus('lobby')?.lastError, failure.lastError);
   gateway.handleStatus(client, { index: 0, total: 5, lastError: null });
   assert.deepEqual(gateway.getPlaybackStatus('lobby'), {
     index: 0, total: 5, lastError: null, lastErrorDetail: null,
