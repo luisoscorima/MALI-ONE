@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Columns3, Link2, Mail, MessageCircle, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react';
+import { ChevronRight, Columns3, ExternalLink, Link2, Mail, MessageCircle, Plus, RefreshCw, Save, Send, Trash2, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type {
   PamPaymentMethodDto,
@@ -38,6 +38,13 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
   Tabs,
   TabsContent,
   TabsList,
@@ -103,6 +110,16 @@ const MP_STATUSES = [
 ];
 
 const CONFIRMED_MP = ['approved', 'authorized'];
+const PAYMENT_DETAIL_STATUS: Record<string, string> = {
+  pending: 'Pendiente',
+  in_process: 'En proceso',
+  approved: 'Aprobado',
+  authorized: 'Autorizado',
+  rejected: 'Rechazado',
+  cancelled: 'Cancelado',
+  refunded: 'Reembolsado',
+  charged_back: 'Contracargo',
+};
 const WELCOME_STATUS_COPY: Record<PamWelcomeDeliveryStatus, { label: string; tone?: string }> = {
   pending: { label: 'Pendiente' },
   sent: { label: 'Pendiente de entrega' },
@@ -114,40 +131,54 @@ const WELCOME_STATUS_COPY: Record<PamWelcomeDeliveryStatus, { label: string; ton
   unavailable: { label: 'Estado no disponible' },
 };
 
-function WelcomeDeliveryCell({
+function WelcomeDeliveryLabel({ status }: { status: PamWelcomeDeliveryStatus }) {
+  const copy = WELCOME_STATUS_COPY[status];
+  return (
+    <span className={`text-xs ${copy.tone ?? 'text-muted-foreground'}`}>
+      {copy.label}
+    </span>
+  );
+}
+
+function PaymentWelcomeChannel({
   channel,
+  recipient,
   status,
-  payment,
   sending,
+  confirmed,
   onResend,
 }: {
   channel: 'email' | 'whatsapp';
+  recipient: string;
   status: PamWelcomeDeliveryStatus;
-  payment: PamRegistrationDto;
   sending: boolean;
+  confirmed: boolean;
   onResend: () => void;
 }) {
-  const copy = WELCOME_STATUS_COPY[status];
-  const label = channel === 'email' ? 'Reenviar correo de bienvenida' : 'Reenviar bienvenida por WhatsApp';
-  const Icon = channel === 'email' ? Mail : MessageCircle;
-  const confirmed = CONFIRMED_MP.includes(payment.mpStatus ?? '');
+  const isEmail = channel === 'email';
+  const label = isEmail ? 'Correo' : 'WhatsApp';
+  const Icon = isEmail ? Mail : MessageCircle;
   return (
-    <div className="flex items-center justify-between gap-1.5">
-      <span className={`text-xs ${copy.tone ?? 'text-muted-foreground'}`}>
-        {sending ? 'Enviando…' : copy.label}
-      </span>
-      {confirmed && (
-        <div onClick={(event) => event.stopPropagation()}>
-          <IconActionButton
-            label={`${label} a ${payment.nombres} ${payment.apellidos}`.trim()}
-            variant="ghost"
-            disabled={sending}
-            onClick={onResend}
-          >
-            <Icon className="size-4" aria-hidden="true" />
-          </IconActionButton>
+    <div className="flex items-start justify-between gap-3 py-3">
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span className="font-medium">{label}</span>
+          <span aria-live="polite"><WelcomeDeliveryLabel status={status} /></span>
         </div>
-      )}
+        <p className="break-all text-xs text-muted-foreground">
+          {recipient || (isEmail ? 'Sin correo registrado' : 'Sin teléfono registrado')}
+        </p>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={!confirmed || !recipient || sending}
+        onClick={onResend}
+      >
+        <Icon aria-hidden="true" />
+        {sending ? 'Reenviando…' : isEmail ? 'Reenviar correo' : 'Reenviar WhatsApp'}
+      </Button>
     </div>
   );
 }
@@ -215,12 +246,21 @@ function loadStoredVisibleCols(): Set<string> | null {
 
 function formatDate(iso: string | null) {
   if (!iso) return '—';
-  return new Date(iso).toLocaleDateString('es-PE');
+  return new Date(iso).toLocaleDateString('es-PE', { timeZone: 'UTC' });
 }
 
 function toDateInput(iso: string | null) {
   if (!iso) return '';
   return iso.slice(0, 10);
+}
+
+function paymentDraftFromRegistration(payment: PamRegistrationDto) {
+  return {
+    id: payment.id,
+    mpStatus: payment.mpStatus ?? '',
+    expiryDate: toDateInput(payment.expiryDate),
+    paymentMethod: payment.paymentMethod ?? PAM_DEFAULT_PAYMENT_METHOD,
+  };
 }
 
 /** Caducidad desde frecuencia (+ duración del plan del widget si existe). */
@@ -315,13 +355,10 @@ export function CrmPamPage() {
   } | null>(null);
   const [savingContactId, setSavingContactId] = useState<number | null>(null);
 
-  const [expandedPaymentId, setExpandedPaymentId] = useState<string | null>(
-    null,
-  );
-  const [draftMp, setDraftMp] = useState<Record<string, string>>({});
-  const [draftExpiry, setDraftExpiry] = useState<Record<string, string>>({});
-  const [draftMethod, setDraftMethod] = useState<Record<string, string>>({});
+  const [paymentDetailOpen, setPaymentDetailOpen] = useState(false);
+  const [paymentDraft, setPaymentDraft] = useState<ReturnType<typeof paymentDraftFromRegistration> | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [linkingPaymentId, setLinkingPaymentId] = useState<string | null>(null);
   const [resendingWelcome, setResendingWelcome] = useState<Record<string, boolean>>({});
   const [linking, setLinking] = useState(false);
   const [showNewPayment, setShowNewPayment] = useState(false);
@@ -758,19 +795,23 @@ export function CrmPamPage() {
     }
   }, [toast, updatePaymentInState]);
 
-  async function savePayment(id: string) {
+  async function savePayment(payment: PamRegistrationDto) {
+    if (!paymentDraft || paymentDraft.id !== payment.id) return;
+    const { id, mpStatus, expiryDate, paymentMethod } = paymentDraft;
+    const saved = paymentDraftFromRegistration(payment);
+    const statusChanged = mpStatus !== saved.mpStatus;
     setSavingId(id);
     try {
-      const mpStatus = draftMp[id];
-      const expiryDate = draftExpiry[id];
-      const paymentMethod = draftMethod[id];
       const updated = await api.updatePamRegistration(id, {
-        ...(mpStatus !== undefined ? { mpStatus } : {}),
-        ...(expiryDate !== undefined ? { expiryDate } : {}),
-        ...(paymentMethod !== undefined ? { paymentMethod } : {}),
+        ...(statusChanged ? { mpStatus } : {}),
+        ...(statusChanged || expiryDate !== saved.expiryDate ? { expiryDate } : {}),
+        ...(paymentMethod !== saved.paymentMethod ? { paymentMethod } : {}),
       });
       updatePaymentInState(updated);
-      toast.success('Pago actualizado (sync a CRM WhatsApp)');
+      setPaymentDraft((current) => (
+        current === paymentDraft ? paymentDraftFromRegistration(updated) : current
+      ));
+      toast.success('Cambios del pago guardados');
       void loadContacts();
       void refreshPayment(id);
     } catch (e) {
@@ -937,12 +978,15 @@ export function CrmPamPage() {
   }, [refreshPayment, toast]);
 
   async function linkPayment(id: string) {
+    setLinkingPaymentId(id);
     try {
       await api.linkCrmPamPayment(id);
       toast.success('Pago vinculado (payment_id en contacto)');
       await Promise.all([loadContacts(), loadPayments(), loadLinkedPaymentIds()]);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Error al vincular');
+    } finally {
+      setLinkingPaymentId(null);
     }
   }
 
@@ -1181,6 +1225,11 @@ export function CrmPamPage() {
     expandedContactId,
   ]);
 
+  const openPaymentDetail = useCallback((payment: PamRegistrationDto) => {
+    setPaymentDraft(paymentDraftFromRegistration(payment));
+    setPaymentDetailOpen(true);
+  }, []);
+
   const paymentColumns = useMemo<ColumnDef<PamRegistrationDto>[]>(
     () => [
       {
@@ -1188,14 +1237,26 @@ export function CrmPamPage() {
         header: 'Registrado',
         cell: ({ row }) => {
           const p = row.original;
-          const expanded = expandedPaymentId === p.id;
           return (
-            <>
-              <span className="mr-1 text-muted-foreground">
-                {expanded ? '▾' : '▸'}
-              </span>
-              {formatLimaDateTime(p.createdAt)}
-            </>
+            <div className="space-y-0.5">
+              <div className="text-xs text-muted-foreground">{formatLimaDateTime(p.createdAt)}</div>
+              <Button
+                id={`pam-payment-toggle-${p.id}`}
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="-ml-2 gap-1.5 px-2"
+                aria-haspopup="dialog"
+                aria-label={`Ver detalle del pago de ${p.nombres} ${p.apellidos}`.trim()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openPaymentDetail(p);
+                }}
+              >
+                Ver detalle
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
           );
         },
       },
@@ -1237,10 +1298,7 @@ export function CrmPamPage() {
         header: 'Medio de pago',
         cell: ({ row }) => {
           const p = row.original;
-          const methodSlug =
-            draftMethod[p.id] !== undefined
-              ? draftMethod[p.id]
-              : (p.paymentMethod ?? PAM_DEFAULT_PAYMENT_METHOD);
+          const methodSlug = p.paymentMethod ?? PAM_DEFAULT_PAYMENT_METHOD;
           return (
             paymentMethods.find((m) => m.slug === methodSlug)?.label ??
             (methodSlug === PAM_DEFAULT_PAYMENT_METHOD
@@ -1263,26 +1321,14 @@ export function CrmPamPage() {
         id: 'welcomeEmailDelivery',
         header: 'Correo de bienvenida',
         cell: ({ row: { original: p } }) => (
-          <WelcomeDeliveryCell
-            channel="email"
-            status={p.welcomeEmailDelivery ?? 'untracked'}
-            payment={p}
-            sending={Boolean(resendingWelcome[`${p.id}-email`])}
-            onResend={() => void resendWelcome(p.id, 'email')}
-          />
+          <WelcomeDeliveryLabel status={p.welcomeEmailDelivery ?? 'untracked'} />
         ),
       },
       {
         id: 'welcomeWhatsappDelivery',
         header: 'WhatsApp de bienvenida',
         cell: ({ row: { original: p } }) => (
-          <WelcomeDeliveryCell
-            channel="whatsapp"
-            status={p.welcomeWhatsappDelivery ?? 'untracked'}
-            payment={p}
-            sending={Boolean(resendingWelcome[`${p.id}-whatsapp`])}
-            onResend={() => void resendWelcome(p.id, 'whatsapp')}
-          />
+          <WelcomeDeliveryLabel status={p.welcomeWhatsappDelivery ?? 'untracked'} />
         ),
       },
       {
@@ -1300,8 +1346,19 @@ export function CrmPamPage() {
           ),
       },
     ],
-    [expandedPaymentId, draftMethod, linkedPaymentIds, paymentMethods, resendingWelcome, resendWelcome],
+    [linkedPaymentIds, paymentMethods, openPaymentDetail],
   );
+
+  const detailPayment = payments.find((p) => p.id === paymentDraft?.id);
+  const savedDetail = detailPayment ? paymentDraftFromRegistration(detailPayment) : null;
+  const paymentEdited = Boolean(savedDetail && paymentDraft && (
+    savedDetail.mpStatus !== paymentDraft.mpStatus ||
+    savedDetail.expiryDate !== paymentDraft.expiryDate ||
+    savedDetail.paymentMethod !== paymentDraft.paymentMethod
+  ));
+  const detailConfirmed = CONFIRMED_MP.includes(detailPayment?.mpStatus ?? '');
+  const detailLinked = detailPayment ? linkedPaymentIds.has(detailPayment.id) : false;
+  const detailSaving = !!detailPayment && savingId === detailPayment.id;
 
   return (
     <div className="space-y-6">
@@ -2157,142 +2214,7 @@ export function CrmPamPage() {
               data={payments}
               getRowId={(p) => p.id}
               tableClassName="min-w-[800px]"
-              onRowClick={(p) => {
-                setExpandedPaymentId((prev) => (prev === p.id ? null : p.id));
-                setDraftMp((prev) => ({
-                  ...prev,
-                  [p.id]: p.mpStatus ?? '',
-                }));
-                setDraftExpiry((prev) => ({
-                  ...prev,
-                  [p.id]: toDateInput(p.expiryDate),
-                }));
-                setDraftMethod((prev) => ({
-                  ...prev,
-                  [p.id]: p.paymentMethod ?? PAM_DEFAULT_PAYMENT_METHOD,
-                }));
-              }}
-              isRowExpanded={(p) => expandedPaymentId === p.id}
-              renderExpandedRow={(p) => {
-                const methodSlug =
-                  draftMethod[p.id] !== undefined
-                    ? draftMethod[p.id]
-                    : (p.paymentMethod ?? PAM_DEFAULT_PAYMENT_METHOD);
-                const mpValue =
-                  draftMp[p.id] !== undefined
-                    ? draftMp[p.id]
-                    : (p.mpStatus ?? '');
-                const expiryValue =
-                  draftExpiry[p.id] !== undefined
-                    ? draftExpiry[p.id]
-                    : toDateInput(p.expiryDate);
-                return (
-                  <div
-                    className="sticky left-0 z-20 w-[min(100vw-4rem,42rem)] max-w-full border-t border-border bg-muted/40 p-4"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
-                        <span className="text-xs text-muted-foreground">
-                          Checkout URL
-                        </span>
-                        <p className="break-all font-mono text-xs">
-                          {p.checkoutUrl || '—'}
-                        </p>
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <Label>Medio de pago</Label>
-                        <Select
-                          value={methodSlug}
-                          onValueChange={(value) =>
-                            setDraftMethod((prev) => ({
-                              ...prev,
-                              [p.id]: value,
-                            }))
-                          }
-                        >
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {activePaymentMethods.map((m) => (
-                              <SelectItem key={m.id} value={m.slug}>
-                                {m.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <Label>Estado de pago</Label>
-                        <Select
-                          value={mpValue || '__none__'}
-                          onValueChange={(value) => {
-                            const next = value === '__none__' ? '' : value;
-                            setDraftMp((prev) => ({
-                              ...prev,
-                              [p.id]: next,
-                            }));
-                            if (CONFIRMED_MP.includes(next)) {
-                              setDraftExpiry((prev) => ({
-                                ...prev,
-                                [p.id]: computeExpiryDateInput(
-                                  p.frecuencia,
-                                  p.plan,
-                                  pamPlans,
-                                ),
-                              }));
-                            }
-                          }}
-                        >
-                          <SelectTrigger>
-                            <SelectValue placeholder="—" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {MP_STATUSES.map((s) => (
-                              <SelectItem
-                                key={s.value || 'empty'}
-                                value={s.value || '__none__'}
-                              >
-                                {s.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <Label>Fecha caducidad</Label>
-                        <Input
-                          type="date"
-                          value={expiryValue}
-                          onChange={(e) =>
-                            setDraftExpiry((prev) => ({
-                              ...prev,
-                              [p.id]: e.target.value,
-                            }))
-                          }
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
-                        <IconActionButton
-                          label="Guardar pago"
-                          variant="default"
-                          disabled={savingId === p.id}
-                          onClick={() => void savePayment(p.id)}
-                        >
-                          <Save className="size-4" />
-                        </IconActionButton>
-                        <IconActionButton
-                          label="Vincular a este pago"
-                          onClick={() => void linkPayment(p.id)}
-                        >
-                          <Link2 className="size-4" />
-                        </IconActionButton>
-                      </div>
-                    </div>
-                  </div>
-                );
-              }}
+              onRowClick={openPaymentDetail}
               footer={
                 <Pagination
                   page={Math.max(1, paymentsPage)}
@@ -2313,6 +2235,185 @@ export function CrmPamPage() {
         </TabsContent>
 
       </Tabs>
+
+      <Sheet open={paymentDetailOpen && !!detailPayment} onOpenChange={setPaymentDetailOpen}>
+        {detailPayment && paymentDraft && (
+          <SheetContent
+            id="pam-payment-detail"
+            showCloseButton={false}
+            className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-lg"
+            onCloseAutoFocus={(event) => {
+              const trigger = document.getElementById(`pam-payment-toggle-${detailPayment.id}`);
+              if (trigger) {
+                event.preventDefault();
+                trigger.focus({ preventScroll: true });
+              }
+            }}
+          >
+            <SheetHeader className="relative shrink-0 gap-1 border-b border-border px-5 py-4 pr-14 sm:px-6 sm:pr-14">
+              <SheetDescription>Detalle del pago</SheetDescription>
+              <SheetTitle className="break-words text-lg font-semibold">
+                {detailPayment.nombres} {detailPayment.apellidos}
+              </SheetTitle>
+              <SheetClose asChild>
+                <Button type="button" variant="ghost" size="icon" className="absolute right-4 top-4" aria-label="Cerrar detalle del pago">
+                  <X aria-hidden="true" />
+                </Button>
+              </SheetClose>
+            </SheetHeader>
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border py-4">
+                <div className="min-w-0">
+                  <dt className="text-xs text-muted-foreground">Membresía</dt>
+                  <dd className="break-words font-medium">{detailPayment.plan} · {detailPayment.frecuencia}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Estado del pago</dt>
+                  <dd className="font-medium">
+                    {(detailPayment.mpStatus && (PAYMENT_DETAIL_STATUS[detailPayment.mpStatus] ?? detailPayment.mpStatus)) || 'Sin estado'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Vigencia hasta</dt>
+                  <dd className="font-medium">{detailPayment.expiryDate ? formatDate(detailPayment.expiryDate) : 'Sin fecha'}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Contacto CRM</dt>
+                  <dd className="font-medium">{detailLinked ? 'Vinculado' : 'Sin vincular'}</dd>
+                </div>
+              </dl>
+
+              <section aria-labelledby="pam-payment-welcome-heading" className="border-b border-border py-4">
+                <h3 id="pam-payment-welcome-heading" className="font-semibold">Bienvenida</h3>
+                {!detailConfirmed && (
+                  <p className="mt-1 text-xs text-muted-foreground">El reenvío se habilita cuando guardas el pago como aprobado o autorizado.</p>
+                )}
+                <div className="mt-1 divide-y divide-border">
+                  <PaymentWelcomeChannel
+                    channel="email"
+                    recipient={detailPayment.correo}
+                    status={detailPayment.welcomeEmailDelivery ?? 'untracked'}
+                    confirmed={detailConfirmed}
+                    sending={!!resendingWelcome[`${detailPayment.id}-email`]}
+                    onResend={() => void resendWelcome(detailPayment.id, 'email')}
+                  />
+                  <PaymentWelcomeChannel
+                    channel="whatsapp"
+                    recipient={detailPayment.celular}
+                    status={detailPayment.welcomeWhatsappDelivery ?? 'untracked'}
+                    confirmed={detailConfirmed}
+                    sending={!!resendingWelcome[`${detailPayment.id}-whatsapp`]}
+                    onResend={() => void resendWelcome(detailPayment.id, 'whatsapp')}
+                  />
+                </div>
+              </section>
+
+              <form
+                id="pam-payment-edit-form"
+                className="space-y-3 border-b border-border py-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (paymentEdited && !detailSaving) void savePayment(detailPayment);
+                }}
+              >
+                <h3 className="font-semibold">Editar pago</h3>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="pam-detail-method">Medio de pago</Label>
+                    <Select
+                      value={paymentDraft.paymentMethod}
+                      disabled={detailSaving}
+                      onValueChange={(paymentMethod) => setPaymentDraft({ ...paymentDraft, paymentMethod })}
+                    >
+                      <SelectTrigger id="pam-detail-method" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {paymentMethods.filter((m) => m.active || m.slug === savedDetail?.paymentMethod).map((m) => (
+                          <SelectItem key={m.id} value={m.slug}>{m.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="pam-detail-status">Estado del pago</Label>
+                    <Select
+                      value={paymentDraft.mpStatus || '__none__'}
+                      disabled={detailSaving}
+                      onValueChange={(value) => {
+                        const mpStatus = value === '__none__' ? '' : value;
+                        const alreadyConfirmed = CONFIRMED_MP.includes(paymentDraft.mpStatus);
+                        setPaymentDraft({
+                          ...paymentDraft,
+                          mpStatus,
+                          expiryDate: !alreadyConfirmed && CONFIRMED_MP.includes(mpStatus)
+                            ? computeExpiryDateInput(detailPayment.frecuencia, detailPayment.plan, pamPlans)
+                            : paymentDraft.expiryDate,
+                        });
+                      }}
+                    >
+                      <SelectTrigger id="pam-detail-status" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {MP_STATUSES.map((s) => (
+                          <SelectItem key={s.value || 'empty'} value={s.value || '__none__'}>
+                            {PAYMENT_DETAIL_STATUS[s.value] ?? 'Sin estado'}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <Label htmlFor="pam-detail-expiry">Fecha de caducidad</Label>
+                    <Input
+                      id="pam-detail-expiry"
+                      type="date"
+                      value={paymentDraft.expiryDate}
+                      disabled={detailSaving}
+                      onChange={(event) => setPaymentDraft({ ...paymentDraft, expiryDate: event.target.value })}
+                    />
+                  </div>
+                </div>
+              </form>
+
+              <details className="py-4 text-sm">
+                <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Datos del registro</summary>
+                <dl className="mt-3 space-y-2 text-xs">
+                  <div>
+                    <dt className="text-muted-foreground">Fecha de registro</dt>
+                    <dd>{formatLimaDateTime(detailPayment.createdAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">ID de pago</dt>
+                    <dd className="break-all font-mono">{detailPayment.id}</dd>
+                  </div>
+                </dl>
+                {detailPayment.checkoutUrl?.startsWith('https://') && (
+                  <Button asChild variant="link" size="sm" className="mt-2 px-0">
+                    <a href={detailPayment.checkoutUrl} target="_blank" rel="noreferrer">
+                      Abrir enlace de pago <ExternalLink aria-hidden="true" />
+                    </a>
+                  </Button>
+                )}
+              </details>
+            </div>
+
+            <SheetFooter className="shrink-0 flex-row flex-wrap justify-between border-t border-border px-5 py-4 sm:px-6">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={linkingPaymentId === detailPayment.id}
+                onClick={() => void linkPayment(detailPayment.id)}
+              >
+                <Link2 aria-hidden="true" />
+                {linkingPaymentId === detailPayment.id ? 'Vinculando…' : detailLinked ? 'Actualizar vínculo' : 'Vincular contacto'}
+              </Button>
+              <Button type="submit" form="pam-payment-edit-form" disabled={!paymentEdited || detailSaving}>
+                <Save aria-hidden="true" />
+                {detailSaving ? 'Guardando…' : 'Guardar cambios'}
+              </Button>
+            </SheetFooter>
+          </SheetContent>
+        )}
+      </Sheet>
     </div>
   );
 }
