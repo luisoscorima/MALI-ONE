@@ -93,3 +93,55 @@ test('closing an in-progress HTTP stream destroys its S3 body', async () => {
   response.emit('close');
   assert.equal(stream.destroyed, true);
 });
+
+test('identical source bytes reuse the stored video and proxy link across filenames and callers', async () => {
+  const keys: string[] = [];
+  const bucket = 'mali-media';
+  const s3 = {
+    headFile: async (key: string) => {
+      keys.push(key);
+      return { ContentLength: 7_000_000, Metadata: { 'duration-ms': '24780' } };
+    },
+    getPublicUrl: (key: string) => `https://${bucket}.s3.us-east-1.amazonaws.com/${key}`,
+    getFileStream: async (key: string) => { assert.equal(key, keys[0]); },
+  } as unknown as S3Service;
+  const config = {
+    get: () => undefined,
+    getOrThrow: () => bucket,
+  } as unknown as ConfigService;
+  const prisma = {
+    screenCastPlaylist: { findUnique: async () => ({ id: 'playlist' }) },
+    screenCastPlaylistItem: { create: async ({ data }: { data: object }) => data },
+  } as unknown as PrismaService;
+  const service = new ScreenCastService(prisma, s3, config);
+  // The successful HEAD path must return before trying to decode input bytes.
+  const buffer = Buffer.from('same bytes');
+  const file = { originalname: 'video.mp4', mimetype: 'video/mp4', buffer, size: buffer.length };
+  const [first, second] = await Promise.all([
+    service.uploadMedia(file),
+    service.uploadMedia({ ...file, originalname: 'another-name.mp4' }),
+  ]);
+  assert.equal(keys.length, 1);
+  assert.equal(first.key, second.key);
+  assert.match(first.key, /^screen-cast\/videos\/v1\/[a-f\d]{64}\.mp4$/);
+  assert.equal(first.url, second.url);
+  assert.equal(first.optimizedBytes, 7_000_000);
+  assert.equal(first.durationMs, 24_780);
+  const upstream = new URL(first.url, 'https://mali.test').searchParams.get('src');
+  assert.ok(upstream);
+  await service.getPublicMedia(upstream, 'bytes=0-4095');
+  const savedItem = await service.createPlaylistItem('playlist', {
+    mediaUrl: second.url,
+    mediaType: second.mediaType,
+  });
+  assert.equal(savedItem.mediaUrl, first.url);
+  assert.equal(savedItem.durationMs, 24_780);
+
+  const later = await service.uploadMedia(file);
+  assert.equal(later.url, first.url);
+  const differentBuffer = Buffer.from('different bytes');
+  const different = await service.uploadMedia({
+    ...file, buffer: differentBuffer, size: differentBuffer.length,
+  });
+  assert.notEqual(different.key, first.key);
+});

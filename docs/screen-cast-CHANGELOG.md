@@ -4,6 +4,9 @@ Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del m�
 
 ## [Unreleased]
 
+- Los videos se comprimen antes de llegar a S3 con un máximo de 10 MB por MP4.
+  Las cargas idénticas reutilizan el mismo objeto y el mismo enlace de
+  reproducción, incluso con otro nombre o durante una carga concurrente.
 - El panel permite copiar el enlace de recuperación de cada monitor. Los
   errores de reproducción muestran el ítem, el nombre del archivo cuando está
   disponible y la hora del primer reporte.

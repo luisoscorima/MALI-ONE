@@ -130,7 +130,12 @@ Control operativo de dispositivo (telemetría IP/MAC/modelo, modo noche, recarga
 
 ## Notas operativas
 
-- **Upload de video:** MP4 y MOV se normalizan a **H.264 MP4** (CRF 23, lado largo ≤ 1920, dimensiones pares, YUV 4:2:0, AAC si hay audio y fast-start). Archivos incompatibles ya publicados se pueden volver a subir para normalizarlos.
+- **Upload de video:** MP4 y MOV se convierten a **H.264 MP4** con fast-start,
+  YUV 4:2:0 y AAC si hay audio. El límite por MP4 publicado es de 10 MB. Cuando
+  hace falta, se ajusta el bitrate según la duración y se puede reducir la
+  resolución para guardar el clip completo dentro del límite. Las cargas con
+  los mismos bytes comparten un enlace y un objeto S3. Las playlists guardan
+  sus propios ítems y reutilizan el medio compartido.
 - **Coalesce:** varias ediciones seguidas de la misma playlist se agrupan ~2.5 s en un solo reinicio (`RESTART_COALESCE_MS`).
 - **Agenda / overrides:** el cron cada 15 s + timers exactos detectan cambio de playlist efectiva y llaman `applyScheduleTransition` (catch-up o sync). El gateway namespaced resuelve sockets con `namespace.sockets.get(id)`.
 - Detalle evolutivo: [screen-cast-CHANGELOG.md](./screen-cast-CHANGELOG.md).

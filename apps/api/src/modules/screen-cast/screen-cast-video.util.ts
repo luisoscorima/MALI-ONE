@@ -1,5 +1,5 @@
 import { spawn } from 'child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import ffmpegStatic from 'ffmpeg-static';
@@ -42,83 +42,66 @@ function inputExtensionForUpload(fileName: string, mime: string): string {
   return '.mp4';
 }
 
-/**
- * Normalize any screen-cast video to H.264 MP4 for Chrome preview + Tizen,
- * capped at 1920 on the long edge (CRF 23, same profile as legacy MOV convert).
- */
+export const SCREEN_CAST_VIDEO_LIMIT_BYTES = 10 * 1024 * 1024;
+
+function encodeVideo(inPath: string, outPath: string, maxKbps?: number): Promise<void> {
+  const bin = resolveFfmpegBin();
+  // Keep the vertical canvas at full size for short clips and reduce the
+  // resolution on longer clips when the bitrate budget is tighter.
+  const edge = maxKbps === undefined || maxKbps >= 1200 ? 1920 : maxKbps >= 600 ? 1280 : 960;
+  const args = [
+    '-hide_banner', '-y', '-i', inPath,
+    '-map', '0:v:0', '-map', '0:a:0?',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2',
+    '-crf', maxKbps === undefined ? '23' : '24',
+    ...(maxKbps === undefined ? [] : ['-maxrate', `${maxKbps}k`, '-bufsize', `${maxKbps}k`]),
+    '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', maxKbps === undefined ? '128k' : '96k', '-ac', '2',
+    '-movflags', '+faststart',
+    '-vf',
+    `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`,
+    outPath,
+  ];
+  return new Promise((resolve, reject) => {
+    const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-8000);
+    });
+    proc.on('error', (error) => reject(new Error(`No se pudo ejecutar ffmpeg (${bin}): ${error.message}`)));
+    proc.on('close', (status) => {
+      if (status === 0) resolve();
+      else reject(new Error(stderr.trim().slice(-600) || `ffmpeg terminó con código ${status}`));
+    });
+  });
+}
+
+/** Produce a fast-start H.264 MP4 within the Screen Cast delivery budget. */
 export async function normalizeVideoToH264Mp4(
   input: Buffer,
   opts: { fileName?: string; mime?: string } = {},
 ): Promise<Buffer> {
-  const bin = resolveFfmpegBin();
   const dir = await mkdtemp(join(tmpdir(), 'screen-cast-vid-'));
   const ext = inputExtensionForUpload(opts.fileName ?? 'video.mp4', opts.mime ?? '');
   const inPath = join(dir, `input${ext}`);
   const outPath = join(dir, 'output.mp4');
-
   try {
     await writeFile(inPath, input);
+    if (input.length <= SCREEN_CAST_VIDEO_LIMIT_BYTES) {
+      await encodeVideo(inPath, outPath);
+      if ((await stat(outPath)).size <= SCREEN_CAST_VIDEO_LIMIT_BYTES) return await readFile(outPath);
+    }
 
-    await new Promise<void>((resolve, reject) => {
-      const args = [
-        '-hide_banner',
-        '-y',
-        '-i',
-        inPath,
-        // Video always; audio only if the source has a track.
-        '-map',
-        '0:v:0',
-        '-map',
-        '0:a:0?',
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '23',
-        '-pix_fmt',
-        'yuv420p',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '128k',
-        '-ac',
-        '2',
-        '-movflags',
-        '+faststart',
-        // Cap long edge at 1920; keep aspect ratio.
-        '-vf',
-        "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-        outPath,
-      ];
-
-      const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-      let stderr = '';
-      proc.stderr?.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString();
-        if (stderr.length > 8000) stderr = stderr.slice(-4000);
-      });
-      proc.on('error', (err) => {
-        reject(
-          new Error(
-            `No se pudo ejecutar ffmpeg (${bin}): ${err.message}. Instala ffmpeg o define FFMPEG_PATH.`,
-          ),
-        );
-      });
-      proc.on('close', (code) => {
-        if (code === 0) resolve();
-        else {
-          reject(
-            new Error(
-              stderr.trim().slice(-600) ||
-                `ffmpeg terminó con código ${code ?? 'desconocido'}`,
-            ),
-          );
-        }
-      });
-    });
-
-    return await readFile(outPath);
+    const durationMs = await probeVideoDurationMs(inPath);
+    if (!durationMs) throw new Error('No se pudo medir la duración para comprimir el video');
+    // Reserve room for audio, MP4 overhead and peaks in the rate control.
+    const budget = Math.min(2200, Math.floor(SCREEN_CAST_VIDEO_LIMIT_BYTES * 8 * 0.9 / durationMs - 96));
+    for (const maxKbps of [budget, Math.floor(budget * 0.8)]) {
+      if (maxKbps < 150) break;
+      await encodeVideo(inPath, outPath, maxKbps);
+      if ((await stat(outPath)).size <= SCREEN_CAST_VIDEO_LIMIT_BYTES) return await readFile(outPath);
+    }
+    throw new Error('No se pudo reducir el video a 10 MB. Acorta el clip o súbelo con menor resolución');
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -209,7 +192,7 @@ export async function probeVideoDurationMs(
 
     const fromFfprobe = await probeWithFfprobe(input);
     if (fromFfprobe) return fromFfprobe;
-    return probeWithFfmpeg(input);
+    return await probeWithFfmpeg(input);
   } finally {
     if (tempDir) {
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);

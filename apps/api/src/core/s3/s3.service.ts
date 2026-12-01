@@ -3,7 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
+  S3ServiceException,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -109,6 +111,49 @@ export class S3Service {
       new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
       abortSignal,
     );
+  }
+
+  async headFile(key: string, abortSignal?: AbortSignal) {
+    try {
+      return await this.client.send(
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
+        { abortSignal },
+      );
+    } catch (error) {
+      if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /** Publish an immutable object without overwriting the winner of a concurrent upload. */
+  async putFileIfAbsent(
+    key: string,
+    body: Buffer,
+    mimeType: string,
+    metadata: Record<string, string>,
+    abortSignal: AbortSignal,
+  ): Promise<boolean> {
+    const command = new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: key,
+      Body: body,
+      ContentType: mimeType,
+      ContentLength: body.length,
+      Metadata: metadata,
+      IfNoneMatch: '*',
+    });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await this.sendWrite(command, abortSignal);
+        return true;
+      } catch (error) {
+        if (!(error instanceof S3ServiceException)) throw error;
+        if (error.$metadata.httpStatusCode === 412) return false;
+        if (error.$metadata.httpStatusCode !== 409 || attempt >= 1) throw error;
+      }
+    }
   }
 
   private async sendWrite(

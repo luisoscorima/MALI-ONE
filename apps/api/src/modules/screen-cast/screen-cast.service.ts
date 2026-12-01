@@ -47,6 +47,10 @@ const OPTIMIZE_TO_JPEG = new Set(['image/jpeg', 'image/png']);
 const JPEG_QUALITY = 90;
 /** Max edge so 1080×1920 portrait and 1920×1080 landscape both fit. */
 const MAX_EDGE = 1920;
+const STORED_VIDEO_PREFIX = 'screen-cast/videos/v1/';
+const MEDIA_PROXY = '/api/screen-cast/media?src=';
+
+type StoredVideo = { bytes: number; durationMs: number | null };
 
 type UploadedFile = {
   originalname: string;
@@ -73,6 +77,8 @@ function isAllowedUpload(mime: string, fileName: string): boolean {
 
 @Injectable()
 export class ScreenCastService {
+  private readonly videoUploads = new Map<string, Promise<StoredVideo>>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly s3: S3Service,
@@ -99,6 +105,33 @@ export class ScreenCastService {
     );
     if (file.size > maxMb * 1024 * 1024) {
       throw new BadRequestException(`El archivo supera ${maxMb} MB`);
+    }
+
+    if (isVideoUpload(mime, originalName) && !mime.startsWith('image/')) {
+      const hash = createHash('sha256').update(file.buffer).digest('hex');
+      const key = `${STORED_VIDEO_PREFIX}${hash}.mp4`;
+      let upload = this.videoUploads.get(key);
+      if (!upload) {
+        upload = this.storeVideo(key, file.buffer, originalName, mime);
+        this.videoUploads.set(key, upload);
+      }
+      let stored: StoredVideo;
+      try {
+        stored = await upload;
+      } finally {
+        if (this.videoUploads.get(key) === upload) this.videoUploads.delete(key);
+      }
+      return {
+        url: MEDIA_PROXY + encodeURIComponent(this.s3.getPublicUrl(key)),
+        key,
+        mediaType: ScreenCastMediaType.video,
+        fileName: toMp4FileName(originalName),
+        originalBytes: file.size,
+        optimizedBytes: stored.bytes,
+        width: null,
+        height: null,
+        durationMs: stored.durationMs,
+      };
     }
 
     const originalBytes = file.size;
@@ -131,48 +164,58 @@ export class ScreenCastService {
           'No se pudo procesar la imagen. Prueba otro JPG/PNG.',
         );
       }
-    } else if (isVideoUpload(mime, originalName)) {
-      try {
-        uploadBuffer = await normalizeVideoToH264Mp4(file.buffer, {
-          fileName: originalName,
-          mime,
-        });
-        uploadMime = 'video/mp4';
-        uploadName = toMp4FileName(originalName);
-      } catch (e) {
-        const detail = e instanceof Error ? e.message : 'error desconocido';
-        throw new BadRequestException(
-          `No se pudo normalizar el video a MP4 H.264. ${detail}`,
-        );
-      }
     }
 
     const key = this.s3.buildScreenCastKey(uploadName);
     const url = await this.s3.uploadFile(key, uploadBuffer, uploadMime);
 
-    let mediaType: ScreenCastMediaType = ScreenCastMediaType.image;
-    if (uploadMime === 'video/mp4' || mime === 'video/mp4') {
-      mediaType = ScreenCastMediaType.video;
-    } else if (mime === 'image/gif') {
-      mediaType = ScreenCastMediaType.gif;
-    }
-
-    let durationMs: number | null = null;
-    if (mediaType === ScreenCastMediaType.video) {
-      durationMs = await probeVideoDurationMs(uploadBuffer);
-    }
-
     return {
       url,
       key,
-      mediaType,
+      mediaType: mime === 'image/gif' ? ScreenCastMediaType.gif : ScreenCastMediaType.image,
       fileName: uploadName,
       originalBytes,
       optimizedBytes: uploadBuffer.length,
       width,
       height,
-      durationMs,
+      durationMs: null,
     };
+  }
+
+  private async storedVideo(key: string): Promise<StoredVideo | null> {
+    const object = await this.s3.headFile(key, AbortSignal.timeout(10_000));
+    if (!object?.ContentLength) return null;
+    const durationMs = Number(object.Metadata?.['duration-ms']);
+    return {
+      bytes: object.ContentLength,
+      durationMs: Number.isSafeInteger(durationMs) && durationMs > 0 ? durationMs : null,
+    };
+  }
+
+  private async storeVideo(key: string, source: Buffer, fileName: string, mime: string) {
+    const prior = await this.storedVideo(key);
+    if (prior) return prior;
+
+    let buffer: Buffer;
+    try {
+      buffer = await normalizeVideoToH264Mp4(source, { fileName, mime });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'error desconocido';
+      throw new BadRequestException(`No se pudo preparar el video. ${detail}`);
+    }
+    const durationMs = await probeVideoDurationMs(buffer);
+    const created = await this.s3.putFileIfAbsent(
+      key,
+      buffer,
+      'video/mp4',
+      durationMs === null ? {} : { 'duration-ms': String(durationMs) },
+      AbortSignal.timeout(45_000),
+    );
+    if (created) return { bytes: buffer.length, durationMs };
+
+    const winner = await this.storedVideo(key);
+    if (winner) return winner;
+    throw new ConflictException('El video cambió durante la carga. Intenta de nuevo');
   }
 
   /**
@@ -243,7 +286,7 @@ export class ScreenCastService {
   private playbackUrl(mediaUrl: string): string {
     try {
       this.parseAllowedScreenCastObject(mediaUrl);
-      return `/api/screen-cast/media?src=${encodeURIComponent(mediaUrl)}`;
+      return MEDIA_PROXY + encodeURIComponent(mediaUrl);
     } catch {
       return mediaUrl;
     }
@@ -1036,7 +1079,22 @@ export class ScreenCastService {
     if (mediaType !== ScreenCastMediaType.video) {
       return fallback ?? 10_000;
     }
-    const probed = await probeVideoDurationMs(mediaUrl.trim());
+    const source = mediaUrl.trim();
+    if (source.startsWith(MEDIA_PROXY)) {
+      const proxy = new URL(source, 'http://localhost');
+      const raw = proxy.searchParams.get('src');
+      if (raw) {
+        const { bucket, key } = this.parseAllowedScreenCastObject(raw);
+        const defaultBucket = this.config.getOrThrow<string>('AWS_S3_BUCKET').toLowerCase();
+        if (bucket === defaultBucket && key.startsWith(STORED_VIDEO_PREFIX)) {
+          const stored = await this.storedVideo(key);
+          if (!stored) throw new NotFoundException('El video compartido no existe en S3');
+          return stored.durationMs ?? fallback ?? 10_000;
+        }
+      }
+      return fallback ?? 10_000;
+    }
+    const probed = await probeVideoDurationMs(source);
     if (probed && probed > 0) return probed;
     return fallback ?? 10_000;
   }
