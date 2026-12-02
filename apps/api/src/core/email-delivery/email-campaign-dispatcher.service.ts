@@ -13,13 +13,19 @@ import { replyToWithSendToken } from './malichimp-reply-to';
 const BATCH_SIZE = 25;
 const MAX_ATTEMPTS = 3;
 const CLAIM_TTL_MS = 15 * 60 * 1000;
+const MALICHIMP_DAILY_SEND_LIMIT = 53_000;
+const MALICHIMP_MAX_SEND_RATE = 14;
+const SES_QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000;
+const SES_QUOTA_RETRY_MS = 10 * 60 * 1000;
 
 /** Dispatches persisted snapshots and applies current delivery exclusions. */
 @Injectable()
 export class EmailCampaignDispatcherService {
   private readonly logger = new Logger(EmailCampaignDispatcherService.name);
   private processing = false;
+  private malichimpResumeAt = 0;
   private readonly delayMs: number;
+  private readonly malichimpDelayMs: number;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -27,8 +33,30 @@ export class EmailCampaignDispatcherService {
     private readonly tracking: EmailTrackingService,
     config: ConfigService,
   ) {
-    const rate = Math.max(1, Math.min(50, Number(config.get('SES_SEND_RATE_PER_SECOND')) || 8));
+    const configuredRate = Number(config.get('SES_SEND_RATE_PER_SECOND'));
+    const rate = Math.max(1, Math.min(50, configuredRate || 8));
+    const malichimpRate = Math.max(
+      1,
+      Math.min(MALICHIMP_MAX_SEND_RATE, configuredRate || MALICHIMP_MAX_SEND_RATE),
+    );
     this.delayMs = Math.ceil(1_000 / rate);
+    this.malichimpDelayMs = Math.ceil(1_000 / malichimpRate);
+  }
+
+  private async malichimpBatchSize(now: Date, requested: number) {
+    // Read the sends at the quota boundary, including test sends and other recorded campaigns.
+    const boundary = await this.prisma.emailSend.findMany({
+      where: { sentAt: { gt: new Date(now.getTime() - SES_QUOTA_WINDOW_MS) } },
+      orderBy: { sentAt: 'desc' },
+      skip: MALICHIMP_DAILY_SEND_LIMIT - requested,
+      take: requested,
+      select: { sentAt: true },
+    });
+    if (boundary.length === requested) {
+      const oldest = boundary.at(-1)?.sentAt;
+      if (oldest) this.malichimpResumeAt = oldest.getTime() + SES_QUOTA_WINDOW_MS;
+    }
+    return requested - boundary.length;
   }
 
   @Cron('*/5 * * * * *')
@@ -51,18 +79,14 @@ export class EmailCampaignDispatcherService {
         where: {
           managedByDispatcher: true,
           status: { in: [EmailCampaignStatus.queued, EmailCampaignStatus.sending] },
+          ...(now.getTime() < this.malichimpResumeAt
+            ? { audienceArea: { not: 'malichimp' } }
+            : {}),
         },
         orderBy: { createdAt: 'asc' },
       });
       if (!campaign) return;
-
-      if (campaign.status === EmailCampaignStatus.queued) {
-        const started = await this.prisma.emailCampaign.updateMany({
-          where: { id: campaign.id, status: EmailCampaignStatus.queued },
-          data: { status: EmailCampaignStatus.sending, startedAt: now },
-        });
-        if (!started.count) return;
-      }
+      const isMalichimp = campaign.audienceArea === 'malichimp';
 
       const staleClaim = new Date(Date.now() - CLAIM_TTL_MS);
       const candidates = await this.prisma.emailSend.findMany({
@@ -79,7 +103,20 @@ export class EmailCampaignDispatcherService {
         take: BATCH_SIZE,
       });
 
-      for (const candidate of candidates) {
+      const batchSize = isMalichimp && candidates.length
+        ? await this.malichimpBatchSize(now, candidates.length)
+        : candidates.length;
+      if (candidates.length && !batchSize) return;
+
+      if (campaign.status === EmailCampaignStatus.queued) {
+        const started = await this.prisma.emailCampaign.updateMany({
+          where: { id: campaign.id, status: EmailCampaignStatus.queued },
+          data: { status: EmailCampaignStatus.sending, startedAt: now },
+        });
+        if (!started.count) return;
+      }
+
+      for (const candidate of candidates.slice(0, batchSize)) {
         const claimed = await this.prisma.emailSend.updateMany({
           where: {
             id: candidate.id,
@@ -98,7 +135,7 @@ export class EmailCampaignDispatcherService {
           where: { email: send.email },
           select: { reason: true },
         });
-        const eligible = globalSuppression || campaign.audienceArea !== 'malichimp'
+        const eligible = globalSuppression || !isMalichimp
           ? true
           : (await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
               SELECT contact."id" FROM "MalichimpContact" contact
@@ -167,6 +204,20 @@ export class EmailCampaignDispatcherService {
           ]);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Error de envío';
+          if (isMalichimp && /daily message quota exceeded/i.test(message)) {
+            this.malichimpResumeAt = Date.now() + SES_QUOTA_RETRY_MS;
+            await this.prisma.emailSend.updateMany({
+              where: { id: send.id, status: EmailSendStatus.pending, claimedAt: send.claimedAt },
+              data: {
+                attemptCount: { decrement: 1 },
+                claimedAt: null,
+                nextAttemptAt: new Date(this.malichimpResumeAt),
+                error: message.slice(0, 1000),
+              },
+            });
+            this.logger.warn('SES agotó la cuota diaria. MaliChimp volverá a intentarlo en 10 minutos.');
+            return;
+          }
           const exhausted = send.attemptCount >= MAX_ATTEMPTS;
           await this.prisma.$transaction(async (tx) => {
             const updated = await tx.emailSend.updateMany({
@@ -191,7 +242,7 @@ export class EmailCampaignDispatcherService {
             `No se pudo enviar ${send.id} (intento ${send.attemptCount}/${MAX_ATTEMPTS}): ${message}`,
           );
         }
-        await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+        await new Promise((resolve) => setTimeout(resolve, isMalichimp ? this.malichimpDelayMs : this.delayMs));
       }
 
       const remaining = await this.prisma.emailSend.count({

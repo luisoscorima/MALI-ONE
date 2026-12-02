@@ -1277,6 +1277,7 @@ model EmailSend {
   @@index([email])
   @@index([status, nextAttemptAt])
   @@index([sesMessageId])
+  @@index([sentAt])
   @@index([repliedAt])
   @@index([campaignId, isTest])
 }
