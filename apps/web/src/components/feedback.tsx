@@ -10,6 +10,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { TableShell } from '@/components/ui/table-shell';
+import { PetalSpinner } from '@/modules/petal-spinner';
 import { cn } from '@/lib/utils';
 
 export function Spinner({ className }: { className?: string }) {
@@ -85,11 +86,11 @@ export function PageLoading({
 export function FullPageLoading() {
   return (
     <div
-      className="flex min-h-screen flex-col items-center justify-center gap-3"
+      className="flex min-h-screen flex-col items-center justify-center gap-4"
       aria-busy
       aria-label="Cargando"
     >
-      <Spinner className="h-7 w-7 text-primary" />
+      <PetalSpinner />
       <p className="text-sm text-muted-foreground">Cargando…</p>
     </div>
   );

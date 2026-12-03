@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from '@/contexts/auth-context';
 import { AccentThemeProvider } from '@/contexts/accent-theme-context';
+import { BrandSpinnerProvider } from '@/modules/petal-spinner';
 import { ToastProvider } from '@/contexts/toast-context';
 import { ConfirmProvider } from '@/hooks/use-confirm';
 import { TooltipProvider } from '@/components/ui';
@@ -34,6 +35,10 @@ const AdminAuditPage = lazyPage(
 const AppUsersPage = lazyPage(
   () => import('@/pages/app-users-page'),
   'AppUsersPage',
+);
+const PetalSpinnerPage = lazyPage(
+  () => import('@/pages/petal-spinner-page'),
+  'PetalSpinnerPage',
 );
 const LinksPage = lazyPage(() => import('@/pages/links-page'), 'LinksPage');
 const PasswordVaultPage = lazyPage(
@@ -317,6 +322,10 @@ function AuthenticatedApp() {
                         element={<AppUsersPage />}
                       />
                       <Route path="admin/audit" element={<AdminAuditPage />} />
+                      <Route
+                        path="admin/ui/spinner"
+                        element={<PetalSpinnerPage />}
+                      />
                     </Route>
                   </Route>
                 </Route>
@@ -335,14 +344,16 @@ export function App() {
     <BrowserRouter>
       <ColorSchemeProvider>
         <AccentThemeProvider>
-          <Suspense fallback={<RouteFallback />}>
-            <Routes>
-              {/* Public routes — outside AuthProvider to avoid /api/auth/me 401 */}
-              <Route path="/presentacion" element={<PresentacionPage />} />
-              <Route path="/presentacion/" element={<PresentacionPage />} />
-              <Route path="*" element={<AuthenticatedApp />} />
-            </Routes>
-          </Suspense>
+          <BrandSpinnerProvider>
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
+                {/* Public routes — outside AuthProvider to avoid /api/auth/me 401 */}
+                <Route path="/presentacion" element={<PresentacionPage />} />
+                <Route path="/presentacion/" element={<PresentacionPage />} />
+                <Route path="*" element={<AuthenticatedApp />} />
+              </Routes>
+            </Suspense>
+          </BrandSpinnerProvider>
         </AccentThemeProvider>
       </ColorSchemeProvider>
     </BrowserRouter>

@@ -32,6 +32,7 @@ import {
   type KioskToastTone,
 } from '@/components/screen-cast-kiosk-toasts';
 import { KioskDebugHud } from '@/components/screen-cast-debug-hud';
+import { BrandLoading } from '@/modules/petal-spinner';
 import {
   CLIENT_GO_FALLBACK_MS,
   DRIFT_INTERVAL_MS,
@@ -174,21 +175,14 @@ function isViewportPortrait(): boolean {
   return window.innerHeight > window.innerWidth;
 }
 
-function KioskLoader({ hint }: { hint?: string }) {
-  return (
-    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black">
-      <div
-        className="h-16 w-16 rounded-full border-[3px] border-white/20 border-t-white animate-spin"
-        role="status"
-        aria-label="Cargando"
-      />
-      {hint ? (
-        <p className="max-w-[80vw] px-4 text-center text-sm tracking-wide text-white/70">
-          {hint}
-        </p>
-      ) : null}
-    </div>
-  );
+function KioskLoader({
+  title,
+  hint,
+}: {
+  title?: string;
+  hint?: string;
+}) {
+  return <BrandLoading className="absolute inset-0 z-10" title={title} hint={hint} />;
 }
 
 function connectScreenCastSocket(screenKey: string): Socket {
@@ -1462,20 +1456,16 @@ export function ScreenCastPlayerPage() {
             />
           );
         })}
-        {(loading || (!error && !config?.empty && !videoVisible && !shownStill)) && (
-          <KioskLoader hint={mediaError?.message ?? 'Cargando contenido…'} />
-        )}
-        {error && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
-            <p className="text-lg font-medium">No se pudo cargar la pantalla</p>
-            <p className="text-sm opacity-70">{error}. Reintentando…</p>
-          </div>
-        )}
-        {config?.empty && !error && (
-          <div className="absolute inset-0 flex items-center justify-center px-6 text-center">
-            <p className="text-2xl font-medium tracking-wide">Sin contenido asignado</p>
-          </div>
-        )}
+        {error ? (
+          <KioskLoader
+            title="No se pudo cargar la pantalla"
+            hint={`${error}. Reintentando…`}
+          />
+        ) : config?.empty ? (
+          <KioskLoader title="Sin contenido asignado" />
+        ) : (loading || (!videoVisible && !shownStill)) ? (
+          <KioskLoader hint={mediaError?.message} />
+        ) : null}
         {isDebug && <KioskDebugHud lines={debugLines} />}
         <KioskToastStack toasts={toasts} />
       </div>

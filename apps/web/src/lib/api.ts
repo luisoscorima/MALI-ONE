@@ -1,4 +1,9 @@
-import type { AppModule, AppUserDto, AuthUser } from '@mali-one/shared';
+import type {
+  AppModule,
+  AppUserDto,
+  AuthUser,
+  BrandSpinnerConfigDto,
+} from '@mali-one/shared';
 
 /** Área canónica de ficha Educación (WhatsApp). */
 export type EducationArea = 'educacion';
@@ -2789,4 +2794,13 @@ export const api = {
 
   previewDiskFileUrl: (path: string) =>
     `/api/files/preview?path=${encodeURIComponent(path)}`,
+
+  getBrandSpinnerConfig: (signal?: AbortSignal) =>
+    request<BrandSpinnerConfigDto>('/api/brand/spinner', { signal }),
+
+  updateBrandSpinnerConfig: (config: BrandSpinnerConfigDto) =>
+    request<BrandSpinnerConfigDto>('/api/brand/spinner', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
 };

@@ -640,6 +640,18 @@ model BibliotecaCarouselSettings {
   updatedAt   DateTime @updatedAt
 }
 
+/// Configuración global del spinner de pétalos (app + screen cast).
+model BrandSpinnerSettings {
+  id        String   @id @default("default")
+  size      Int      @default(48)
+  color     String   @default("#c3c8bf")
+  /// Duración del ciclo en segundos.
+  speed     Float    @default(1.2)
+  /// aurora | solid
+  backdrop  String   @default("aurora")
+  updatedAt DateTime @updatedAt
+}
+
 model PamWidgetSettings {
   id        String   @id @default("default")
   benefits  Json

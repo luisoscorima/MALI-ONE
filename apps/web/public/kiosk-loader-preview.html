@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Brand loading preview</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #080b13; color: #fff; }
+      :root {
+        --mali-petal-size: 48px;
+        --mali-petal-color: #c3c8bf;
+        --mali-petal-speed: 1.2s;
+      }
+      .loader {
+        position: fixed; inset: 0; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 24px;
+        background:
+          radial-gradient(ellipse at 25% 10%, #063710 0%, transparent 46%),
+          radial-gradient(ellipse at 79% 67%, #005d38 0%, transparent 16%),
+          radial-gradient(ellipse at 25% 100%, #00402a 0%, transparent 23%),
+          #080b13;
+      }
+      .loader.solid {
+        background: #000;
+      }
+      .logo { width: 96px; height: 96px; display: block; }
+      .mali-petal-spinner {
+        --size: var(--mali-petal-size, 48px);
+        --color: var(--mali-petal-color, #c3c8bf);
+        --speed: var(--mali-petal-speed, 1.2s);
+        position: relative; width: var(--size); height: var(--size); flex-shrink: 0;
+      }
+      .mali-petal-spinner span {
+        position: absolute; inset: 0; transform: rotate(calc(var(--i) * 45deg));
+      }
+      .mali-petal-spinner span::before {
+        content: ""; position: absolute; top: 0; left: 42%; width: 16%; height: 39%;
+        background: var(--color); border-radius: 50%;
+        animation: mali-petal var(--speed) ease-in-out infinite;
+        animation-delay: calc(var(--speed) * (var(--i) / 8 - 1));
+      }
+      @keyframes mali-petal {
+        0%, 100% { transform: scale(.03, .78); opacity: 0; }
+        15% { transform: scale(.16, .83); opacity: 1; }
+        40% { transform: scale(.65, .94); opacity: 1; }
+        65% { transform: scale(1, 1); opacity: 1; }
+        85% { transform: scale(.55, .92); opacity: 1; }
+      }
+      .meta {
+        position: fixed; left: 16px; bottom: 16px; margin: 0;
+        font: 12px/1.4 system-ui, sans-serif; opacity: 0.55;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="loader" id="stage">
+      <img class="logo" src="/favicon.svg" alt="MALI" width="96" height="96" />
+      <div class="mali-petal-spinner" aria-hidden="true">
+        <span style="--i:0"></span><span style="--i:1"></span>
+        <span style="--i:2"></span><span style="--i:3"></span>
+        <span style="--i:4"></span><span style="--i:5"></span>
+        <span style="--i:6"></span><span style="--i:7"></span>
+      </div>
+    </div>
+    <p class="meta" id="meta">defaults</p>
+    <script>
+      (function () {
+        var stage = document.getElementById('stage');
+        var meta = document.getElementById('meta');
+        var root = document.documentElement;
+        function apply(config) {
+          root.style.setProperty('--mali-petal-size', config.size + 'px');
+          root.style.setProperty('--mali-petal-color', config.color);
+          root.style.setProperty('--mali-petal-speed', config.speed + 's');
+          stage.classList.toggle('solid', config.backdrop === 'solid');
+          meta.textContent =
+            'size ' + config.size + ' · ' + config.color + ' · ' +
+            config.speed + 's · ' + config.backdrop;
+        }
+        var endpoints = [
+          '/api/brand/spinner',
+          'http://127.0.0.1:3000/api/brand/spinner',
+          'http://127.0.0.1:4000/api/brand/spinner',
+        ];
+        function tryFetch(i) {
+          if (i >= endpoints.length) {
+            meta.textContent = 'defaults · aurora (API no disponible aquí)';
+            return;
+          }
+          fetch(endpoints[i])
+            .then(function (res) { return res.ok ? res.json() : Promise.reject(); })
+            .then(function (config) { apply(config); })
+            .catch(function () { tryFetch(i + 1); });
+        }
+        tryFetch(0);
+      })();
+    </script>
+  </body>
+</html>

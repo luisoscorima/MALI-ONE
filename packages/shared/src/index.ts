@@ -1120,6 +1120,25 @@ export function isValidAccentTheme(value: string): boolean {
   return isAccentThemeId(value) || isAccentHex(value);
 }
 
+/** Fondo del loader de marca (spinner de pétalos). */
+export type BrandSpinnerBackdrop = 'aurora' | 'solid';
+
+/** Configuración global del spinner de pétalos en MALI ONE. */
+export type BrandSpinnerConfigDto = {
+  size: number;
+  color: string;
+  /** Duración del ciclo en segundos. */
+  speed: number;
+  backdrop: BrandSpinnerBackdrop;
+};
+
+export const BRAND_SPINNER_DEFAULTS: BrandSpinnerConfigDto = {
+  size: 48,
+  color: '#c3c8bf',
+  speed: 1.2,
+  backdrop: 'aurora',
+};
+
 export interface AuthUser {
   id: string;
   email: string;

@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ScreenCastPlayerPage } from '@/pages/screen-cast-player-page';
 import { startScreenCastNetworkWorker } from '@/lib/screen-cast-offline';
+import { BrandSpinnerProvider } from '@/modules/petal-spinner';
 import './index.css';
 
 void startScreenCastNetworkWorker();
@@ -17,12 +18,14 @@ if (bootUrl.searchParams.has('__sc_boot')) {
 createRoot(container, {
   onUncaughtError(error) {
     console.error('Screen Cast no pudo iniciar', error);
-    startup.querySelector('[role="status"]')!.textContent =
+    startup.querySelector('.screen-cast-boot-msg')!.textContent =
       'No se pudo iniciar la pantalla';
     container.replaceChildren(startup);
   },
 }).render(
   <StrictMode>
-    <ScreenCastPlayerPage />
+    <BrandSpinnerProvider>
+      <ScreenCastPlayerPage />
+    </BrandSpinnerProvider>
   </StrictMode>,
 );

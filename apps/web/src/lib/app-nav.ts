@@ -20,6 +20,7 @@ import {
   ScrollText,
   PanelsTopLeft,
   Database,
+  LoaderCircle,
 } from 'lucide-react';
 import type { AppModule, AuthUser } from '@mali-one/shared';
 import {
@@ -187,6 +188,12 @@ export const appNavSections: AppNavSection[] = [
         to: '/admin/audit',
         label: 'Auditoría admin',
         icon: ScrollText,
+        superAdminOnly: true,
+      },
+      {
+        to: '/admin/ui/spinner',
+        label: 'Spinner de pétalos',
+        icon: LoaderCircle,
         superAdminOnly: true,
       },
     ],

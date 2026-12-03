@@ -38,6 +38,7 @@ import { TreasuryModule } from './modules/treasury/treasury.module';
 import { MalichimpModule } from './modules/malichimp/malichimp.module';
 import { EmailDeliveryModule } from './core/email-delivery/email-delivery.module';
 import { InternalCommunicationsModule } from './modules/internal-communications/internal-communications.module';
+import { BrandSpinnerModule } from './modules/brand-spinner/brand-spinner.module';
 
 @Module({
   imports: [
@@ -70,6 +71,7 @@ import { InternalCommunicationsModule } from './modules/internal-communications/
     TreasuryModule,
     MalichimpModule,
     InternalCommunicationsModule,
+    BrandSpinnerModule,
   ],
   controllers: [HealthController],
   providers: [

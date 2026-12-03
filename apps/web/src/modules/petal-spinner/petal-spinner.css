@@ -1,0 +1,73 @@
+/* Spinner de pétalos — reutilizable en todo MALI ONE */
+
+/* Aurora del demo original (fondo configurable vía clase). */
+.mali-brand-backdrop-aurora {
+  background:
+    radial-gradient(ellipse at 25% 10%, #063710 0%, transparent 46%),
+    radial-gradient(ellipse at 79% 67%, #005d38 0%, transparent 16%),
+    radial-gradient(ellipse at 25% 100%, #00402a 0%, transparent 23%),
+    #080b13;
+}
+
+.mali-brand-backdrop-solid {
+  background: #000;
+}
+
+.mali-petal-spinner {
+  --size: var(--mali-petal-size, 48px);
+  --color: var(--mali-petal-color, #c3c8bf);
+  --speed: var(--mali-petal-speed, 1.2s);
+  position: relative;
+  width: var(--size);
+  height: var(--size);
+  flex-shrink: 0;
+}
+
+.mali-petal-spinner span {
+  position: absolute;
+  inset: 0;
+  transform: rotate(calc(var(--i) * 45deg));
+}
+
+.mali-petal-spinner span::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 42%;
+  width: 16%;
+  height: 39%;
+  background: var(--color);
+  border-radius: 50%;
+  animation: mali-petal var(--speed) ease-in-out infinite;
+  animation-delay: calc(var(--speed) * (var(--i) / 8 - 1));
+}
+
+@keyframes mali-petal {
+  0%,
+  100% {
+    transform: scale(0.03, 0.78);
+    opacity: 0;
+  }
+  15% {
+    transform: scale(0.16, 0.83);
+    opacity: 1;
+  }
+  40% {
+    transform: scale(0.65, 0.94);
+    opacity: 1;
+  }
+  65% {
+    transform: scale(1, 1);
+    opacity: 1;
+  }
+  85% {
+    transform: scale(0.55, 0.92);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mali-petal-spinner span::before {
+    animation: none;
+  }
+}
