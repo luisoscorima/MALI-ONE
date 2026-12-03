@@ -118,9 +118,11 @@ UPLOAD_MAX_MB=25
 - Módulo de acceso: `screen_cast`
 - Rutas admin autenticadas; config pública del player sin JWT (conocida por `screenKey`)
 
-## Siguiente fase
+## Fase 2 (control de pantallas)
 
-Control operativo de dispositivo (telemetría IP/MAC/modelo, modo noche, recarga, encendido/apagado físico vía puente LAN): [screen-cast-fase-2.md](./screen-cast-fase-2.md).
+Implementado en local: telemetría, modo noche, recarga, puentes LAN y power
+(WoL/MDC/Consumer WS). Diseño y checklist: [screen-cast-fase-2.md](./screen-cast-fase-2.md).
+Agente: `apps/screen-cast-bridge`. Cáscara Tizen piloto: `apps/web/tizen-shell`.
 
 ## Relacionados
 

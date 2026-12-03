@@ -1,6 +1,7 @@
 import {
   IsBoolean,
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -8,7 +9,11 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
-import { ScreenCastMediaType, ScreenCastOrientation } from '@prisma/client';
+import {
+  ScreenCastControlProtocol,
+  ScreenCastMediaType,
+  ScreenCastOrientation,
+} from '@prisma/client';
 
 export class CreateScreenCastPlaylistDto {
   @IsString()
@@ -189,4 +194,51 @@ export class UpdateScreenCastScheduleOverrideDto {
   @IsOptional()
   @IsString()
   endsAt?: string;
+}
+
+export class ScreenCastBlackoutDto {
+  @IsBoolean()
+  enabled!: boolean;
+}
+
+export class ScreenCastReloadDto {
+  @IsOptional()
+  @IsBoolean()
+  hard?: boolean;
+}
+
+export class ScreenCastPowerDto {
+  @IsIn(['ON', 'OFF'])
+  action!: 'ON' | 'OFF';
+}
+
+export class CreateScreenCastBridgeDto {
+  @IsString()
+  @MinLength(1)
+  name!: string;
+
+  @IsString()
+  @MinLength(1)
+  siteKey!: string;
+}
+
+export class UpdateScreenCastMonitorControlDto {
+  @IsOptional()
+  @IsEnum(ScreenCastControlProtocol)
+  controlProtocol?: ScreenCastControlProtocol;
+
+  @IsOptional()
+  @IsString()
+  bridgeId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/, {
+    message: 'macAddress inválida',
+  })
+  macAddress?: string | null;
+
+  @IsOptional()
+  @IsString()
+  lanIp?: string | null;
 }

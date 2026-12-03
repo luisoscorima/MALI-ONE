@@ -2,7 +2,7 @@
 
 > Padre: [screen-cast.md](./screen-cast.md) · Changelog: [screen-cast-CHANGELOG.md](./screen-cast-CHANGELOG.md)
 
-Documento de diseño (pendiente de implementación). La **fase 1** ya cubre contenido, sync multi-pantalla, offline y agenda. La **fase 2** añade **control operativo del dispositivo**: saber qué TV es, dónde está en la red, forzar recarga / modo noche y, cuando haga falta, **encender y apagar físicamente**.
+Documento de diseño. **Implementación en curso (local, sin desplegar).** La **fase 1** ya cubre contenido, sync multi-pantalla, offline y agenda. La **fase 2** añade **control operativo del dispositivo**: saber qué TV es, dónde está en la red, forzar recarga / modo noche y, cuando haga falta, **encender y apagar físicamente**.
 
 ## Objetivo
 

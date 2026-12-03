@@ -230,6 +230,8 @@ export class ScreenCastGateway
   private readonly desyncCooldownUntil = new Map<string, number>();
   /** Playlists currently running an auto catch-up. */
   private readonly desyncInFlight = new Set<string>();
+  /** Live bridge sockets per bridgeId. */
+  private readonly bridgeConnections = new Map<string, Set<string>>();
   private readonly tickTimer: ReturnType<typeof setInterval>;
 
   /**
@@ -271,16 +273,19 @@ export class ScreenCastGateway
       client.data.screenKey = authKey;
       this.addConnection(authKey, client.id);
     }
+    // Bridges authenticate with bridgeId + bridgeSecret (never screenKey).
+    void this.tryRegisterBridge(client);
     // engine.io reports why the socket really went away ("ping timeout",
     // "transport close", "transport error"...). Without it every drop looks
     // the same in the logs and a proxy problem is indistinguishable from a
     // screen that stopped answering pings.
     client.conn?.on('close', (reason: string, description?: unknown) => {
       const key = (client.data.screenKey as string | undefined) ?? '-';
+      const bridgeId = (client.data.bridgeId as string | undefined) ?? '-';
       const detail =
         description instanceof Error ? ` detail=${description.message}` : '';
       this.logger.debug(
-        `WS closed: ${client.id} screen=${key} reason=${reason}${detail}`,
+        `WS closed: ${client.id} screen=${key} bridge=${bridgeId} reason=${reason}${detail}`,
       );
     });
   }
@@ -290,6 +295,10 @@ export class ScreenCastGateway
     if (key) {
       this.removeConnection(key, client.id);
       this.scheduleOffline(key);
+    }
+    const bridgeId = client.data.bridgeId as string | undefined;
+    if (bridgeId) {
+      this.removeBridgeConnection(bridgeId, client.id);
     }
   }
 
@@ -335,6 +344,10 @@ export class ScreenCastGateway
       this.emitCatchUp(key, playlistId);
     }
 
+    const blackout = await this.service.getBlackoutDesired(key);
+    // Re-apply soft night mode after reconnect without waiting for admin.
+    client.emit('screen:blackout', { enabled: blackout });
+
     return {
       ok: true,
       screenKey: key,
@@ -344,13 +357,27 @@ export class ScreenCastGateway
       // rejoinLiveSession already sent playlist:sync for that syncId.
       clock: midBarrier ? null : this.publicClock(playlistId),
       playableUrls: this.playableUrls(playlistId),
+      blackout,
     };
   }
 
   @SubscribeMessage('heartbeat')
   async handleHeartbeat(
     @ConnectedSocket() client: Socket,
-    @MessageBody() body: { screenKey?: string; localUrls?: string[] } | string,
+    @MessageBody()
+    body:
+      | {
+          screenKey?: string;
+          localUrls?: string[];
+          telemetry?: {
+            model?: string | null;
+            firmware?: string | null;
+            ip?: string | null;
+            mac?: string | null;
+            isTizenShell?: boolean;
+          };
+        }
+      | string,
   ) {
     const screenKey =
       typeof body === 'string' ? body : body?.screenKey?.trim() ?? '';
@@ -374,6 +401,9 @@ export class ScreenCastGateway
     }
     if (typeof body !== 'string') {
       this.recordLocalUrls(key, body?.localUrls, playlistId);
+      if (body?.telemetry) {
+        await this.service.recordTelemetry(key, body.telemetry);
+      }
     }
     return {
       ...result,
@@ -381,7 +411,179 @@ export class ScreenCastGateway
       serverNow: Date.now(),
       clock: playlistId && this.sessions.has(playlistId) ? null : this.publicClock(playlistId),
       playableUrls: this.playableUrls(playlistId),
+      blackout: await this.service.getBlackoutDesired(key),
     };
+  }
+
+  @SubscribeMessage('player:telemetry')
+  async handlePlayerTelemetry(
+    @ConnectedSocket() client: Socket,
+    @MessageBody()
+    body: {
+      screenKey?: string;
+      model?: string | null;
+      firmware?: string | null;
+      ip?: string | null;
+      mac?: string | null;
+      isTizenShell?: boolean;
+    },
+  ) {
+    const key =
+      body?.screenKey?.trim().toLowerCase() ||
+      (client.data.screenKey as string | undefined);
+    if (!key) return { ok: false };
+    await this.service.recordTelemetry(key, body);
+    return { ok: true };
+  }
+
+  @SubscribeMessage('player:blackout-ack')
+  async handleBlackoutAck(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { screenKey?: string; enabled?: boolean },
+  ) {
+    const key =
+      body?.screenKey?.trim().toLowerCase() ||
+      (client.data.screenKey as string | undefined);
+    if (!key || typeof body?.enabled !== 'boolean') return { ok: false };
+    await this.service.ackBlackout(key, body.enabled);
+    return { ok: true };
+  }
+
+  @SubscribeMessage('bridge:heartbeat')
+  async handleBridgeHeartbeat(@ConnectedSocket() client: Socket) {
+    const bridgeId = client.data.bridgeId as string | undefined;
+    if (!bridgeId) return { ok: false };
+    await this.service.touchBridge(bridgeId);
+    return { ok: true, serverNow: Date.now() };
+  }
+
+  @SubscribeMessage('bridge:power-ack')
+  async handleBridgePowerAck(
+    @ConnectedSocket() client: Socket,
+    @MessageBody()
+    body: {
+      monitorId?: string;
+      action?: 'ON' | 'OFF';
+      result?: 'SENT' | 'FAILED' | 'TOKEN_REQUIRED';
+      detail?: string;
+    },
+  ) {
+    if (!client.data.bridgeId) return { ok: false };
+    if (!body?.monitorId || !body.action || !body.result) {
+      return { ok: false };
+    }
+    const applied = await this.service.applyPowerAck({
+      monitorId: body.monitorId,
+      action: body.action,
+      result: body.result,
+      detail: body.detail,
+    });
+    return { ok: true, ...applied };
+  }
+
+  @SubscribeMessage('bridge:pair-ack')
+  async handleBridgePairAck(
+    @ConnectedSocket() client: Socket,
+    @MessageBody()
+    body: {
+      monitorId?: string;
+      status?: 'PAIRED' | 'TIMEOUT' | 'FAILED';
+      token?: string;
+    },
+  ) {
+    if (!client.data.bridgeId) return { ok: false };
+    if (!body?.monitorId || !body.status) return { ok: false };
+    return this.service.applyPairAck({
+      monitorId: body.monitorId,
+      status: body.status,
+      token: body.token,
+    });
+  }
+
+  async emitBlackout(screenKey: string, enabled: boolean) {
+    const key = screenKey.trim().toLowerCase();
+    this.server.to(this.room(key)).emit('screen:blackout', { enabled });
+  }
+
+  async emitReload(screenKey: string, hard?: boolean) {
+    const key = screenKey.trim().toLowerCase();
+    this.server.to(this.room(key)).emit('screen:reload', { hard: !!hard });
+  }
+
+  isBridgeOnline(bridgeId: string): boolean {
+    const set = this.bridgeConnections.get(bridgeId);
+    return !!set && set.size > 0;
+  }
+
+  emitPowerToBridge(
+    bridgeId: string,
+    payload: {
+      monitorId: string;
+      action: 'ON' | 'OFF';
+      mac: string | null;
+      ip: string | null;
+      protocol: string;
+      token?: string;
+    },
+  ): boolean {
+    if (!this.isBridgeOnline(bridgeId)) return false;
+    this.server.to(this.bridgeRoom(bridgeId)).emit('screen:power', payload);
+    return true;
+  }
+
+  emitPairTv(
+    bridgeId: string,
+    payload: {
+      monitorId: string;
+      ip: string;
+      mac: string | null;
+      timeoutMs: number;
+    },
+  ): boolean {
+    if (!this.isBridgeOnline(bridgeId)) return false;
+    this.server.to(this.bridgeRoom(bridgeId)).emit('bridge:pair-tv', payload);
+    return true;
+  }
+
+  private async tryRegisterBridge(client: Socket) {
+    const auth = client.handshake?.auth as
+      | { bridgeId?: unknown; bridgeSecret?: unknown }
+      | undefined;
+    const bridgeId =
+      typeof auth?.bridgeId === 'string' ? auth.bridgeId.trim() : '';
+    const bridgeSecret =
+      typeof auth?.bridgeSecret === 'string' ? auth.bridgeSecret : '';
+    if (!bridgeId || !bridgeSecret) return;
+    const bridge = await this.service.authenticateBridge(bridgeId, bridgeSecret);
+    if (!bridge) {
+      this.logger.warn(`Bridge auth failed: ${bridgeId}`);
+      client.disconnect(true);
+      return;
+    }
+    client.data.bridgeId = bridge.id;
+    this.addBridgeConnection(bridge.id, client.id);
+    await client.join(this.bridgeRoom(bridge.id));
+    this.logger.log(`Bridge online: ${bridge.id} (${bridge.name})`);
+  }
+
+  private addBridgeConnection(bridgeId: string, socketId: string) {
+    let set = this.bridgeConnections.get(bridgeId);
+    if (!set) {
+      set = new Set();
+      this.bridgeConnections.set(bridgeId, set);
+    }
+    set.add(socketId);
+  }
+
+  private removeBridgeConnection(bridgeId: string, socketId: string) {
+    const set = this.bridgeConnections.get(bridgeId);
+    if (!set) return;
+    set.delete(socketId);
+    if (set.size === 0) this.bridgeConnections.delete(bridgeId);
+  }
+
+  private bridgeRoom(bridgeId: string) {
+    return `bridge:${bridgeId}`;
   }
 
   @SubscribeMessage('status')

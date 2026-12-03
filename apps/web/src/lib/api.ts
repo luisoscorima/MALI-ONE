@@ -2021,6 +2021,71 @@ export const api = {
       { method: 'POST' },
     ),
 
+  setScreenCastMonitorBlackout: (id: string, enabled: boolean) =>
+    request<import('@mali-one/shared').ScreenCastMonitorDto>(
+      `/api/screen-cast/monitors/${id}/blackout`,
+      { method: 'POST', body: JSON.stringify({ enabled }) },
+    ),
+
+  reloadScreenCastMonitor: (id: string, hard?: boolean) =>
+    request<{ ok: boolean; screenKey: string }>(
+      `/api/screen-cast/monitors/${id}/reload`,
+      { method: 'POST', body: JSON.stringify({ hard: !!hard }) },
+    ),
+
+  powerScreenCastMonitor: (id: string, action: 'ON' | 'OFF') =>
+    request<{
+      ok: boolean;
+      result?: 'SENT' | 'TOKEN_REQUIRED';
+      powerState?: string;
+      message?: string;
+    }>(`/api/screen-cast/monitors/${id}/power`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+
+  linkScreenCastTv: (id: string) =>
+    request<{ ok: boolean; timeoutMs: number; message: string }>(
+      `/api/screen-cast/monitors/${id}/link-tv`,
+      { method: 'POST' },
+    ),
+
+  updateScreenCastMonitorControl: (
+    id: string,
+    body: Partial<{
+      controlProtocol: import('@mali-one/shared').ScreenCastControlProtocol;
+      bridgeId: string | null;
+      macAddress: string | null;
+      lanIp: string | null;
+    }>,
+  ) =>
+    request<import('@mali-one/shared').ScreenCastMonitorDto>(
+      `/api/screen-cast/monitors/${id}/control`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    ),
+
+  listScreenCastBridges: () =>
+    request<import('@mali-one/shared').ScreenCastBridgeDto[]>(
+      '/api/screen-cast/bridges',
+    ),
+
+  createScreenCastBridge: (body: { name: string; siteKey: string }) =>
+    request<import('@mali-one/shared').ScreenCastBridgeSecretDto>(
+      '/api/screen-cast/bridges',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  rotateScreenCastBridgeSecret: (id: string) =>
+    request<import('@mali-one/shared').ScreenCastBridgeSecretDto>(
+      `/api/screen-cast/bridges/${id}/rotate-secret`,
+      { method: 'POST' },
+    ),
+
+  deleteScreenCastBridge: (id: string) =>
+    request<{ ok: boolean }>(`/api/screen-cast/bridges/${id}`, {
+      method: 'DELETE',
+    }),
+
   getScreenCastPublicConfig: (screenKey: string, signal?: AbortSignal) =>
     request<import('@mali-one/shared').ScreenCastPublicConfigDto>(
       `/api/screen-cast/screens/${encodeURIComponent(screenKey)}/config`,

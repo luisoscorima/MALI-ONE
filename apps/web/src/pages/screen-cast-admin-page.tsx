@@ -27,15 +27,22 @@ import {
   Eye,
   Film,
   LifeBuoy,
+  Link2,
   ListMusic,
   Monitor,
+  Moon,
   Pencil,
   Plus,
+  Power,
   RefreshCw,
+  RotateCcw,
+  Sun,
   Trash2,
 } from 'lucide-react';
 import {
   isScreenCastPortrait,
+  type ScreenCastBridgeDto,
+  type ScreenCastControlProtocol,
   type ScreenCastMediaType,
   type ScreenCastMonitorDto,
   type ScreenCastOrientation,
@@ -115,6 +122,10 @@ type MonitorDraft = {
   orientation: ScreenCastOrientation;
   playlistId: string;
   photoUrl: string;
+  controlProtocol: ScreenCastControlProtocol;
+  bridgeId: string;
+  macAddress: string;
+  lanIp: string;
 };
 
 type AdminTab = 'playlists' | 'monitors' | 'schedule' | 'preview';
@@ -168,7 +179,28 @@ function emptyMonitorDraft(): MonitorDraft {
     orientation: 'LANDSCAPE',
     playlistId: '',
     photoUrl: '',
+    controlProtocol: 'NONE',
+    bridgeId: '',
+    macAddress: '',
+    lanIp: '',
   };
+}
+
+function powerStateLabel(state: ScreenCastMonitorDto['powerState']): string {
+  switch (state) {
+    case 'ON':
+      return 'Encendido';
+    case 'SOFT_OFF':
+      return 'Modo noche';
+    case 'POWERING_OFF':
+      return 'Apagando…';
+    case 'OFF':
+      return 'Apagado';
+    case 'POWERING_ON':
+      return 'Encendiendo…';
+    default:
+      return 'Desconocido';
+  }
 }
 
 function playerUrl(screenKey: string, path: '/screen-cast' | '/kiosk'): string {
@@ -550,6 +582,13 @@ export function ScreenCastAdminPage() {
 
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [monitors, setMonitors] = useState<ScreenCastMonitorDto[]>([]);
+  const [bridges, setBridges] = useState<ScreenCastBridgeDto[]>([]);
+  const [bridgeName, setBridgeName] = useState('');
+  const [bridgeSiteKey, setBridgeSiteKey] = useState('');
+  const [lastBridgeSecret, setLastBridgeSecret] = useState<string | null>(null);
+  const [controlBusyId, setControlBusyId] = useState<string | null>(null);
+  const [pairingMonitorId, setPairingMonitorId] = useState<string | null>(null);
+  const [pairingSecondsLeft, setPairingSecondsLeft] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [playlistSearch, setPlaylistSearch] = useState('');
@@ -609,12 +648,14 @@ export function ScreenCastAdminPage() {
 
   const loadLists = useCallback(async () => {
     try {
-      const [p, m] = await Promise.all([
+      const [p, m, b] = await Promise.all([
         api.listScreenCastPlaylists(),
         api.listScreenCastMonitors(),
+        api.listScreenCastBridges().catch(() => [] as ScreenCastBridgeDto[]),
       ]);
       setPlaylists(p);
       setMonitors(m);
+      setBridges(b);
       setError('');
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Error al cargar';
@@ -1048,6 +1089,10 @@ export function ScreenCastAdminPage() {
       orientation: m.orientation ?? 'LANDSCAPE',
       playlistId: m.playlistId ?? '',
       photoUrl: m.photoUrl ?? '',
+      controlProtocol: m.controlProtocol ?? 'NONE',
+      bridgeId: m.bridgeId ?? '',
+      macAddress: m.macAddress ?? '',
+      lanIp: m.lanIp ?? '',
     });
     setMonitorDialogOpen(true);
   }
@@ -1096,9 +1141,28 @@ export function ScreenCastAdminPage() {
     try {
       if (monitorDraft.id) {
         await api.updateScreenCastMonitor(monitorDraft.id, payload);
+        await api.updateScreenCastMonitorControl(monitorDraft.id, {
+          controlProtocol: monitorDraft.controlProtocol,
+          bridgeId: monitorDraft.bridgeId || null,
+          macAddress: monitorDraft.macAddress.trim() || null,
+          lanIp: monitorDraft.lanIp.trim() || null,
+        });
         toast.success('Monitor actualizado');
       } else {
-        await api.createScreenCastMonitor(payload);
+        const created = await api.createScreenCastMonitor(payload);
+        if (
+          monitorDraft.controlProtocol !== 'NONE' ||
+          monitorDraft.bridgeId ||
+          monitorDraft.macAddress.trim() ||
+          monitorDraft.lanIp.trim()
+        ) {
+          await api.updateScreenCastMonitorControl(created.id, {
+            controlProtocol: monitorDraft.controlProtocol,
+            bridgeId: monitorDraft.bridgeId || null,
+            macAddress: monitorDraft.macAddress.trim() || null,
+            lanIp: monitorDraft.lanIp.trim() || null,
+          });
+        }
         toast.success('Monitor creado');
       }
       closeMonitorDialog();
@@ -1108,6 +1172,126 @@ export function ScreenCastAdminPage() {
       toast.error(e instanceof Error ? e.message : 'Error al guardar');
     } finally {
       setSavingMonitor(false);
+    }
+  }
+
+  async function toggleBlackout(monitor: ScreenCastMonitorDto) {
+    setControlBusyId(monitor.id);
+    try {
+      await api.setScreenCastMonitorBlackout(monitor.id, !monitor.blackout);
+      toast.success(
+        monitor.blackout ? 'Modo noche desactivado' : 'Modo noche activado',
+      );
+      await loadLists();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error en modo noche');
+    } finally {
+      setControlBusyId(null);
+    }
+  }
+
+  async function reloadMonitorPlayer(monitor: ScreenCastMonitorDto, hard = false) {
+    setControlBusyId(monitor.id);
+    try {
+      await api.reloadScreenCastMonitor(monitor.id, hard);
+      toast.success(hard ? 'Recarga forzada enviada' : 'Recarga enviada');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error al recargar');
+    } finally {
+      setControlBusyId(null);
+    }
+  }
+
+  async function powerMonitor(monitor: ScreenCastMonitorDto, action: 'ON' | 'OFF') {
+    setControlBusyId(monitor.id);
+    try {
+      const result = await api.powerScreenCastMonitor(monitor.id, action);
+      if (result.result === 'TOKEN_REQUIRED') {
+        toast.error(result.message || 'Vincula la TV primero');
+      } else {
+        toast.success(action === 'ON' ? 'Encendido enviado' : 'Apagado enviado');
+      }
+      await loadLists();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error de energía');
+    } finally {
+      setControlBusyId(null);
+    }
+  }
+
+  async function linkTv(monitor: ScreenCastMonitorDto) {
+    setControlBusyId(monitor.id);
+    setPairingMonitorId(monitor.id);
+    setPairingSecondsLeft(45);
+    const tick = window.setInterval(() => {
+      setPairingSecondsLeft((s) => {
+        if (s <= 1) {
+          window.clearInterval(tick);
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    try {
+      const result = await api.linkScreenCastTv(monitor.id);
+      toast.success(result.message || 'Acepta el permiso en el televisor');
+      window.setTimeout(() => {
+        setPairingMonitorId(null);
+        setControlBusyId(null);
+        void loadLists();
+      }, result.timeoutMs || 45_000);
+    } catch (e) {
+      window.clearInterval(tick);
+      setPairingMonitorId(null);
+      setPairingSecondsLeft(0);
+      setControlBusyId(null);
+      toast.error(e instanceof Error ? e.message : 'Error al vincular');
+    }
+  }
+
+  async function createBridge() {
+    const name = bridgeName.trim();
+    const siteKey = bridgeSiteKey.trim().toLowerCase();
+    if (!name || !siteKey) {
+      toast.error('Nombre y sede son obligatorios');
+      return;
+    }
+    try {
+      const created = await api.createScreenCastBridge({ name, siteKey });
+      setLastBridgeSecret(created.bridgeSecret);
+      setBridgeName('');
+      setBridgeSiteKey('');
+      toast.success('Puente creado — copia el secreto ahora');
+      await loadLists();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error al crear puente');
+    }
+  }
+
+  async function rotateBridge(id: string) {
+    try {
+      const row = await api.rotateScreenCastBridgeSecret(id);
+      setLastBridgeSecret(row.bridgeSecret);
+      toast.success('Secreto rotado — cópialo ahora');
+      await loadLists();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error al rotar secreto');
+    }
+  }
+
+  async function removeBridge(bridge: ScreenCastBridgeDto) {
+    const ok = await confirm({
+      title: `¿Eliminar puente ${bridge.name}?`,
+      confirmLabel: 'Eliminar',
+      variant: 'destructive',
+    });
+    if (!ok) return;
+    try {
+      await api.deleteScreenCastBridge(bridge.id);
+      toast.success('Puente eliminado');
+      await loadLists();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error al eliminar puente');
     }
   }
 
@@ -1476,6 +1660,96 @@ export function ScreenCastAdminPage() {
             </TabsContent>
 
             <TabsContent value="monitors" className="space-y-4">
+              <section className="space-y-3 rounded-lg border p-4">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-medium">Puentes LAN (fase 2b)</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Un agente por sede para WoL / MDC / Consumer WS. El secreto
+                      solo se muestra al crear o rotar.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="bridge-name">Nombre</Label>
+                    <Input
+                      id="bridge-name"
+                      value={bridgeName}
+                      placeholder="Sede Miraflores"
+                      onChange={(e) => setBridgeName(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="bridge-site">Sede (clave)</Label>
+                    <Input
+                      id="bridge-site"
+                      value={bridgeSiteKey}
+                      placeholder="miraflores"
+                      onChange={(e) => setBridgeSiteKey(e.target.value)}
+                    />
+                  </div>
+                  <Button type="button" onClick={() => void createBridge()}>
+                    Crear puente
+                  </Button>
+                </div>
+                {lastBridgeSecret ? (
+                  <AlertBanner variant="info" onDismiss={() => setLastBridgeSecret(null)}>
+                    <p className="font-medium">Secreto del puente (cópialo ahora)</p>
+                    <p className="mt-1 break-all font-mono text-xs">
+                      {lastBridgeSecret}
+                    </p>
+                  </AlertBanner>
+                ) : null}
+                {bridges.length > 0 ? (
+                  <ul className="space-y-2 text-sm">
+                    {bridges.map((bridge) => (
+                      <li
+                        key={bridge.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2"
+                      >
+                        <div>
+                          <p className="font-medium">
+                            {bridge.name}{' '}
+                            <Badge
+                              variant={bridge.online ? 'default' : 'secondary'}
+                            >
+                              {bridge.online ? 'Online' : 'Offline'}
+                            </Badge>
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {bridge.siteKey} · {bridge.monitorCount} monitores ·{' '}
+                            <span className="font-mono">{bridge.id}</span>
+                          </p>
+                        </div>
+                        <div className="flex gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void rotateBridge(bridge.id)}
+                          >
+                            Rotar secreto
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void removeBridge(bridge)}
+                          >
+                            Eliminar
+                          </Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Sin puentes todavía.
+                  </p>
+                )}
+              </section>
+
               <section className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
@@ -1602,11 +1876,12 @@ export function ScreenCastAdminPage() {
                         <TableRow>
                           <TableHead>Estado</TableHead>
                           <TableHead>Nombre</TableHead>
+                          <TableHead>Dispositivo</TableHead>
                           <TableHead>ID</TableHead>
                           <TableHead>Orientación</TableHead>
                           <TableHead>Reproducción</TableHead>
                           <TableHead>Playlist</TableHead>
-                          <TableHead className="w-60 text-right">
+                          <TableHead className="w-72 text-right">
                             Acciones
                           </TableHead>
                         </TableRow>
@@ -1658,7 +1933,29 @@ export function ScreenCastAdminPage() {
                                         {m.location}
                                       </p>
                                     ) : null}
+                                    <p className="text-xs font-normal text-muted-foreground">
+                                      {powerStateLabel(m.powerState)}
+                                      {m.blackout
+                                        ? m.blackoutAcked
+                                          ? ' · noche OK'
+                                          : ' · noche pendiente'
+                                        : ''}
+                                    </p>
                                   </div>
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">
+                                <div className="space-y-0.5">
+                                  <p>{m.deviceModel || '—'}</p>
+                                  <p className="font-mono">
+                                    {m.lanIp || 'sin IP'}
+                                  </p>
+                                  <p className="font-mono">
+                                    {m.macAddress || 'sin MAC'}
+                                  </p>
+                                  {m.isTizenShell ? (
+                                    <Badge variant="secondary">Tizen</Badge>
+                                  ) : null}
                                 </div>
                               </TableCell>
                               <TableCell className="font-mono text-sm">
@@ -1707,7 +2004,87 @@ export function ScreenCastAdminPage() {
                                 )}
                               </TableCell>
                               <TableCell>
-                                <div className="flex justify-end gap-1">
+                                <div className="flex flex-wrap justify-end gap-1">
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label={
+                                      m.blackout
+                                        ? 'Salir de modo noche'
+                                        : 'Modo noche'
+                                    }
+                                    disabled={controlBusyId === m.id}
+                                    onClick={() => void toggleBlackout(m)}
+                                  >
+                                    {m.blackout ? (
+                                      <Sun size={16} />
+                                    ) : (
+                                      <Moon size={16} />
+                                    )}
+                                  </IconActionButton>
+                                  <IconActionButton
+                                    variant="ghost"
+                                    label="Recargar player"
+                                    disabled={controlBusyId === m.id}
+                                    onClick={() => void reloadMonitorPlayer(m)}
+                                  >
+                                    <RotateCcw size={16} />
+                                  </IconActionButton>
+                                  {m.controlProtocol === 'CONSUMER_WS' &&
+                                  !m.hasControlAuthToken ? (
+                                    <IconActionButton
+                                      variant="ghost"
+                                      label={
+                                        pairingMonitorId === m.id
+                                          ? `Vincular (${pairingSecondsLeft}s)`
+                                          : 'Vincular TV'
+                                      }
+                                      disabled={
+                                        controlBusyId === m.id ||
+                                        !m.bridgeOnline
+                                      }
+                                      onClick={() => void linkTv(m)}
+                                    >
+                                      <Link2 size={16} />
+                                    </IconActionButton>
+                                  ) : null}
+                                  {m.controlProtocol &&
+                                  m.controlProtocol !== 'NONE' ? (
+                                    <>
+                                      <IconActionButton
+                                        variant="ghost"
+                                        label="Encender"
+                                        disabled={
+                                          controlBusyId === m.id ||
+                                          !m.bridgeOnline ||
+                                          m.powerState === 'POWERING_ON' ||
+                                          m.powerState === 'ON'
+                                        }
+                                        onClick={() =>
+                                          void powerMonitor(m, 'ON')
+                                        }
+                                      >
+                                        <Power size={16} />
+                                      </IconActionButton>
+                                      <IconActionButton
+                                        variant="ghost"
+                                        label="Apagar físico"
+                                        disabled={
+                                          controlBusyId === m.id ||
+                                          !m.bridgeOnline ||
+                                          m.powerState === 'POWERING_OFF' ||
+                                          m.powerState === 'OFF'
+                                        }
+                                        onClick={() =>
+                                          void powerMonitor(m, 'OFF')
+                                        }
+                                      >
+                                        <Power
+                                          size={16}
+                                          className="text-destructive"
+                                        />
+                                      </IconActionButton>
+                                    </>
+                                  ) : null}
                                   <IconActionButton
                                     variant="ghost"
                                     label="Previsualizar"
@@ -2471,6 +2848,81 @@ export function ScreenCastAdminPage() {
                       ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Protocolo de control</Label>
+                <Select
+                  value={monitorDraft.controlProtocol}
+                  onValueChange={(value) =>
+                    setMonitorDraft({
+                      ...monitorDraft,
+                      controlProtocol: value as ScreenCastControlProtocol,
+                    })
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem value="NONE">Ninguno</SelectItem>
+                    <SelectItem value="MDC">MDC (comercial)</SelectItem>
+                    <SelectItem value="CONSUMER_WS">
+                      Consumer WS (doméstica)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Puente LAN</Label>
+                <Select
+                  value={monitorDraft.bridgeId || '__none__'}
+                  onValueChange={(value) =>
+                    setMonitorDraft({
+                      ...monitorDraft,
+                      bridgeId: value === '__none__' ? '' : value,
+                    })
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Sin puente" />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem value="__none__">Sin puente</SelectItem>
+                    {bridges.map((bridge) => (
+                      <SelectItem key={bridge.id} value={bridge.id}>
+                        {bridge.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="sc-mac">MAC (WoL)</Label>
+                <Input
+                  id="sc-mac"
+                  value={monitorDraft.macAddress}
+                  placeholder="AA:BB:CC:DD:EE:FF"
+                  onChange={(e) =>
+                    setMonitorDraft({
+                      ...monitorDraft,
+                      macAddress: e.target.value,
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="sc-ip">IP LAN</Label>
+                <Input
+                  id="sc-ip"
+                  value={monitorDraft.lanIp}
+                  placeholder="192.168.1.50"
+                  onChange={(e) =>
+                    setMonitorDraft({
+                      ...monitorDraft,
+                      lanIp: e.target.value,
+                    })
+                  }
+                />
               </div>
             </div>
           ) : null}

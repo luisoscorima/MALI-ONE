@@ -4,6 +4,10 @@ Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del m�
 
 ## [Unreleased]
 
+- **Fase 2 (local):** telemetría IP/MAC/modelo, modo noche, recarga forzada,
+  puentes LAN, power WoL/MDC/Consumer WS, pairing TV, cáscara Tizen piloto
+  (`apps/web/tizen-shell`) y agente `apps/screen-cast-bridge`. Ver
+  [screen-cast-fase-2.md](./screen-cast-fase-2.md).
 - Los videos se comprimen antes de llegar a S3 con un máximo de 10 MB por MP4.
   Las cargas idénticas reutilizan el mismo objeto y el mismo enlace de
   reproducción, incluso con otro nombre o durante una carga concurrente.

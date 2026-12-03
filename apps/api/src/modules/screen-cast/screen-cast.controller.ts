@@ -24,10 +24,15 @@ import { Public } from '../../core/guards/public.decorator';
 import { RequireModule } from '../../core/guards/module.decorator';
 import { S3ManagerService } from '../s3-manager/s3-manager.service';
 import {
+  CreateScreenCastBridgeDto,
   CreateScreenCastMonitorDto,
   CreateScreenCastPlaylistDto,
   CreateScreenCastPlaylistItemDto,
   CreateScreenCastScheduleOverrideDto,
+  ScreenCastBlackoutDto,
+  ScreenCastPowerDto,
+  ScreenCastReloadDto,
+  UpdateScreenCastMonitorControlDto,
   UpdateScreenCastMonitorDto,
   UpdateScreenCastPlaylistDto,
   UpdateScreenCastPlaylistItemDto,
@@ -341,6 +346,107 @@ export class ScreenCastController {
     const result = await this.service.deleteMonitor(id);
     this.gateway.forgetPlaybackStatus(monitor.screenKey);
     return result;
+  }
+
+  @Patch('monitors/:id/control')
+  @RequireModule(AppModule.screen_cast)
+  async updateMonitorControl(
+    @Param('id') id: string,
+    @Body() body: UpdateScreenCastMonitorControlDto,
+  ) {
+    const monitor = await this.service.updateMonitorControl(id, body);
+    return this.withLivePresence(monitor);
+  }
+
+  @Post('monitors/:id/blackout')
+  @RequireModule(AppModule.screen_cast)
+  async setMonitorBlackout(
+    @Param('id') id: string,
+    @Body() body: ScreenCastBlackoutDto,
+  ) {
+    const monitor = await this.service.setBlackoutDesired(id, body.enabled);
+    await this.gateway.emitBlackout(monitor.screenKey, body.enabled);
+    return this.withLivePresence(monitor);
+  }
+
+  @Post('monitors/:id/reload')
+  @RequireModule(AppModule.screen_cast)
+  async reloadMonitor(
+    @Param('id') id: string,
+    @Body() body: ScreenCastReloadDto,
+  ) {
+    const monitor = await this.service.getMonitor(id);
+    await this.gateway.emitReload(monitor.screenKey, body?.hard);
+    return { ok: true, screenKey: monitor.screenKey };
+  }
+
+  @Post('monitors/:id/power')
+  @RequireModule(AppModule.screen_cast)
+  async powerMonitor(
+    @Param('id') id: string,
+    @Body() body: ScreenCastPowerDto,
+  ) {
+    const resolved = await this.service.resolvePowerCommand(id, body.action);
+    if (resolved.kind === 'TOKEN_REQUIRED') {
+      return {
+        ok: false,
+        result: 'TOKEN_REQUIRED' as const,
+        message: 'Vincula la TV antes de apagar (CONSUMER_WS)',
+      };
+    }
+    if (!this.gateway.isBridgeOnline(resolved.bridgeId)) {
+      throw new BadRequestException('Puente LAN desconectado');
+    }
+    const emitted = this.gateway.emitPowerToBridge(
+      resolved.bridgeId,
+      resolved.payload,
+    );
+    return {
+      ok: emitted,
+      result: 'SENT' as const,
+      powerState: body.action === 'OFF' ? 'POWERING_OFF' : 'POWERING_ON',
+    };
+  }
+
+  @Post('monitors/:id/link-tv')
+  @RequireModule(AppModule.screen_cast)
+  async linkTv(@Param('id') id: string) {
+    const pair = await this.service.beginPairTv(id);
+    if (!this.gateway.isBridgeOnline(pair.bridgeId)) {
+      throw new BadRequestException('Puente LAN desconectado');
+    }
+    const emitted = this.gateway.emitPairTv(pair.bridgeId, pair.payload);
+    return {
+      ok: emitted,
+      timeoutMs: pair.payload.timeoutMs,
+      message: 'Acepta el permiso en el televisor ahora',
+    };
+  }
+
+  // --- Bridges ---
+
+  @Get('bridges')
+  @RequireModule(AppModule.screen_cast)
+  listBridges() {
+    return this.service.listBridges((id) => this.gateway.isBridgeOnline(id));
+  }
+
+  @Post('bridges')
+  @RequireModule(AppModule.screen_cast)
+  createBridge(@Body() body: CreateScreenCastBridgeDto) {
+    return this.service.createBridge(body);
+  }
+
+  @Post('bridges/:id/rotate-secret')
+  @RequireModule(AppModule.screen_cast)
+  rotateBridgeSecret(@Param('id') id: string) {
+    return this.service.rotateBridgeSecret(id);
+  }
+
+  @Delete('bridges/:id')
+  @RequireModule(AppModule.screen_cast)
+  deleteBridge(@Param('id') id: string) {
+    return this.service.deleteBridge(id);
   }
 
   // --- Schedule overrides ---

@@ -965,6 +965,32 @@ export interface ScreenCastPlaybackErrorDto {
   since: string;
 }
 
+export type ScreenCastPowerState =
+  | 'UNKNOWN'
+  | 'ON'
+  | 'SOFT_OFF'
+  | 'POWERING_OFF'
+  | 'OFF'
+  | 'POWERING_ON';
+
+export type ScreenCastControlProtocol = 'NONE' | 'MDC' | 'CONSUMER_WS';
+
+export interface ScreenCastBridgeDto {
+  id: string;
+  name: string;
+  siteKey: string;
+  lastSeenAt: string | null;
+  online: boolean;
+  monitorCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One-time plaintext secret returned only on create / rotate. */
+export interface ScreenCastBridgeSecretDto extends ScreenCastBridgeDto {
+  bridgeSecret: string;
+}
+
 export interface ScreenCastMonitorDto {
   id: string;
   screenKey: string;
@@ -989,8 +1015,34 @@ export interface ScreenCastMonitorDto {
   playbackTotal?: number | null;
   lastError?: string | null;
   lastErrorDetail?: ScreenCastPlaybackErrorDto | null;
+  /** Hardware / control (fase 2). */
+  deviceModel?: string | null;
+  deviceFirmware?: string | null;
+  lanIp?: string | null;
+  macAddress?: string | null;
+  isTizenShell?: boolean;
+  lastTelemetryAt?: string | null;
+  /** Desired soft blackout (modo noche). */
+  blackout?: boolean;
+  /** Last ack from player for desired blackout. */
+  blackoutAcked?: boolean;
+  blackoutAckAt?: string | null;
+  powerState?: ScreenCastPowerState;
+  controlProtocol?: ScreenCastControlProtocol;
+  hasControlAuthToken?: boolean;
+  bridgeId?: string | null;
+  bridgeOnline?: boolean;
+  bridgeName?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ScreenCastPlayerTelemetryDto {
+  model?: string | null;
+  firmware?: string | null;
+  ip?: string | null;
+  mac?: string | null;
+  isTizenShell?: boolean;
 }
 
 export interface ScreenCastScheduleOverrideDto {

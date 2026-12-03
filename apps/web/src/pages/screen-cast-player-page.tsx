@@ -34,6 +34,10 @@ import {
 import { KioskDebugHud } from '@/components/screen-cast-debug-hud';
 import { BrandLoading } from '@/modules/petal-spinner';
 import {
+  initTizenHardware,
+  type ScreenCastTelemetry,
+} from '@/lib/screen-cast-tizen';
+import {
   CLIENT_GO_FALLBACK_MS,
   DRIFT_INTERVAL_MS,
   VIDEO_END_GRACE_MS,
@@ -266,6 +270,7 @@ type JoinAck = {
   error?: string;
   serverNow?: number;
   clock?: PlaylistClock | null;
+  blackout?: boolean;
 };
 
 function configMatches(
@@ -315,7 +320,10 @@ export function ScreenCastPlayerPage() {
   const [imageRetry, setImageRetry] = useState(0);
   const imageRetryTimerRef = useRef<number | null>(null);
   const [kenBurnsAnim, setKenBurnsAnim] = useState<KenBurnsAnim | null>(null);
+  const [blackout, setBlackout] = useState(false);
   const crossfadeClearRef = useRef<number | null>(null);
+  const telemetryRef = useRef<ScreenCastTelemetry | null>(null);
+  const blackoutRef = useRef(false);
 
   const timerRef = useRef<number | null>(null);
   const heartbeatRef = useRef<number | null>(null);
@@ -771,9 +779,29 @@ export function ScreenCastPlayerPage() {
    * churn in `config`, `index` or `playbackGen` can ever reach it — a
    * disconnect on every slot change is exactly the storm we are chasing.
    */
+  const applyBlackout = useCallback((enabled: boolean) => {
+    blackoutRef.current = enabled;
+    setBlackout(enabled);
+    const video = videoRef.current;
+    if (video) {
+      try {
+        video.muted = true;
+        if (enabled) video.pause();
+        else if (!video.ended) void video.play().catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+    }
+    const socket = socketRef.current;
+    if (socket?.connected && screenKey) {
+      socket.emit('player:blackout-ack', { screenKey, enabled });
+    }
+  }, [screenKey]);
+
   const socketHandlersRef = useRef({
     applyClockOffset,
     applyGo,
+    applyBlackout,
     clearSync,
     handleSync,
     kioskToast,
@@ -783,12 +811,29 @@ export function ScreenCastPlayerPage() {
     socketHandlersRef.current = {
       applyClockOffset,
       applyGo,
+      applyBlackout,
       clearSync,
       handleSync,
       kioskToast,
       refreshConfig,
     };
   });
+
+  useEffect(() => {
+    if (!screenKey || isPreview) return;
+    let cancelled = false;
+    void initTizenHardware().then((telemetry) => {
+      if (cancelled) return;
+      telemetryRef.current = telemetry;
+      const socket = socketRef.current;
+      if (socket?.connected) {
+        socket.emit('player:telemetry', { screenKey, ...telemetry });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [screenKey, isPreview]);
 
   useEffect(() => {
     if (!screenKey || isPreview) return;
@@ -871,6 +916,15 @@ export function ScreenCastPlayerPage() {
           }
           socketHandlersRef.current.applyClockOffset(ack.serverNow, sentAt);
           void socketHandlersRef.current.refreshConfig(ack.clock ?? null);
+          if (typeof ack.blackout === 'boolean') {
+            socketHandlersRef.current.applyBlackout(ack.blackout);
+          }
+          if (telemetryRef.current) {
+            socket.emit('player:telemetry', {
+              screenKey,
+              ...telemetryRef.current,
+            });
+          }
         },
       );
     };
@@ -884,6 +938,33 @@ export function ScreenCastPlayerPage() {
       syncTokenRef.current += 1;
       socketHandlersRef.current.clearSync();
       socketHandlersRef.current.kioskToast('Sin sincronización con el servidor', 'warn');
+    });
+
+    socket.on('screen:blackout', (payload: { enabled?: boolean }) => {
+      if (typeof payload?.enabled !== 'boolean') return;
+      socketHandlersRef.current.applyBlackout(payload.enabled);
+      socketHandlersRef.current.kioskToast(
+        payload.enabled ? 'Modo noche' : 'Modo noche desactivado',
+        'ok',
+      );
+    });
+
+    socket.on('screen:reload', (payload: { hard?: boolean }) => {
+      socketHandlersRef.current.kioskToast('Recargando…', 'warn');
+      const hard = !!payload?.hard;
+      window.setTimeout(() => {
+        if (hard) {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('_reload', String(Date.now()));
+            window.location.replace(url.toString());
+            return;
+          } catch {
+            /* fall through */
+          }
+        }
+        window.location.reload();
+      }, 300);
     });
 
     socket.on('playlist:sync', (payload: PlaylistSyncPayload) => {
@@ -940,9 +1021,17 @@ export function ScreenCastPlayerPage() {
       const sentAt = Date.now();
       socket.emit(
         'heartbeat',
-        { screenKey },
+        {
+          screenKey,
+          ...(telemetryRef.current
+            ? { telemetry: telemetryRef.current }
+            : {}),
+        },
         (ack: JoinAck) => {
           socketHandlersRef.current.applyClockOffset(ack?.serverNow, sentAt);
+          if (typeof ack?.blackout === 'boolean' && ack.blackout !== blackoutRef.current) {
+            socketHandlersRef.current.applyBlackout(ack.blackout);
+          }
           if (!ack?.clock?.epochMs) return;
           const active = activeConfigRef.current;
           if (
@@ -1405,7 +1494,7 @@ export function ScreenCastPlayerPage() {
   return (
     <div className="screen-cast-player fixed inset-0 z-100 overflow-hidden bg-black text-white">
       <div
-        className="screen-cast-stage overflow-hidden"
+        className="screen-cast-stage relative overflow-hidden"
         style={stageStyle(
           parseOrientation(config?.orientation), viewportPortrait,
           viewportSize.vw, viewportSize.vh,
@@ -1465,6 +1554,12 @@ export function ScreenCastPlayerPage() {
           <KioskLoader title="Sin contenido asignado" />
         ) : (loading || (!videoVisible && !shownStill)) ? (
           <KioskLoader hint={mediaError?.message} />
+        ) : null}
+        {blackout ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-40 bg-black"
+          />
         ) : null}
         {isDebug && <KioskDebugHud lines={debugLines} />}
         <KioskToastStack toasts={toasts} />

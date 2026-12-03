@@ -1003,21 +1003,70 @@ model ScreenCastPlaylistItem {
   @@unique([playlistId, sortOrder])
 }
 
+enum ScreenCastPowerState {
+  UNKNOWN
+  ON
+  SOFT_OFF
+  POWERING_OFF
+  OFF
+  POWERING_ON
+}
+
+enum ScreenCastControlProtocol {
+  NONE
+  MDC
+  CONSUMER_WS
+}
+
+/// LAN bridge agent for physical power (WoL / MDC / Consumer WS). One per site.
+model ScreenCastBridge {
+  id               String              @id @default(cuid())
+  name             String
+  /// Free-form site label (sede / local); not a FK.
+  siteKey          String
+  bridgeSecretHash String
+  lastSeenAt       DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  monitors         ScreenCastMonitor[]
+
+  @@index([siteKey])
+}
+
 model ScreenCastMonitor {
-  id                String                       @id @default(cuid())
-  screenKey         String                       @unique
-  name              String
-  location          String?
-  photoUrl          String?
-  orientation       ScreenCastOrientation        @default(LANDSCAPE)
-  playlistId        String?
-  playlist          ScreenCastPlaylist?          @relation(fields: [playlistId], references: [id], onDelete: SetNull)
-  lastSeenAt        DateTime?
-  createdAt         DateTime                     @default(now())
-  updatedAt         DateTime                     @updatedAt
-  scheduleOverrides ScreenCastScheduleOverride[]
+  id                   String                     @id @default(cuid())
+  screenKey            String                     @unique
+  name                 String
+  location             String?
+  photoUrl             String?
+  orientation          ScreenCastOrientation      @default(LANDSCAPE)
+  playlistId           String?
+  playlist             ScreenCastPlaylist?        @relation(fields: [playlistId], references: [id], onDelete: SetNull)
+  lastSeenAt           DateTime?
+  /// Hardware inventory from player/Tizen telemetry.
+  deviceModel          String?
+  deviceFirmware       String?
+  lanIp                String?
+  macAddress           String?
+  isTizenShell         Boolean                    @default(false)
+  lastTelemetryAt      DateTime?
+  /// Desired soft blackout (modo noche). Acked separately.
+  blackout             Boolean                    @default(false)
+  blackoutAcked        Boolean                    @default(false)
+  blackoutAckAt        DateTime?
+  powerState           ScreenCastPowerState       @default(UNKNOWN)
+  controlProtocol      ScreenCastControlProtocol  @default(NONE)
+  /// AES-GCM blob for CONSUMER_WS pairing token (never returned in clear).
+  controlAuthTokenEnc  String?
+  hasControlAuthToken  Boolean                    @default(false)
+  bridgeId             String?
+  bridge               ScreenCastBridge?          @relation(fields: [bridgeId], references: [id], onDelete: SetNull)
+  createdAt            DateTime                   @default(now())
+  updatedAt            DateTime                   @updatedAt
+  scheduleOverrides    ScreenCastScheduleOverride[]
 
   @@index([playlistId])
+  @@index([bridgeId])
 }
 
 model ScreenCastScheduleOverride {

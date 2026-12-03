@@ -7,25 +7,37 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   Prisma,
+  ScreenCastControlProtocol,
   ScreenCastMediaType,
   ScreenCastMonitor,
   ScreenCastPlaylist,
   ScreenCastPlaylistItem,
+  ScreenCastPowerState,
 } from '@prisma/client';
 import { createHash } from 'crypto';
 import sharp from 'sharp';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { S3Service } from '../../core/s3/s3.service';
 import {
+  CreateScreenCastBridgeDto,
   CreateScreenCastMonitorDto,
   CreateScreenCastPlaylistDto,
   CreateScreenCastPlaylistItemDto,
   CreateScreenCastScheduleOverrideDto,
+  UpdateScreenCastMonitorControlDto,
   UpdateScreenCastMonitorDto,
   UpdateScreenCastPlaylistDto,
   UpdateScreenCastPlaylistItemDto,
   UpdateScreenCastScheduleOverrideDto,
 } from './dto/screen-cast.dto';
+import {
+  controlCryptoSecret,
+  decryptControlToken,
+  encryptControlToken,
+  generateBridgeSecret,
+  hashBridgeSecret,
+  verifyBridgeSecret,
+} from './screen-cast-control.crypto';
 import {
   isMovUpload,
   isVideoUpload,
@@ -78,6 +90,14 @@ function toJpegFileName(originalName: string): string {
 function toMp4FileName(originalName: string): string {
   const base = originalName.replace(/\.[^.]+$/, '') || 'video';
   return `${base}.mp4`;
+}
+
+function normalizeMac(raw: string): string {
+  const hex = raw.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (hex.length !== 12) {
+    throw new BadRequestException('macAddress inválida');
+  }
+  return hex.match(/.{2}/g)!.join(':');
 }
 
 function isAllowedUpload(mime: string, fileName: string): boolean {
@@ -666,7 +686,10 @@ export class ScreenCastService {
     const at = new Date();
     const rows = await this.prisma.screenCastMonitor.findMany({
       orderBy: { name: 'asc' },
-      include: { playlist: this.monitorPlaylistInclude },
+      include: {
+        playlist: this.monitorPlaylistInclude,
+        bridge: { select: { id: true, name: true, lastSeenAt: true } },
+      },
     });
     const activeByMonitor = await this.activeOverrideDetailsByMonitorId(at);
     return rows.map((row) =>
@@ -677,7 +700,10 @@ export class ScreenCastService {
   async getMonitor(id: string) {
     const row = await this.prisma.screenCastMonitor.findUnique({
       where: { id },
-      include: { playlist: this.monitorPlaylistInclude },
+      include: {
+        playlist: this.monitorPlaylistInclude,
+        bridge: { select: { id: true, name: true, lastSeenAt: true } },
+      },
     });
     if (!row) throw new NotFoundException('Monitor no encontrado');
     const active = await this.activeOverrideDetailsByMonitorId(new Date());
@@ -741,6 +767,423 @@ export class ScreenCastService {
     await this.findMonitor(id);
     await this.prisma.screenCastMonitor.delete({ where: { id } });
     return { ok: true };
+  }
+
+  async updateMonitorControl(id: string, dto: UpdateScreenCastMonitorControlDto) {
+    await this.findMonitor(id);
+    if (dto.bridgeId) {
+      const bridge = await this.prisma.screenCastBridge.findUnique({
+        where: { id: dto.bridgeId },
+      });
+      if (!bridge) throw new NotFoundException('Puente no encontrado');
+    }
+    const row = await this.prisma.screenCastMonitor.update({
+      where: { id },
+      data: {
+        ...(dto.controlProtocol !== undefined
+          ? { controlProtocol: dto.controlProtocol }
+          : {}),
+        ...(dto.bridgeId !== undefined
+          ? { bridgeId: dto.bridgeId || null }
+          : {}),
+        ...(dto.macAddress !== undefined
+          ? {
+              macAddress: dto.macAddress
+                ? normalizeMac(dto.macAddress)
+                : null,
+            }
+          : {}),
+        ...(dto.lanIp !== undefined
+          ? { lanIp: dto.lanIp?.trim() || null }
+          : {}),
+      },
+      include: {
+        playlist: this.monitorPlaylistInclude,
+        bridge: { select: { id: true, name: true, lastSeenAt: true } },
+      },
+    });
+    const active = await this.activeOverrideDetailsByMonitorId(new Date());
+    return this.toMonitorDto(row, active.get(row.id) ?? null);
+  }
+
+  async setBlackoutDesired(id: string, enabled: boolean) {
+    const row = await this.prisma.screenCastMonitor.update({
+      where: { id },
+      data: {
+        blackout: enabled,
+        blackoutAcked: false,
+        ...(enabled
+          ? { powerState: ScreenCastPowerState.SOFT_OFF }
+          : { powerState: ScreenCastPowerState.ON }),
+      },
+      include: {
+        playlist: this.monitorPlaylistInclude,
+        bridge: { select: { id: true, name: true, lastSeenAt: true } },
+      },
+    });
+    return this.toMonitorDto(row, null);
+  }
+
+  async ackBlackout(screenKey: string, enabled: boolean) {
+    const key = screenKey.trim().toLowerCase();
+    await this.prisma.screenCastMonitor.updateMany({
+      where: { screenKey: key, blackout: enabled },
+      data: {
+        blackoutAcked: true,
+        blackoutAckAt: new Date(),
+        powerState: enabled
+          ? ScreenCastPowerState.SOFT_OFF
+          : ScreenCastPowerState.ON,
+      },
+    });
+  }
+
+  async recordTelemetry(
+    screenKey: string,
+    telemetry: {
+      model?: string | null;
+      firmware?: string | null;
+      ip?: string | null;
+      mac?: string | null;
+      isTizenShell?: boolean;
+    },
+  ) {
+    const key = screenKey.trim().toLowerCase();
+    const data: Prisma.ScreenCastMonitorUpdateManyMutationInput = {
+      lastTelemetryAt: new Date(),
+      lastSeenAt: new Date(),
+    };
+    if (telemetry.model != null && String(telemetry.model).trim()) {
+      data.deviceModel = String(telemetry.model).trim().slice(0, 120);
+    }
+    if (telemetry.firmware != null && String(telemetry.firmware).trim()) {
+      data.deviceFirmware = String(telemetry.firmware).trim().slice(0, 120);
+    }
+    if (telemetry.ip != null && String(telemetry.ip).trim()) {
+      data.lanIp = String(telemetry.ip).trim().slice(0, 64);
+    }
+    if (telemetry.mac != null && String(telemetry.mac).trim()) {
+      try {
+        data.macAddress = normalizeMac(String(telemetry.mac));
+      } catch {
+        /* ignore bad MAC from device */
+      }
+    }
+    if (typeof telemetry.isTizenShell === 'boolean') {
+      data.isTizenShell = telemetry.isTizenShell;
+    }
+    // Presence implies ON unless we are mid power-off / soft off desired.
+    const monitor = await this.prisma.screenCastMonitor.findUnique({
+      where: { screenKey: key },
+      select: { powerState: true, blackout: true },
+    });
+    if (monitor) {
+      if (
+        monitor.powerState === ScreenCastPowerState.POWERING_ON ||
+        monitor.powerState === ScreenCastPowerState.OFF ||
+        monitor.powerState === ScreenCastPowerState.UNKNOWN
+      ) {
+        data.powerState = monitor.blackout
+          ? ScreenCastPowerState.SOFT_OFF
+          : ScreenCastPowerState.ON;
+      } else if (
+        monitor.powerState === ScreenCastPowerState.POWERING_OFF
+      ) {
+        // Ignore residual telemetry during physical power-off.
+      } else if (!monitor.blackout) {
+        data.powerState = ScreenCastPowerState.ON;
+      }
+    }
+    const result = await this.prisma.screenCastMonitor.updateMany({
+      where: { screenKey: key },
+      data,
+    });
+    return { ok: result.count > 0 };
+  }
+
+  async getBlackoutDesired(screenKey: string): Promise<boolean> {
+    const row = await this.prisma.screenCastMonitor.findUnique({
+      where: { screenKey: screenKey.trim().toLowerCase() },
+      select: { blackout: true },
+    });
+    return !!row?.blackout;
+  }
+
+  // --- Bridges (fase 2b) ---
+
+  private cryptoSecret(): string {
+    return controlCryptoSecret(
+      this.config.get<string>('SCREEN_CAST_CONTROL_SECRET'),
+      this.config.getOrThrow<string>('JWT_SECRET'),
+    );
+  }
+
+  async listBridges(isBridgeOnline: (id: string) => boolean) {
+    const rows = await this.prisma.screenCastBridge.findMany({
+      orderBy: { name: 'asc' },
+      include: { _count: { select: { monitors: true } } },
+    });
+    return rows.map((row) => this.toBridgeDto(row, isBridgeOnline(row.id)));
+  }
+
+  async createBridge(dto: CreateScreenCastBridgeDto) {
+    const bridgeSecret = generateBridgeSecret();
+    const row = await this.prisma.screenCastBridge.create({
+      data: {
+        name: dto.name.trim(),
+        siteKey: dto.siteKey.trim().toLowerCase(),
+        bridgeSecretHash: hashBridgeSecret(bridgeSecret),
+      },
+      include: { _count: { select: { monitors: true } } },
+    });
+    return {
+      ...this.toBridgeDto(row, false),
+      bridgeSecret,
+    };
+  }
+
+  async rotateBridgeSecret(id: string) {
+    await this.findBridge(id);
+    const bridgeSecret = generateBridgeSecret();
+    const row = await this.prisma.screenCastBridge.update({
+      where: { id },
+      data: { bridgeSecretHash: hashBridgeSecret(bridgeSecret) },
+      include: { _count: { select: { monitors: true } } },
+    });
+    return {
+      ...this.toBridgeDto(row, false),
+      bridgeSecret,
+    };
+  }
+
+  async deleteBridge(id: string) {
+    await this.findBridge(id);
+    await this.prisma.screenCastBridge.delete({ where: { id } });
+    return { ok: true };
+  }
+
+  async authenticateBridge(bridgeId: string, secret: string) {
+    const bridge = await this.prisma.screenCastBridge.findUnique({
+      where: { id: bridgeId },
+    });
+    if (!bridge || !verifyBridgeSecret(secret, bridge.bridgeSecretHash)) {
+      return null;
+    }
+    await this.prisma.screenCastBridge.update({
+      where: { id: bridgeId },
+      data: { lastSeenAt: new Date() },
+    });
+    return bridge;
+  }
+
+  async touchBridge(bridgeId: string) {
+    await this.prisma.screenCastBridge.updateMany({
+      where: { id: bridgeId },
+      data: { lastSeenAt: new Date() },
+    });
+  }
+
+  async resolvePowerCommand(monitorId: string, action: 'ON' | 'OFF') {
+    const monitor = await this.prisma.screenCastMonitor.findUnique({
+      where: { id: monitorId },
+      include: { bridge: true },
+    });
+    if (!monitor) throw new NotFoundException('Monitor no encontrado');
+    if (!monitor.bridgeId || !monitor.bridge) {
+      throw new BadRequestException('Monitor sin puente LAN configurado');
+    }
+    if (monitor.controlProtocol === ScreenCastControlProtocol.NONE) {
+      throw new BadRequestException('Protocolo de control no configurado');
+    }
+    if (!monitor.macAddress && action === 'ON') {
+      throw new BadRequestException('MAC requerida para Wake-on-LAN');
+    }
+    if (!monitor.lanIp && action === 'OFF') {
+      throw new BadRequestException('IP LAN requerida para apagado');
+    }
+    if (
+      action === 'OFF' &&
+      monitor.controlProtocol === ScreenCastControlProtocol.CONSUMER_WS &&
+      !monitor.hasControlAuthToken
+    ) {
+      return {
+        kind: 'TOKEN_REQUIRED' as const,
+        monitor,
+      };
+    }
+    if (
+      monitor.powerState === ScreenCastPowerState.POWERING_OFF &&
+      action === 'OFF'
+    ) {
+      throw new BadRequestException('Apagado ya en curso');
+    }
+    if (
+      monitor.powerState === ScreenCastPowerState.POWERING_ON &&
+      action === 'ON'
+    ) {
+      throw new BadRequestException('Encendido ya en curso');
+    }
+    if (monitor.powerState === ScreenCastPowerState.OFF && action === 'OFF') {
+      throw new BadRequestException('Monitor ya apagado');
+    }
+
+    let token: string | undefined;
+    if (
+      monitor.controlProtocol === ScreenCastControlProtocol.CONSUMER_WS &&
+      monitor.controlAuthTokenEnc
+    ) {
+      token = decryptControlToken(
+        monitor.controlAuthTokenEnc,
+        this.cryptoSecret(),
+      );
+    }
+
+    await this.prisma.screenCastMonitor.update({
+      where: { id: monitorId },
+      data: {
+        powerState:
+          action === 'OFF'
+            ? ScreenCastPowerState.POWERING_OFF
+            : ScreenCastPowerState.POWERING_ON,
+      },
+    });
+
+    return {
+      kind: 'EMIT' as const,
+      bridgeId: monitor.bridgeId,
+      payload: {
+        monitorId: monitor.id,
+        action,
+        mac: monitor.macAddress,
+        ip: monitor.lanIp,
+        protocol: monitor.controlProtocol,
+        token,
+      },
+    };
+  }
+
+  async applyPowerAck(input: {
+    monitorId: string;
+    action: 'ON' | 'OFF';
+    result: 'SENT' | 'FAILED' | 'TOKEN_REQUIRED';
+    detail?: string;
+  }) {
+    const monitor = await this.prisma.screenCastMonitor.findUnique({
+      where: { id: input.monitorId },
+    });
+    if (!monitor) return null;
+
+    if (input.result === 'TOKEN_REQUIRED') {
+      await this.prisma.screenCastMonitor.update({
+        where: { id: input.monitorId },
+        data: {
+          hasControlAuthToken: false,
+          controlAuthTokenEnc: null,
+          powerState: ScreenCastPowerState.ON,
+        },
+      });
+      return { ok: true, powerState: ScreenCastPowerState.ON };
+    }
+
+    if (input.result === 'FAILED') {
+      const rollback =
+        input.action === 'OFF'
+          ? ScreenCastPowerState.ON
+          : ScreenCastPowerState.OFF;
+      await this.prisma.screenCastMonitor.update({
+        where: { id: input.monitorId },
+        data: { powerState: rollback },
+      });
+      return { ok: false, powerState: rollback, detail: input.detail };
+    }
+
+    // SENT
+    const next =
+      input.action === 'OFF'
+        ? ScreenCastPowerState.OFF
+        : ScreenCastPowerState.POWERING_ON;
+    await this.prisma.screenCastMonitor.update({
+      where: { id: input.monitorId },
+      data: { powerState: next },
+    });
+    return { ok: true, powerState: next };
+  }
+
+  async beginPairTv(monitorId: string) {
+    const monitor = await this.prisma.screenCastMonitor.findUnique({
+      where: { id: monitorId },
+      include: { bridge: true },
+    });
+    if (!monitor) throw new NotFoundException('Monitor no encontrado');
+    if (!monitor.bridgeId) {
+      throw new BadRequestException('Monitor sin puente LAN');
+    }
+    if (monitor.controlProtocol !== ScreenCastControlProtocol.CONSUMER_WS) {
+      throw new BadRequestException(
+        'Vincular TV solo aplica a protocolo CONSUMER_WS',
+      );
+    }
+    if (!monitor.lanIp) {
+      throw new BadRequestException('IP LAN requerida para vincular');
+    }
+    return {
+      bridgeId: monitor.bridgeId,
+      payload: {
+        monitorId: monitor.id,
+        ip: monitor.lanIp,
+        mac: monitor.macAddress,
+        timeoutMs: 45_000,
+      },
+    };
+  }
+
+  async applyPairAck(input: {
+    monitorId: string;
+    status: 'PAIRED' | 'TIMEOUT' | 'FAILED';
+    token?: string;
+  }) {
+    if (input.status === 'PAIRED' && input.token) {
+      const enc = encryptControlToken(input.token, this.cryptoSecret());
+      await this.prisma.screenCastMonitor.update({
+        where: { id: input.monitorId },
+        data: {
+          controlAuthTokenEnc: enc,
+          hasControlAuthToken: true,
+        },
+      });
+      return { ok: true, status: 'PAIRED' as const };
+    }
+    return { ok: false, status: input.status };
+  }
+
+  private async findBridge(id: string) {
+    const row = await this.prisma.screenCastBridge.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Puente no encontrado');
+    return row;
+  }
+
+  private toBridgeDto(
+    row: {
+      id: string;
+      name: string;
+      siteKey: string;
+      lastSeenAt: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
+      _count?: { monitors: number };
+    },
+    online: boolean,
+  ) {
+    return {
+      id: row.id,
+      name: row.name,
+      siteKey: row.siteKey,
+      lastSeenAt: row.lastSeenAt?.toISOString() ?? null,
+      online,
+      monitorCount: row._count?.monitors ?? 0,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
   }
 
   // --- Schedule overrides ---
@@ -929,6 +1372,11 @@ export class ScreenCastService {
           mediaType: ScreenCastMediaType;
         }>;
       } | null;
+      bridge?: {
+        id: string;
+        name: string;
+        lastSeenAt: Date | null;
+      } | null;
     },
     scheduleActive: {
       endsAt: string;
@@ -937,6 +1385,9 @@ export class ScreenCastService {
     } | null = null,
   ) {
     const preview = row.playlist?.items?.[0];
+    const bridgeSeen = row.bridge?.lastSeenAt?.getTime() ?? 0;
+    const bridgeOnline =
+      !!row.bridge && Date.now() - bridgeSeen < 90_000;
     return {
       id: row.id,
       screenKey: row.screenKey,
@@ -953,6 +1404,21 @@ export class ScreenCastService {
       lastSeenAt: row.lastSeenAt?.toISOString() ?? null,
       // Live Online/Offline comes from WebSocket presence in the controller.
       online: false,
+      deviceModel: row.deviceModel,
+      deviceFirmware: row.deviceFirmware,
+      lanIp: row.lanIp,
+      macAddress: row.macAddress,
+      isTizenShell: row.isTizenShell,
+      lastTelemetryAt: row.lastTelemetryAt?.toISOString() ?? null,
+      blackout: row.blackout,
+      blackoutAcked: row.blackoutAcked,
+      blackoutAckAt: row.blackoutAckAt?.toISOString() ?? null,
+      powerState: row.powerState,
+      controlProtocol: row.controlProtocol,
+      hasControlAuthToken: row.hasControlAuthToken,
+      bridgeId: row.bridgeId,
+      bridgeName: row.bridge?.name ?? null,
+      bridgeOnline,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
