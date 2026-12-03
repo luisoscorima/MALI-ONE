@@ -31,7 +31,9 @@ test('the server owns playlist assignment and rejects delayed ready messages', a
   const client = socket as unknown as Socket;
 
   await gateway.handleJoin(client, { screenKey: 'lobby' });
-  assert.equal(gateway.handleReady(client, { playlistId: 'base', durationsMs: [1_000] }).ok, true);
+  assert.equal((await gateway.handleReady(client, {
+    playlistId: 'base', durationsMs: [1_000],
+  })).ok, true);
   const base = await gateway.handleHeartbeat(client, { screenKey: 'lobby' });
   assert.ok('clock' in base && base.clock);
   assert.equal(base.clock?.playlistId, 'base');
@@ -40,22 +42,75 @@ test('the server owns playlist assignment and rejects delayed ready messages', a
   effectivePlaylist = 'agenda';
   await gateway.catchUpScreen('lobby');
   assert.equal(socket.data.playlistId, 'agenda');
-  assert.equal(gateway.handleReady(client, {
+  assert.equal((await gateway.handleReady(client, {
     screenKey: 'lobby',
     syncId: base.clock.syncId,
     playlistId: 'base',
     durationsMs: [9_000],
-  }).ok, false);
+  })).ok, false);
   assert.equal(socket.data.playlistId, 'agenda');
   assert.ok(rooms.has('playlist:agenda'));
   assert.ok(!rooms.has('playlist:base'));
 
-  assert.equal(gateway.handleReady(client, { playlistId: 'agenda', durationsMs: [2_000] }).ok, true);
+  assert.equal((await gateway.handleReady(client, {
+    playlistId: 'agenda', durationsMs: [2_000],
+  })).ok, true);
   const agenda = await gateway.handleHeartbeat(client, { screenKey: 'lobby' });
   assert.ok('clock' in agenda && agenda.clock);
   assert.equal(agenda.clock?.playlistId, 'agenda');
   assert.notEqual(agenda.clock?.syncId, base.clock.syncId);
   assert.deepEqual(agenda.clock?.durationsMs, [2_000]);
+});
+
+test('the first ready fingerprints its clock so sync-all stays non-destructive', async (t) => {
+  const emitted: Array<{ room: string; event: string; payload: Record<string, unknown> }> = [];
+  const service = {
+    getMonitorPlaylistId: async () => 'lobby-playlist',
+    recordHeartbeat: async () => ({ ok: true }),
+    getScreenPlaylistMap: async () => new Map([['lobby', 'lobby-playlist']]),
+    getPlaylistSignature: async () => 'current-signature',
+    getScreenKeysForPlaylist: async () => ['lobby'],
+  };
+  const rooms = new Set<string>();
+  const socket = {
+    id: 'lobby-socket',
+    rooms,
+    data: {} as { playlistId?: string },
+    async join(room: string) { rooms.add(room); },
+    async leave(room: string) { rooms.delete(room); },
+    emit() {},
+  };
+  const gateway = new ScreenCastGateway(service as unknown as ScreenCastService);
+  t.after(() => gateway.onModuleDestroy());
+  gateway.server = {
+    sockets: new Map([[socket.id, socket]]),
+    to: (room: string) => ({
+      emit(event: string, payload: Record<string, unknown>) {
+        emitted.push({ room, event, payload });
+      },
+    }),
+  } as unknown as Namespace;
+  const client = socket as unknown as Socket;
+
+  await gateway.handleJoin(client, { screenKey: 'lobby' });
+  assert.equal((await gateway.handleReady(client, {
+    playlistId: 'lobby-playlist', durationsMs: [10_000, 24_780],
+  })).ok, true);
+
+  await gateway.restartSync(['lobby'], {
+    catchUpWhenUnchanged: true,
+    reason: 'admin:sync-all',
+  });
+
+  const catchUp = emitted.find((entry) =>
+    entry.event === 'playlist:sync' && entry.payload.catchUp === true,
+  );
+  assert.ok(catchUp);
+  assert.equal(catchUp.room, 'playlist:lobby-playlist');
+  assert.equal(
+    emitted.some((entry) => entry.event === 'play:go'),
+    false,
+  );
 });
 
 test('only a sustained failure on the current item is visible as a playback error', (t) => {

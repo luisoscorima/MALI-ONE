@@ -109,9 +109,16 @@ test('identical source bytes reuse the stored video and proxy link across filena
     get: () => undefined,
     getOrThrow: () => bucket,
   } as unknown as ConfigService;
+  const playlistItems = {
+    aggregate: async () => ({ _max: { sortOrder: null as number | null } }),
+    create: async ({ data }: { data: object }) => data,
+  };
   const prisma = {
     screenCastPlaylist: { findUnique: async () => ({ id: 'playlist' }) },
-    screenCastPlaylistItem: { create: async ({ data }: { data: object }) => data },
+    screenCastPlaylistItem: playlistItems,
+    $transaction: async <T>(fn: (tx: {
+      screenCastPlaylistItem: typeof playlistItems;
+    }) => Promise<T>) => fn({ screenCastPlaylistItem: playlistItems }),
   } as unknown as PrismaService;
   const service = new ScreenCastService(prisma, s3, config);
   // The successful HEAD path must return before trying to decode input bytes.

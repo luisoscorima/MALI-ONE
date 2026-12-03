@@ -45,9 +45,11 @@ import {
   clockSample,
   MAX_CLOCK_RTT_MS,
   positionAt,
+  preloadVideoSrc,
   primeVideoSrc,
   reloadVideoSource,
   resolveDurations,
+  nextVideoItem,
   videoSrcMatches,
   type PlayGoPayload,
   type PlaylistClock,
@@ -1085,6 +1087,18 @@ export function ScreenCastPlayerPage() {
       setIndex(pos.index);
       return;
     }
+    if (item.mediaType !== 'video') {
+      videoPlaybackActiveRef.current = false;
+      setHold(false);
+      setVideoCovered(true);
+      const video = videoRef.current;
+      const upcomingVideo = nextVideoItem(items, index);
+      if (video && upcomingVideo) {
+        preloadVideoSrc(video, mediaSource(upcomingVideo));
+      } else {
+        pauseVideoQuiet(video);
+      }
+    }
     if (pos && pos.waitMs > 0 && item.mediaType !== 'video') {
       timerRef.current = window.setTimeout(() => {
         setPlaybackGen((generation) => generation + 1);
@@ -1115,10 +1129,6 @@ export function ScreenCastPlayerPage() {
     };
 
     if (item.mediaType !== 'video') {
-      videoPlaybackActiveRef.current = false;
-      setHold(false);
-      setVideoCovered(true);
-      pauseVideoQuiet(videoRef.current);
       stillEntryOffsetMsRef.current = pos?.offsetMs ?? 0;
       scheduleAdvance();
       return clearTimer;

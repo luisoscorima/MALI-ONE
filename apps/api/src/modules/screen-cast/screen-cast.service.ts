@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  Prisma,
   ScreenCastMediaType,
   ScreenCastMonitor,
   ScreenCastPlaylist,
@@ -31,6 +32,16 @@ import {
   normalizeVideoToH264Mp4,
   probeVideoDurationMs,
 } from './screen-cast-video.util';
+import { screenCastPlaybackOrder } from './screen-cast-playback-order';
+
+const SCREEN_CAST_ITEM_ORDER: Prisma.ScreenCastPlaylistItemOrderByWithRelationInput[] = [
+  { sortOrder: 'asc' },
+  { id: 'asc' },
+];
+
+function isItemOrderConflict(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+}
 
 const ALLOWED_MIME = new Set([
   'image/jpeg',
@@ -310,7 +321,7 @@ export class ScreenCastService {
           orderBy: { name: 'asc' },
         },
         items: {
-          orderBy: { sortOrder: 'asc' },
+          orderBy: SCREEN_CAST_ITEM_ORDER,
           take: 4,
           select: { mediaUrl: true, mediaType: true },
         },
@@ -330,7 +341,7 @@ export class ScreenCastService {
     const playlist = await this.prisma.screenCastPlaylist.findUnique({
       where: { id },
       include: {
-        items: { orderBy: { sortOrder: 'asc' } },
+        items: { orderBy: SCREEN_CAST_ITEM_ORDER },
         _count: { select: { monitors: true } },
       },
     });
@@ -374,7 +385,7 @@ export class ScreenCastService {
         ...(dto.kenBurns !== undefined ? { kenBurns: dto.kenBurns } : {}),
       },
       include: {
-        items: { orderBy: { sortOrder: 'asc' } },
+        items: { orderBy: SCREEN_CAST_ITEM_ORDER },
         monitors: {
           select: { id: true, name: true, screenKey: true, photoUrl: true },
           orderBy: { name: 'asc' },
@@ -393,7 +404,7 @@ export class ScreenCastService {
   async duplicatePlaylist(id: string) {
     const source = await this.prisma.screenCastPlaylist.findUnique({
       where: { id },
-      include: { items: { orderBy: { sortOrder: 'asc' } } },
+      include: { items: { orderBy: SCREEN_CAST_ITEM_ORDER } },
     });
     if (!source) throw new NotFoundException('Playlist no encontrada');
 
@@ -414,7 +425,7 @@ export class ScreenCastService {
         },
       },
       include: {
-        items: { orderBy: { sortOrder: 'asc' } },
+        items: { orderBy: SCREEN_CAST_ITEM_ORDER },
         _count: { select: { monitors: true, items: true } },
       },
     });
@@ -428,16 +439,31 @@ export class ScreenCastService {
       dto.mediaType,
       dto.durationMs,
     );
-    return this.prisma.screenCastPlaylistItem.create({
-      data: {
-        playlistId,
-        mediaUrl,
-        mediaType: dto.mediaType,
-        durationMs,
-        sortOrder: dto.sortOrder ?? 0,
-        activo: dto.activo ?? true,
-      },
-    });
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const maxOrder = dto.sortOrder === undefined
+          ? await tx.screenCastPlaylistItem.aggregate({
+              where: { playlistId },
+              _max: { sortOrder: true },
+            })
+          : null;
+        return tx.screenCastPlaylistItem.create({
+          data: {
+            playlistId,
+            mediaUrl,
+            mediaType: dto.mediaType,
+            durationMs,
+            sortOrder: dto.sortOrder ?? ((maxOrder?._max.sortOrder ?? -1) + 1),
+            activo: dto.activo ?? true,
+          },
+        });
+      });
+    } catch (error) {
+      if (isItemOrderConflict(error)) {
+        throw new ConflictException('Ya existe un ítem en esa posición');
+      }
+      throw error;
+    }
   }
 
   async updatePlaylistItem(id: string, dto: UpdateScreenCastPlaylistItemDto) {
@@ -450,16 +476,23 @@ export class ScreenCastService {
       mediaType,
       dto.durationMs ?? existing.durationMs,
     );
-    return this.prisma.screenCastPlaylistItem.update({
-      where: { id },
-      data: {
-        ...(dto.mediaUrl !== undefined ? { mediaUrl } : {}),
-        ...(dto.mediaType !== undefined ? { mediaType: dto.mediaType } : {}),
-        durationMs,
-        ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
-        ...(dto.activo !== undefined ? { activo: dto.activo } : {}),
-      },
-    });
+    try {
+      return await this.prisma.screenCastPlaylistItem.update({
+        where: { id },
+        data: {
+          ...(dto.mediaUrl !== undefined ? { mediaUrl } : {}),
+          ...(dto.mediaType !== undefined ? { mediaType: dto.mediaType } : {}),
+          durationMs,
+          ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
+          ...(dto.activo !== undefined ? { activo: dto.activo } : {}),
+        },
+      });
+    } catch (error) {
+      if (isItemOrderConflict(error)) {
+        throw new ConflictException('Ya existe un ítem en esa posición');
+      }
+      throw error;
+    }
   }
 
   async deletePlaylistItem(id: string) {
@@ -503,17 +536,28 @@ export class ScreenCastService {
         throw new BadRequestException('Ítem no pertenece a la playlist');
       }
     }
-    await this.prisma.$transaction(
-      orderedIds.map((id, index) =>
+    const minOrder = items.reduce(
+      (minimum, item) => Math.min(minimum, item.sortOrder),
+      0,
+    );
+    const temporaryStart = minOrder - items.length - 1;
+    await this.prisma.$transaction([
+      ...orderedIds.map((id, index) =>
+        this.prisma.screenCastPlaylistItem.update({
+          where: { id },
+          data: { sortOrder: temporaryStart - index },
+        }),
+      ),
+      ...orderedIds.map((id, index) =>
         this.prisma.screenCastPlaylistItem.update({
           where: { id },
           data: { sortOrder: index },
         }),
       ),
-    );
+    ]);
     return this.prisma.screenCastPlaylistItem.findMany({
       where: { playlistId },
-      orderBy: { sortOrder: 'asc' },
+      orderBy: SCREEN_CAST_ITEM_ORDER,
     });
   }
 
@@ -544,13 +588,13 @@ export class ScreenCastService {
         kenBurns: true,
         items: {
           where: { activo: true },
-          orderBy: { sortOrder: 'asc' },
+          orderBy: SCREEN_CAST_ITEM_ORDER,
           select: { id: true, mediaUrl: true, mediaType: true, durationMs: true },
         },
       },
     });
     if (!playlist) return null;
-    const items = playlist.items
+    const items = screenCastPlaybackOrder(playlist.items)
       .map(
         (item) =>
           `${item.id}:${item.mediaType}:${item.durationMs}:${item.mediaUrl}`,
@@ -820,7 +864,7 @@ export class ScreenCastService {
           include: {
             items: {
               where: { activo: true },
-              orderBy: { sortOrder: 'asc' },
+              orderBy: SCREEN_CAST_ITEM_ORDER,
             },
           },
         })
@@ -842,7 +886,7 @@ export class ScreenCastService {
       kenBurns: playlist?.kenBurns ?? false,
       items: empty
         ? []
-        : playlist!.items.map((item) => ({
+        : screenCastPlaybackOrder(playlist!.items).map((item) => ({
             mediaUrl: item.mediaUrl,
             playbackUrl: this.playbackUrl(item.mediaUrl),
             mediaType: item.mediaType as ScreenCastMediaType,
@@ -868,7 +912,7 @@ export class ScreenCastService {
       name: true,
       items: {
         where: { activo: true },
-        orderBy: { sortOrder: 'asc' as const },
+        orderBy: SCREEN_CAST_ITEM_ORDER,
         take: 1,
         select: { mediaUrl: true, mediaType: true },
       },

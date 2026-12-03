@@ -448,7 +448,7 @@ export class ScreenCastGateway
   }
 
   @SubscribeMessage('ready')
-  handleReady(
+  async handleReady(
     @ConnectedSocket() client: Socket,
     @MessageBody()
     body: {
@@ -499,19 +499,30 @@ export class ScreenCastGateway
       return { ok: true };
     }
 
-    if (clock && durations.length && clock.durationsMs.length === 0) {
-      clock.durationsMs = durations;
+    let liveClock = clock;
+    if (!liveClock || liveClock.signature === null) {
+      const signature = await this.service.getPlaylistSignature(playlistId);
+      // The assignment may have changed while the fingerprint query was in
+      // flight. Never install a clock for a playlist the socket already left.
+      if (this.playlistByScreen.get(key) !== playlistId) return { ok: false };
+      liveClock = this.clocks.get(playlistId);
+      if (!liveClock) {
+        liveClock = {
+          syncId: randomUUID(),
+          epochMs: Date.now(),
+          durationsMs: durations,
+          signature,
+        };
+        this.clocks.set(playlistId, liveClock);
+      } else if (liveClock.signature === null && signature !== null) {
+        liveClock.signature = signature;
+      }
+    }
+    if (durations.length && liveClock.durationsMs.length === 0) {
+      liveClock.durationsMs = durations;
     }
     // Do not emit play:go here — that restarts every screen that reports
     // ready (reconnect, heartbeat race) and causes mid-video seeks.
-    if (!clock) {
-      this.clocks.set(playlistId, {
-        syncId: randomUUID(),
-        epochMs: Date.now(),
-        durationsMs: durations,
-        signature: null,
-      });
-    }
     return { ok: true };
   }
 

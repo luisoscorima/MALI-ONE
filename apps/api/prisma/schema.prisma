@@ -988,7 +988,7 @@ model ScreenCastPlaylistItem {
   sortOrder  Int                 @default(0)
   activo     Boolean             @default(true)
 
-  @@index([playlistId, sortOrder])
+  @@unique([playlistId, sortOrder])
 }
 
 model ScreenCastMonitor {

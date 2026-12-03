@@ -200,3 +200,36 @@ export function reloadVideoSource(video: HTMLVideoElement, url: string) {
   }
   video.src = url;
 }
+
+/**
+ * Load the next clip while a still is visible. Rewind by reloading because
+ * assigning currentTime freezes the Tizen/WebKit player used by the kiosks.
+ */
+export function preloadVideoSrc(video: HTMLVideoElement, url: string) {
+  const needsRewind =
+    videoSrcMatches(video, url) &&
+    (video.ended || video.currentTime > 0.25);
+  if (needsRewind) {
+    prepareKioskVideo(video);
+    reloadVideoSource(video, url);
+  } else {
+    primeVideoSrc(video, url);
+  }
+  try {
+    video.pause();
+  } catch {
+    // Tizen
+  }
+}
+
+/** First video after the current slot, wrapping around the cyclic playlist. */
+export function nextVideoItem(
+  items: ScreenCastPublicItemDto[],
+  currentIndex: number,
+): ScreenCastPublicItemDto | null {
+  for (let offset = 1; offset <= items.length; offset += 1) {
+    const item = items[(currentIndex + offset) % items.length];
+    if (item?.mediaType === 'video') return item;
+  }
+  return null;
+}
