@@ -16,6 +16,9 @@ export function PetalSpinnerCustomizer() {
   const { config, loading, saving, save, setLocal } = useBrandSpinner();
   const [draft, setDraft] = useState<BrandSpinnerConfigDto>(config);
   const [feedback, setFeedback] = useState('');
+  const [previewOrientation, setPreviewOrientation] = useState<'landscape' | 'portrait'>(
+    'landscape',
+  );
 
   useEffect(() => {
     setDraft(config);
@@ -62,45 +65,47 @@ export function PetalSpinnerCustomizer() {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,20rem)]">
-      <section className="rounded-xl border border-border bg-card">
-        <div className="border-b border-border px-4 py-3">
-          <h2 className="text-sm font-medium">Vista previa</h2>
-          <p className="text-xs text-muted-foreground">
-            {loading
-              ? 'Cargando config global…'
-              : 'Landscape y portrait, como en las pantallas reales.'}
-          </p>
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,20rem)] lg:items-stretch">
+      <section className="flex min-h-[36rem] flex-col overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <div>
+            <h2 className="text-sm font-medium">Vista previa</h2>
+            <p className="text-xs text-muted-foreground">
+              {loading ? 'Cargando config global…' : 'Una sola vista a tamaño del panel.'}
+            </p>
+          </div>
+          <div className="flex gap-1" role="group" aria-label="Orientación de vista previa">
+            {(['landscape', 'portrait'] as const).map((orientation) => (
+              <button
+                key={orientation}
+                type="button"
+                aria-pressed={previewOrientation === orientation}
+                onClick={() => setPreviewOrientation(orientation)}
+                className={cn(
+                  'rounded-md border px-2.5 py-1 text-xs capitalize',
+                  previewOrientation === orientation
+                    ? 'border-foreground/40 bg-muted'
+                    : 'border-border hover:bg-muted/50',
+                )}
+              >
+                {orientation}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1.35fr)_minmax(10rem,0.7fr)] sm:items-stretch">
-          <div className="overflow-hidden rounded-lg border border-border">
-            <p className="border-b border-border px-3 py-1.5 text-[11px] uppercase tracking-wide text-muted-foreground">
-              Landscape
-            </p>
-            <BrandLoading
-              className="aspect-video min-h-48 w-full"
-              backdrop={draft.backdrop}
-              spinner={{
-                size: draft.size,
-                color: draft.color,
-                speed: draft.speed,
-              }}
-            />
-          </div>
-          <div className="mx-auto w-full max-w-[14rem] overflow-hidden rounded-lg border border-border sm:mx-0 sm:max-w-none">
-            <p className="border-b border-border px-3 py-1.5 text-[11px] uppercase tracking-wide text-muted-foreground">
-              Portrait
-            </p>
-            <BrandLoading
-              className="aspect-[9/16] min-h-72 w-full"
-              backdrop={draft.backdrop}
-              spinner={{
-                size: draft.size,
-                color: draft.color,
-                speed: draft.speed,
-              }}
-            />
-          </div>
+        <div className="flex min-h-0 flex-1 items-stretch justify-center bg-muted/20">
+          <BrandLoading
+            className={cn(
+              'h-full w-full',
+              previewOrientation === 'portrait' && 'max-w-[min(100%,24rem)]',
+            )}
+            backdrop={draft.backdrop}
+            spinner={{
+              size: draft.size,
+              color: draft.color,
+              speed: draft.speed,
+            }}
+          />
         </div>
       </section>
 
