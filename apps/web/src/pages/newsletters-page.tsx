@@ -21,6 +21,7 @@ import {
 } from '@mali-one/shared';
 import { EmailSendersPanel } from '@/components/email-senders-panel';
 import { NewsletterCampaignsRegistry } from '@/components/newsletter-campaigns-registry';
+import { SesQuotaButton } from '@/components/ses-quota-button';
 import {
   NewsletterEditorChrome,
   NewsletterSubjectMergeButtons,
@@ -391,6 +392,9 @@ export function NewslettersPage() {
           </TabsList>
 
           <TabsContent value="campaigns" className="mt-6">
+            <div className="mb-3 flex justify-end">
+              <SesQuotaButton />
+            </div>
             <NewsletterCampaignsRegistry />
           </TabsContent>
 

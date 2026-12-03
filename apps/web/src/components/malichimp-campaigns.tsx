@@ -42,6 +42,7 @@ import type {
 } from '@mali-one/shared';
 import { AlertBanner, Spinner, TableShellSkeleton } from '@/components/feedback';
 import { IconActionButton } from '@/components/icon-action-button';
+import { SesQuotaButton } from '@/components/ses-quota-button';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
 import { useConfirm } from '@/hooks/use-confirm';
@@ -1839,6 +1840,7 @@ function audienceSelectionPayload() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <SesQuotaButton />
           <Button variant="outline" onClick={() => void load()} aria-label="Actualizar campañas" disabled={refreshing}>
             <RefreshCw className="size-4" aria-hidden /> Actualizar
           </Button>

@@ -165,6 +165,13 @@ export interface MalichimpStatsDto {
   } | null;
 }
 
+export interface EmailDeliveryQuotaDto {
+  used: number;
+  limit: number;
+  remaining: number;
+  measuredAt: string;
+}
+
 export type EmailSenderScope =
   | 'shared'
   | 'malichimp'

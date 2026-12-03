@@ -6,6 +6,7 @@ import { MALICHIMP_ELIGIBLE_CONTACT_SQL } from '../../modules/malichimp/lib/mali
 import { isBackgroundProcess } from '../process-role';
 import { PrismaService } from '../prisma/prisma.service';
 import { applyEmailMergeTags, emailSendNames } from './email-merge-tags';
+import { SES_DAILY_SEND_LIMIT, SES_QUOTA_WINDOW_MS } from './email-delivery-quota.service';
 import { EmailDeliveryService } from './email-delivery.service';
 import { EmailTrackingService } from './email-tracking.service';
 import { replyToWithSendToken } from './malichimp-reply-to';
@@ -13,9 +14,7 @@ import { replyToWithSendToken } from './malichimp-reply-to';
 const BATCH_SIZE = 25;
 const MAX_ATTEMPTS = 3;
 const CLAIM_TTL_MS = 15 * 60 * 1000;
-const MALICHIMP_DAILY_SEND_LIMIT = 53_000;
 const MALICHIMP_MAX_SEND_RATE = 14;
-const SES_QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SES_QUOTA_RETRY_MS = 10 * 60 * 1000;
 
 /** Dispatches persisted snapshots and applies current delivery exclusions. */
@@ -48,7 +47,7 @@ export class EmailCampaignDispatcherService {
     const boundary = await this.prisma.emailSend.findMany({
       where: { sentAt: { gt: new Date(now.getTime() - SES_QUOTA_WINDOW_MS) } },
       orderBy: { sentAt: 'desc' },
-      skip: MALICHIMP_DAILY_SEND_LIMIT - requested,
+      skip: SES_DAILY_SEND_LIMIT - requested,
       take: requested,
       select: { sentAt: true },
     });

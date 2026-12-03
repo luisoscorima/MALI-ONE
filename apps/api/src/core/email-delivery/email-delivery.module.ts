@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { S3Module } from '../s3/s3.module';
 import { EmailDeliveryService } from './email-delivery.service';
+import { EmailDeliveryQuotaService } from './email-delivery-quota.service';
 import { EmailInlineImagesService } from './email-inline-images.service';
 import { SesEventConsumerService } from './ses-event-consumer.service';
 import { SesEventProcessorService } from './ses-event-processor.service';
@@ -17,6 +18,7 @@ import { GmailReplySyncService } from './gmail-reply-sync.service';
   controllers: [EmailDeliveryController, EmailTrackingController],
   providers: [
     EmailDeliveryService,
+    EmailDeliveryQuotaService,
     EmailInlineImagesService,
     EmailSenderService,
     EmailTrackingService,

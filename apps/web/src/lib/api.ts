@@ -397,6 +397,9 @@ export const api = {
   getMalichimpStats: (signal?: AbortSignal) =>
     request<import('@mali-one/shared').MalichimpStatsDto>('/api/malichimp/stats', { signal }),
 
+  getEmailDeliveryQuota: (signal?: AbortSignal) =>
+    request<import('@mali-one/shared').EmailDeliveryQuotaDto>('/api/email-delivery/quota', { signal }),
+
   listEmailSenders: (scope?: import('@mali-one/shared').EmailSenderScope) => {
     const query = scope ? `?scope=${encodeURIComponent(scope)}` : '';
     return request<import('@mali-one/shared').EmailSenderDto[]>(

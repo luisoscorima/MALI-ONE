@@ -26,6 +26,7 @@ import type {
 } from '@mali-one/shared';
 import { AlertBanner, Spinner, TableShellSkeleton } from '@/components/feedback';
 import { IconActionButton } from '@/components/icon-action-button';
+import { SesQuotaButton } from '@/components/ses-quota-button';
 import { useToast } from '@/contexts/toast-context';
 import { useConfirm } from '@/hooks/use-confirm';
 import { api } from '@/lib/api';
@@ -814,7 +815,8 @@ export function WorkspaceInternalCampaigns({
             Cada envío congela el boletín y la audiencia de Workspace por OU.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <SesQuotaButton />
           <Button
             type="button"
             variant="outline"

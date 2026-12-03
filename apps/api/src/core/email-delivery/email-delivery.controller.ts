@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -14,6 +15,7 @@ import { AppModule, NewsletterScope, User, UserRole } from '@prisma/client';
 import type { Request } from 'express';
 import { RequireModule } from '../guards/module.decorator';
 import { Roles } from '../guards/roles.decorator';
+import { EmailDeliveryQuotaService } from './email-delivery-quota.service';
 import { EmailDeliveryService } from './email-delivery.service';
 import {
   ListEmailSendersQueryDto,
@@ -37,6 +39,7 @@ export class EmailDeliveryController {
     private readonly delivery: EmailDeliveryService,
     private readonly events: SesEventConsumerService,
     private readonly senders: EmailSenderService,
+    private readonly quota: EmailDeliveryQuotaService,
   ) {}
 
   @Get('status')
@@ -46,6 +49,13 @@ export class EmailDeliveryController {
       delivery: this.delivery.status,
       events: this.events.status,
     };
+  }
+
+  @Get('quota')
+  @Header('Cache-Control', 'private, no-store')
+  @RequireModule(AppModule.malichimp, AppModule.email_hub, AppModule.google_workspace)
+  quotaEstimate() {
+    return this.quota.estimate();
   }
 
   /**
