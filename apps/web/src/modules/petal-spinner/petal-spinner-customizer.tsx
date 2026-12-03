@@ -63,22 +63,45 @@ export function PetalSpinnerCustomizer() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,20rem)]">
-      <section className="overflow-hidden rounded-xl border border-border bg-card">
+      <section className="rounded-xl border border-border bg-card">
         <div className="border-b border-border px-4 py-3">
           <h2 className="text-sm font-medium">Vista previa</h2>
           <p className="text-xs text-muted-foreground">
-            {loading ? 'Cargando config global…' : 'Así se verá en app y screen cast.'}
+            {loading
+              ? 'Cargando config global…'
+              : 'Landscape y portrait, como en las pantallas reales.'}
           </p>
         </div>
-        <BrandLoading
-          className="h-80"
-          backdrop={draft.backdrop}
-          spinner={{
-            size: draft.size,
-            color: draft.color,
-            speed: draft.speed,
-          }}
-        />
+        <div className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1.35fr)_minmax(10rem,0.7fr)] sm:items-stretch">
+          <div className="overflow-hidden rounded-lg border border-border">
+            <p className="border-b border-border px-3 py-1.5 text-[11px] uppercase tracking-wide text-muted-foreground">
+              Landscape
+            </p>
+            <BrandLoading
+              className="aspect-video min-h-48 w-full"
+              backdrop={draft.backdrop}
+              spinner={{
+                size: draft.size,
+                color: draft.color,
+                speed: draft.speed,
+              }}
+            />
+          </div>
+          <div className="mx-auto w-full max-w-[14rem] overflow-hidden rounded-lg border border-border sm:mx-0 sm:max-w-none">
+            <p className="border-b border-border px-3 py-1.5 text-[11px] uppercase tracking-wide text-muted-foreground">
+              Portrait
+            </p>
+            <BrandLoading
+              className="aspect-[9/16] min-h-72 w-full"
+              backdrop={draft.backdrop}
+              spinner={{
+                size: draft.size,
+                color: draft.color,
+                speed: draft.speed,
+              }}
+            />
+          </div>
+        </div>
       </section>
 
       <section className="rounded-xl border border-border bg-card p-4">
