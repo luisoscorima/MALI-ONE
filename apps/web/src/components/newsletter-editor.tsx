@@ -14,6 +14,8 @@ import {
   NEWSLETTER_BRAND_LABELS,
   buildNewsletterBrandFooter,
   buildNewsletterBrandHeader,
+  convertNewsletterParagraphsInDesignJson,
+  markNewsletterHtmlParagraphsAsText,
   newsletterCopyrightLine,
   wrapNewsletterWithBrandChrome,
 } from '@mali-one/shared';
@@ -757,14 +759,15 @@ function loadInitialContent(
 ) {
   if (designJson?.trim()) {
     try {
-      editor.loadProjectData(JSON.parse(designJson) as object);
+      const converted = convertNewsletterParagraphsInDesignJson(designJson);
+      editor.loadProjectData(JSON.parse(converted.value) as object);
       return;
     } catch {
       // fall through to HTML
     }
   }
   if (html?.trim()) {
-    editor.setComponents(html);
+    editor.setComponents(markNewsletterHtmlParagraphsAsText(html).value);
     return;
   }
   if (brand) {

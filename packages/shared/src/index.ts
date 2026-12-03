@@ -13,6 +13,11 @@ export {
   wrapNewsletterWithBrandChrome,
 } from './newsletter-brand';
 export type { NewsletterBrand, NewsletterBrandAssets };
+export {
+  convertNewsletterParagraphsInDesignJson,
+  markNewsletterHtmlParagraphsAsText,
+} from './newsletter-paragraph-components';
+export type { NewsletterParagraphConversion } from './newsletter-paragraph-components';
 
 export type UserRole = 'admin' | 'operator';
 
