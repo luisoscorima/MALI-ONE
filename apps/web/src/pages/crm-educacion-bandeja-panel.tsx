@@ -15,9 +15,18 @@ type Ficha = Awaited<ReturnType<typeof api.getCrmEducationBandejaFicha>>;
 const PAGE_SIZE = 25;
 
 const STAGE_OPTIONS = [
-  'por_contactar', 'contactado', 'evaluando', 'promesa', 'venta_exitosa',
-  'no_contesta', 'no_interesado', 'perdido',
+  ['por_contactar', 'Por contactar'],
+  ['esperando_respuesta', 'Esperando respuesta'],
+  ['en_conversacion', 'En conversación'],
+  ['promesa_de_pago', 'Promesa de pago'],
+  ['no_interesado', 'No interesado (cerrar ciclo)'],
+  ['sin_respuesta', 'Sin respuesta (cerrar ciclo)'],
+  ['inactividad', 'Inactividad (cerrar ciclo)'],
 ] as const;
+const STAGE_ALIASES: Record<string, string> = {
+  contactado: 'esperando_respuesta', evaluando: 'en_conversacion', promesa: 'promesa_de_pago',
+  no_contesta: 'sin_respuesta', perdido: 'inactividad',
+};
 
 function formatWhen(value: string) {
   return new Date(value).toLocaleString('es-PE', { timeZone: 'America/Lima' });
@@ -115,7 +124,8 @@ export function CrmEducacionBandejaPanel({
           advisor_email?: string | null;
           interest_course?: string | null;
         } | null;
-        setStageDraft(opp?.stage_slug ?? '');
+        const stage = opp?.stage_slug ?? '';
+        setStageDraft(STAGE_ALIASES[stage] ?? stage);
         setAdvisorDraft(opp?.advisor_email ?? '');
         setInterestDraft(opp?.interest_course ?? '');
       })
@@ -325,10 +335,13 @@ export function CrmEducacionBandejaPanel({
                         <div className="space-y-1">
                           <Label>Etapa comercial (ONE)</Label>
                           <Select value={stageDraft || 'por_contactar'} onValueChange={setStageDraft}>
-                            <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
+                            <SelectTrigger aria-label="Etapa comercial" className="w-48"><SelectValue /></SelectTrigger>
                             <SelectContent>
-                              {STAGE_OPTIONS.map((slug) => (
-                                <SelectItem key={slug} value={slug}>{slug}</SelectItem>
+                              {stageDraft && !STAGE_OPTIONS.some(([slug]) => slug === stageDraft) && (
+                                <SelectItem value={stageDraft} disabled>{stageDraft === 'venta_exitosa' ? 'Venta exitosa' : stageDraft}</SelectItem>
+                              )}
+                              {STAGE_OPTIONS.map(([slug, label]) => (
+                                <SelectItem key={slug} value={slug}>{label}</SelectItem>
                               ))}
                             </SelectContent>
                           </Select>

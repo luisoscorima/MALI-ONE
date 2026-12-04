@@ -257,15 +257,24 @@ export class ProspectiaIngestService {
 
     /** Solo contacto Prospectia = sin conversación Chatwoot. No mira mali-whatsapp. */
     const hasProspectiaChat = Boolean(conversation?.id);
-    const opportunityData = {
+    const conversationId = conversation?.id;
+    const linkedConversation = typeof conversationId === 'number' && Number.isInteger(conversationId)
+      && conversationId > 0 && conversationId <= 2147483647 ? conversationId : null;
+    const channelData = {
+      prospectiaStatus: enrichment.prospectiaStatus,
+      leadScore: enrichment.leadScore,
+      sourceLabel: prospectiaSourceLabel({
+        fromMeta: enrichment.fromMeta,
+        interestCourse: enrichment.interestCourse,
+        inboxLabel: enrichment.inbox?.label ?? null,
+      }),
+      payload,
+    };
+    const initialCommercialData = {
       category: enrichment.category,
       stageSlug: enrichment.stageSlug,
       advisorEmail: enrichment.advisorEmail,
-      prospectiaStatus: enrichment.prospectiaStatus,
       interestCourse: enrichment.interestCourse,
-      leadScore: enrichment.leadScore,
-      cameWithInbound: hasProspectiaChat,
-      lastInteractionAt,
       // venta_exitosa_* histórica = comprobante enviado → Pago reportado (no cierra).
       ...(enrichment.paymentReportedOnly
         ? {
@@ -281,34 +290,34 @@ export class ProspectiaIngestService {
               closeReason: 'venta_exitosa',
             }
           : {}),
-      sourceLabel: prospectiaSourceLabel({
-        fromMeta: enrichment.fromMeta,
-        interestCourse: enrichment.interestCourse,
-        inboxLabel: enrichment.inbox?.label ?? null,
-      }),
-      payload,
     };
 
     if (existing) {
-      await this.prisma.educacionPerson.update({
-        where: { id: existing.personId },
-        data: {
-          phone: phone ?? existing.person.phone,
-          email: email ?? existing.person.email,
-          name: name ?? existing.person.name,
-          lastName: lastName ?? existing.person.lastName,
-          prospectiaContactId: externalId,
-          phones: mergePhonesJson(existing.person.phones, phone),
-        },
-      });
-      await this.prisma.educacionOpportunity.update({
-        where: { id: existing.id },
-        data: {
-          ...opportunityData,
-          // Prospectia ya escribe en ONE; no dual-write con WA.
-          commercialAuthority: 'one',
-        },
-      });
+      await this.prisma.$transaction([
+        this.prisma.educacionPerson.update({
+          where: { id: existing.personId },
+          data: {
+            phone: phone ?? existing.person.phone,
+            email: email ?? existing.person.email,
+            name: name ?? existing.person.name,
+            lastName: lastName ?? existing.person.lastName,
+            prospectiaContactId: externalId,
+            phones: mergePhonesJson(existing.person.phones, phone),
+          },
+        }),
+        this.prisma.educacionOpportunity.update({
+          where: { id: existing.id },
+          data: { ...channelData, ...(hasProspectiaChat ? { cameWithInbound: true } : {}) },
+        }),
+        this.prisma.educacionOpportunity.updateMany({
+          where: { id: existing.id, OR: [{ lastInteractionAt: null }, { lastInteractionAt: { lt: lastInteractionAt } }] },
+          data: { lastInteractionAt },
+        }),
+        ...(linkedConversation ? [this.prisma.educacionOpportunity.updateMany({
+          where: { id: existing.id, prospectiaConversationId: null },
+          data: { prospectiaConversationId: linkedConversation },
+        })] : []),
+      ]);
       return 'updated';
     }
 
@@ -325,7 +334,11 @@ export class ProspectiaIngestService {
         channel: CHANNEL,
         externalId,
         commercialAuthority: 'one',
-        ...opportunityData,
+        ...channelData,
+        ...initialCommercialData,
+        prospectiaConversationId: linkedConversation,
+        cameWithInbound: hasProspectiaChat,
+        lastInteractionAt,
       },
     });
     return 'created';

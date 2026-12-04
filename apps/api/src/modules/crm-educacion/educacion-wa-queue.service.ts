@@ -1,0 +1,49 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { WhatsappCrmClientService, type WaEducationQueueCycle } from '../crm/whatsapp-crm-client.service';
+
+type Snapshot = { rows: WaEducationQueueCycle[]; status: 'ok' | 'stale' | 'unavailable' };
+
+@Injectable()
+export class EducacionWaQueueService {
+  private readonly logger = new Logger(EducacionWaQueueService.name);
+  private last: WaEducationQueueCycle[] | undefined;
+  private expiresAt = 0;
+  private retryAt = 0;
+  private loading?: Promise<Snapshot>;
+
+  constructor(private readonly client: WhatsappCrmClientService) {}
+
+  read(): Promise<Snapshot> {
+    if (this.last && Date.now() < this.expiresAt) return Promise.resolve({ rows: this.last, status: 'ok' });
+    if (!this.client.configured || Date.now() < this.retryAt) return Promise.resolve(this.fallback());
+    this.loading ??= this.refresh().finally(() => { this.loading = undefined; });
+    return this.loading;
+  }
+
+  private fallback(): Snapshot {
+    return this.last ? { rows: this.last, status: 'stale' } : { rows: [], status: 'unavailable' };
+  }
+
+  private async refresh(): Promise<Snapshot> {
+    try {
+      const rows: WaEducationQueueCycle[] = [];
+      let cursor = 0;
+      while (true) {
+        const page = await this.client.fetchEducationQueueSnapshot(cursor);
+        rows.push(...page.items);
+        if (page.next === null) break;
+        if (!Number.isSafeInteger(page.next) || page.next <= cursor) {
+          throw new Error('Cursor de ciclos inválido');
+        }
+        cursor = page.next;
+      }
+      this.last = rows;
+      this.expiresAt = Date.now() + 90_000;
+      return { rows, status: 'ok' };
+    } catch (cause) {
+      this.logger.warn(`Cola de WhatsApp no disponible: ${cause instanceof Error ? cause.message : String(cause)}`);
+      this.retryAt = Date.now() + 15_000;
+      return this.fallback();
+    }
+  }
+}

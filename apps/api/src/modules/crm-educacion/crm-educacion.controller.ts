@@ -467,12 +467,16 @@ export class CrmEducacionController {
   }
 
   @Patch('opportunities/:id')
-  patchOpportunity(@Param('id') id: string, @Body() body: PatchOpportunityBody) {
+  patchOpportunity(@Param('id') id: string, @Body() body: PatchOpportunityBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
     return this.opportunities.patchCommercial(id, {
       stageSlug: body.stage_slug,
       advisorEmail: body.advisor_email,
       interestCourse: body.interest_course,
       close: body.close,
+    }, {
+      actorEmail: educacionActorEmail(user),
+      isCoordinator: isEducacionCoordinator(user),
     });
   }
 
@@ -672,9 +676,14 @@ export class CrmEducacionController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('view') view?: string,
+    @Query('advisor') advisor?: string,
+    @Query('q') query?: string,
+    @Query('task') task?: string,
+    @Query('cycle_state') cycleState?: string,
+    @Query('system') system?: string,
     @Req() req?: Request,
   ) {
-    const allowed = ['unassigned', 'all_open', 'overdue', 'my_pending', 'my_cycles'] as const;
+    const allowed = ['unassigned', 'all_open', 'all_cycles', 'closed', 'overdue', 'my_pending', 'my_cycles'] as const;
     const selected = (allowed as readonly string[]).includes(String(view ?? ''))
       ? (view as (typeof allowed)[number])
       : 'unassigned';
@@ -684,9 +693,19 @@ export class CrmEducacionController {
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
       view: selected,
+      advisorEmail: advisor,
+      query,
+      task: task === 'registered' || task === 'review' || task === 'overdue' ? task : undefined,
+      cycleState: cycleState === 'open' || cycleState === 'closed' ? cycleState : undefined,
+      system: system === 'one' || system === 'wa' ? system : undefined,
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
     });
+  }
+
+  @Get('queue/advisors')
+  listQueueAdvisors() {
+    return this.cycleService.listQueueAdvisors();
   }
 
   @Get('advisor/pending')

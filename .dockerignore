@@ -12,3 +12,4 @@ secrets
 .cursor
 .vscode
 **/*.tsbuildinfo
+tmp/outputs/

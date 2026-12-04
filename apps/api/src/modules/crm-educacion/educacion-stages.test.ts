@@ -32,6 +32,9 @@ describe('educacion-stages', () => {
     assert.equal(closed.length, 4);
     assert.ok(catalog.stages.some((s) => s.slug === 'promesa_de_pago'));
     assert.ok(catalog.stages.some((s) => s.slug === 'esperando_respuesta'));
+    assert.ok(catalog.stages.every((stage) => stage.description.trim().length > 0));
+    assert.equal(catalog.payment_reported.label, 'Pago reportado');
+    assert.ok(catalog.stages.every((stage) => stage.label !== catalog.payment_reported.label));
   });
 
   it('limaDayKey es YYYY-MM-DD', () => {

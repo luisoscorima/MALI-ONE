@@ -84,3 +84,21 @@ El acceso por Google usa los permisos persistidos de App Users. CRM Educación h
 - Detectar: comparar conteos `EducacionOpportunity` vs ciclos WA; revisar `EducacionChannelEvent.error` y outbox WA `delivered_at IS NULL`.
 - Antes de escrituras ONE nuevas: abortar cutover y mantener `COMMERCIAL_AUTHORITY=wa`.
 - Después: reconciliar IDs (`channel+externalId`, `waCycleId`) antes de reactivar escritor WA; no borrar historia.
+
+## Piloto local por ciclo
+
+El piloto usa un ciclo de WhatsApp vinculado a exactamente una oportunidad abierta y revisada en ONE. Para esa ficha, cambiar etapa o reasignar desde la bandeja guarda en ONE. WhatsApp conserva el chat y su vínculo histórico con el ciclo. El comprobante y la fecha de próxima acción se registran en ONE. Caja confirma la venta exitosa.
+
+- El cambio de estado de la bandeja entra por `PATCH /api/leads/contacts/:contactId/status`. Con un ciclo habilitado en el piloto, WhatsApp convierte el estado local a la etapa de ONE y llama a `PATCH /api/crm-educacion/internal/wa-pilot/:cycleId`.
+- La misma integración lee etapa y titular de ONE para la ficha de WhatsApp. Si la API de ONE falla, la bandeja devuelve un error y la fila comercial histórica permanece protegida. El ajuste de las etiquetas visibles en WhatsApp queda para la lista oficial.
+- Prospectia recibe una copia de la etapa mediante el campo **Etapa en MALI ONE** y conserva sus etiquetas de conversación y **Estados ATC**. El [contrato de la API](../prospectia-contract.md#escritura-de-la-etapa-desde-mali-one) describe el vínculo, la escritura y los reintentos.
+
+El script de ensayo establece `CRM_EDUCACION_ONE_PILOT_CYCLE_IDS` dentro de su propio proceso para probar un ciclo específico. Los archivos de entorno normales prescinden de esa variable. La prueba usa el token interno de CRM Educación y verifica los reintentos y la protección de la fila histórica de WhatsApp mediante la migración `20261204143000_education_one_pilot`.
+
+Para repetir la prueba, compila las dos API y prepara las copias locales. La base `mali_one_crm_test` en el puerto 5433 necesita los ciclos importados. La copia de WhatsApp en el puerto 5435 necesita la migración del piloto. Configura `CRM_IMPORT_ONE_URL` y `CRM_IMPORT_WA_URL` para esas copias y `CRM_PILOT_WA_CHECKOUT` con la ruta del checkout de WhatsApp. El comando se ejecuta desde `apps/api` de ONE.
+
+```bash
+node prisma/scripts/crm-educacion-wa-pilot-test.cjs
+```
+
+La prueba usa temporalmente un vínculo de un ciclo con conversación, restaura la oportunidad original al terminar y elimina sus registros de prueba. Usa la bandeja para las dos operaciones principales y compara las filas antes y después en ambas bases. El ensayo deja pendiente la activación general y el recorrido visual de la demo con el piloto habilitado.

@@ -127,9 +127,6 @@ describe('channel-apply · plantilla e inbound', () => {
     });
     assert.equal((attempts[0] as { resetOnReply?: boolean }).resetOnReply, true);
     assert.equal(outcome.advisor_preserved, 'titular@mali.pe');
-    assert.equal(
-      (updates[0] as { data: { advisorEmail: string } }).data.advisorEmail,
-      'titular@mali.pe',
-    );
+    assert.equal(Object.hasOwn((updates[0] as { data: object }).data, 'advisorEmail'), false);
   });
 });

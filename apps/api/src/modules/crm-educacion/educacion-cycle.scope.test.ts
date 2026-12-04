@@ -2,9 +2,39 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ForbiddenException } from '@nestjs/common';
 import { EducacionCycleService } from './educacion-cycle.service';
+import type { EducacionWaQueueService } from './educacion-wa-queue.service';
 
 describe('listQueue / getCycleDetail · alcance por rol', () => {
-  it('Mi trabajo filtra por titular o responsable de la tarea', async () => {
+  it('combina ambas fuentes, deduplica por vínculo explícito y pagina después de combinar', async () => {
+    const createdAt = new Date('2026-01-01T12:00:00Z');
+    const one = {
+      id: 'one-80', waCycleId: 80, commercialAuthority: 'one', stageSlug: 'por_contactar',
+      createdAt, updatedAt: createdAt, totalCallAttempts: 0, totalMessageAttempts: 0,
+      person: { id: 'p', name: 'Contacto en ONE' },
+    };
+    const waCycle = (id: number, updated_at: string) => ({
+      id, category: 'ca', advisor_email: 'asesor@mali.pe', stage_slug: 'por_contactar',
+      started_at: updated_at, updated_at, closed_at: null,
+    });
+    const prisma = { educacionOpportunity: {
+      count: async () => 1,
+      findMany: async ({ select }: { select?: unknown }) => select ? [{ waCycleId: 80 }] : [one],
+    } };
+    const whatsapp = { read: async () => ({
+      status: 'ok', rows: [waCycle(80, '2026-02-01T12:00:00Z'), waCycle(81, '2026-02-01T12:00:00Z')],
+    }) };
+    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
+    const filters = { view: 'all_cycles' as const, actorEmail: 'asesor@mali.pe', limit: 1 };
+    const first = await service.listQueue(filters);
+    const second = await service.listQueue({ ...filters, page: 2 });
+    assert.equal(first.total, 2);
+    assert.deepEqual(first.items.map(item => item.id), ['wa-cycle-81']);
+    assert.deepEqual(second.items.map(item => item.id), ['one-80']);
+    const onlyWa = await service.listQueue({ ...filters, system: 'wa' });
+    assert.equal(onlyWa.total, 1);
+  });
+
+  it('Pendientes usa el asesor seleccionado y conserva por separado los ciclos por revisar', async () => {
     const queries: unknown[] = [];
     const prisma = {
       educacionOpportunity: {
@@ -22,13 +52,21 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     await service.listQueue({
       view: 'my_pending',
       actorEmail: 'asesor@mali.pe',
+      advisorEmail: 'otro@mali.pe',
+      task: 'review',
       isCoordinator: false,
     });
-    const where = (queries[0] as { where: Record<string, unknown> }).where;
-    assert.ok(Array.isArray(where.OR));
-    const or = where.OR as Array<Record<string, unknown>>;
-    assert.ok(or.some((c) => c.advisorEmail === 'asesor@mali.pe'));
-    assert.ok(or.some((c) => c.nextActionOwnerEmail === 'asesor@mali.pe'));
+    const where = (queries[0] as { where: { AND: unknown[] } }).where;
+    const advisor = { equals: 'otro@mali.pe', mode: 'insensitive' };
+    assert.deepEqual(where.AND[0], { OR: [
+      { nextActionOwnerEmail: advisor },
+      { nextActionOwnerEmail: null, advisorEmail: advisor },
+      { nextActionOwnerEmail: '', advisorEmail: advisor },
+    ] });
+    assert.deepEqual(where.AND[2], {
+      closedAt: null, nextActionType: null,
+      stageSlug: { in: ['por_contactar', 'esperando_respuesta', 'seguimiento', 'negociacion'] },
+    });
   });
 
   it('un asesor puede ver la cola de Equipo sin permiso para asignar', async () => {
@@ -49,8 +87,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       isCoordinator: false,
     });
     const where = (queries[0] as { where: Record<string, unknown> }).where;
-    assert.equal(where.OR, undefined);
-    assert.equal(where.closedAt, null);
+    assert.deepEqual(where, { AND: [{ closedAt: null }] });
     assert.equal(queue.can_assign, false);
   });
 

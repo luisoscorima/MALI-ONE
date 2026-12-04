@@ -46,6 +46,19 @@ Fecha: **2026-11-18** (sesión Prospectia UI, conversación `#11524` / contacto 
 | `GET` | `/labels` | Catálogo estados | `{ payload: Label[] }` |
 | `GET` | `/agents` | Asesores | `Agent[]` (array raíz) |
 | `GET` | `/custom_attribute_definitions` | Definiciones curso/sede/… | `Definition[]` (array raíz) |
+| `POST` | `/conversations/:id/custom_attributes` | Publicar **Etapa en MALI ONE** | `{ custom_attributes: { … } }` |
+
+## Escritura de la etapa desde MALI ONE
+
+El cambio comercial entra por `PATCH /api/crm-educacion/opportunities/:id` con `stage_slug`. ONE comprueba que la oportunidad le corresponda al titular, a quien cubre la tarea o al coordinador. Los cierres y la confirmación de Caja también generan cambios de etapa desde sus propios flujos.
+
+La migración `20261204160000_educacion_prospectia_stage_sync` fija el vínculo con la conversación importada y registra los cambios en una cola transaccional. El proceso de fondo verifica que el vínculo sea único y que la conversación corresponda al contacto, lee sus atributos y actualiza la clave `mali_one_stage`. Envía los atributos recuperados junto al cambio para conservarlos también en versiones que reemplazan el objeto completo. Los cambios pendientes se consolidan y se reintentan si Prospectia falla.
+
+Para habilitar la publicación, el administrador de Prospectia configura un atributo **de conversación** de tipo Texto con nombre **Etapa en MALI ONE** y clave `mali_one_stage`. En el worker de ONE se habilita `PROSPECTIA_STAGE_SYNC_ENABLED=1` con el token de la cuenta y acceso a las conversaciones vinculadas. La escritura está deshabilitada por defecto. La validación del token de esa cuenta requiere comprobar una escritura sobre una conversación de prueba.
+
+Las etiquetas de conversación y el campo **Estados ATC** conservan su uso operativo. Los cambios de etapa se publican sobre la conversación vinculada. Un formulario sin conversación conserva su etapa en ONE y puede publicarla cuando se confirme el vínculo.
+
+La prueba de integración utiliza `mali_one_crm_test` y simula la API de Prospectia. Con la migración aplicada y `CRM_IMPORT_ONE_URL` apuntando a esa copia local, se ejecuta desde `apps/api` con `node --import tsx --test src/modules/crm-educacion/prospectia/prospectia-stage-sync.integration.test.ts`.
 
 ## Payload conversación (muestra real `#11524`)
 

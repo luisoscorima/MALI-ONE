@@ -160,6 +160,7 @@ export class EducacionShiftService {
         closedAt: null,
         OR: [{ advisorEmail: null }, { advisorEmail: '' }],
         stageSlug: { in: ['por_contactar', 'esperando_respuesta'] },
+        commercialAuthority: 'one',
       },
       orderBy: [{ createdAt: 'asc' }],
       take: 500,
@@ -229,7 +230,7 @@ export class EducacionShiftService {
     const opp = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },
     });
-    if (!opp || opp.advisorEmail || opp.closedAt) {
+    if (!opp || opp.advisorEmail || opp.closedAt || opp.commercialAuthority === 'wa') {
       return { assigned: false, reason: 'ya_asignado_o_cerrado' };
     }
 
@@ -359,6 +360,7 @@ export class EducacionShiftService {
     if (!opp || opp.closedAt) {
       return { recorded: false, reason: 'cerrado_o_inexistente' };
     }
+    if (opp.commercialAuthority === 'wa') return { recorded: false, reason: 'autoridad_wa' };
     if (input.resetOnReply) {
       await this.prisma.educacionOpportunity.update({
         where: { id: opp.id },
@@ -547,6 +549,7 @@ export class EducacionShiftService {
         nextActionAt: { lte: cutoff },
         deadlineStartedAt: { lte: cutoff },
         advisorEmail: { not: null },
+        commercialAuthority: 'one',
       },
       take: 100,
     });
@@ -601,6 +604,7 @@ export class EducacionShiftService {
         closedAt: null,
         eighthAttemptAt: { lte: new Date(now.getTime() - EIGHTH_WAIT_MS) },
         paymentReviewPending: false,
+        commercialAuthority: 'one',
       },
       take: 100,
     });
@@ -638,6 +642,7 @@ export class EducacionShiftService {
           category,
           inactivitySide: 'lead',
           paymentReviewPending: false,
+          commercialAuthority: 'one',
           lastInteractionAt: { lte: since },
           OR: [{ eighthAttemptAt: null }, { eighthAttemptAt: { gt: new Date(now.getTime() - EIGHTH_WAIT_MS) } }],
         },

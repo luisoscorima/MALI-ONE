@@ -1026,7 +1026,9 @@ export const api = {
   getCrmEducationCommercialStages: () =>
     request<{
       source: string; mirror_while_wa_writes: boolean;
-      stages: Array<{ slug: string; label: string; terminal: boolean; opens_sale_flow?: boolean }>;
+      stages: Array<{ slug: string; label: string; terminal: boolean; description: string; opens_sale_flow?: boolean }>;
+      payment_reported: { label: string; description: string };
+      next_action_note: string;
       note?: string;
     }>('/api/crm-educacion/commercial-stages'),
   listCrmEducationBandeja: (params?: {
@@ -1086,19 +1088,30 @@ export const api = {
   }),
   listCrmEducationQueue: (params?: {
     categoria?: string; page?: number; limit?: number;
-    view?: 'unassigned' | 'all_open' | 'overdue' | 'my_pending' | 'my_cycles';
+    view?: 'unassigned' | 'all_open' | 'all_cycles' | 'closed' | 'overdue' | 'my_pending' | 'my_cycles';
+    advisor?: string; query?: string;
+    task?: 'registered' | 'review' | 'overdue';
+    cycleState?: 'open' | 'closed';
+    system?: 'one' | 'wa';
   }) => {
     const qs = new URLSearchParams();
     if (params?.categoria) qs.set('categoria', params.categoria);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.limit) qs.set('limit', String(params.limit));
     if (params?.view) qs.set('view', params.view);
+    if (params?.advisor) qs.set('advisor', params.advisor);
+    if (params?.query) qs.set('q', params.query);
+    if (params?.task) qs.set('task', params.task);
+    if (params?.cycleState) qs.set('cycle_state', params.cycleState);
+    if (params?.system) qs.set('system', params.system);
     return request<{
       items: Array<{
         id: string; can_open: boolean; stage_slug: string; category: string; channel: string;
+        origin: 'one' | 'wa'; commercial_authority: 'one' | 'wa'; wa_cycle_id: number | null;
         source_label: string | null; interest_course: string | null;
         interest_sede: string | null; advisor_email?: string | null;
         next_action_type: string | null; next_action_at: string | null;
+        closed_at: string | null; close_reason: string | null; requires_review_for_action: boolean;
         payment_review_pending?: boolean; total_attempts?: number;
         created_at: string;
         person: {
@@ -1108,14 +1121,32 @@ export const api = {
         beneficiary: { id: string; name: string | null; last_name: string | null } | null;
       }>;
       total: number; page: number; limit: number; can_assign: boolean;
+      whatsapp_status: 'ok' | 'stale' | 'unavailable' | 'excluded';
     }>(`/api/crm-educacion/queue?${qs}`);
   },
+  listCrmEducationAdvisors: () =>
+    request<Array<{ email: string; name: string; cycles: number }>>('/api/crm-educacion/queue/advisors'),
   listCrmEducationShifts: () =>
     request<Array<{ id: string; advisorEmail: string; weekday: number; startTime: string; endTime: string }>>(
       '/api/crm-educacion/shifts',
     ),
   getCrmEducationCycleDetail: (id: string) =>
-    request<Record<string, unknown>>(`/api/crm-educacion/cycles/${encodeURIComponent(id)}/detail`),
+    request<{
+      id: string;
+      commercial_authority: 'one' | 'wa';
+      wa_cycle_id: number | null;
+      stage_slug: string; closed_at: string | null; close_reason: string | null;
+      advisor_email: string | null; next_action_owner_email: string | null;
+      next_action_type: string | null; next_action_at: string | null;
+      person: { name: string | null; last_name: string | null; phone: string | null };
+      beneficiary: { name: string | null; last_name: string | null } | null;
+      interest_course: string | null; interest_sede: string | null;
+      sale: { payment_status: string; balance: number } | null;
+      attempts: Array<{ id: string; kind: string; platform: string; created_at: string }>;
+      activities: Array<{ id: string; channel: string; result: string; system: string | null; occurred_at: string; notes: string | null }>;
+      captures?: Array<{ id: string; created_at: string; source: string }>;
+      ownership: Array<{ to_email: string | null; source: string; created_at: string }>;
+    }>(`/api/crm-educacion/cycles/${encodeURIComponent(id)}/detail`),
   assignCrmEducationOpportunity: (id: string, body: {
     advisor_email: string; reason?: string;
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/assign`, {

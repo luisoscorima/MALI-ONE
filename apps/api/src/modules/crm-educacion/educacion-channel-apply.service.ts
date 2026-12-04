@@ -161,8 +161,9 @@ export class EducacionChannelApplyService {
     // Respuesta del lead: reinicia contador; NO reasigna titular.
     const before = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },
-      select: { advisorEmail: true },
+      select: { advisorEmail: true, commercialAuthority: true },
     });
+    if (before?.commercialAuthority === 'wa') return { linked: false, reason: 'autoridad_wa' };
     await this.shifts.registerAttempt({
       opportunityId,
       kind: 'messaging',
@@ -173,14 +174,12 @@ export class EducacionChannelApplyService {
     });
 
     await this.prisma.educacionOpportunity.updateMany({
-      where: { id: opportunityId, closedAt: null },
+      where: { id: opportunityId, closedAt: null, commercialAuthority: 'one' },
       data: {
         stageSlug: 'en_conversacion',
         cameWithInbound: true,
         lastInteractionAt: new Date(),
         inactivitySide: 'team',
-        // Titular intacto (explicit).
-        advisorEmail: before?.advisorEmail,
       },
     });
     return {

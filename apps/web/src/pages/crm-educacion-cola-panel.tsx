@@ -1,347 +1,505 @@
 import { useEffect, useState } from 'react';
-import { EmptyState, TableShellSkeleton } from '@/components/feedback';
+import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
+import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
 import { api, type EducationCategoryScope } from '@/lib/api';
 import {
-  Badge, Button, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Badge, Button, Card, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
+  DialogTitle, DialogTrigger, Input, Label, Pagination,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui';
 
-type QueueItem = Awaited<ReturnType<typeof api.listCrmEducationQueue>>['items'][number];
-type CycleDetail = Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
-
-function formatWhen(value: string | null | undefined) {
-  if (!value) return '—';
-  return new Date(value).toLocaleString('es-PE', { timeZone: 'America/Lima' });
-}
-
-export function CrmEducacionColaPanel({
-  categoria,
-}: {
-  categoria: EducationCategoryScope;
-}) {
-  return (
-    <Tabs defaultValue="mine" className="space-y-4">
-      <TabsList aria-label="Vistas de CRM Educación">
-        <TabsTrigger value="mine">Mi trabajo</TabsTrigger>
-        <TabsTrigger value="team">Equipo</TabsTrigger>
-      </TabsList>
-      <TabsContent value="mine">
-        <Tabs defaultValue="pending" className="space-y-4">
-          <TabsList aria-label="Mi trabajo">
-            <TabsTrigger value="pending">Pendientes</TabsTrigger>
-            <TabsTrigger value="cycles">Mis ciclos</TabsTrigger>
-          </TabsList>
-          <TabsContent value="pending"><CycleList categoria={categoria} initialView="my_pending" /></TabsContent>
-          <TabsContent value="cycles"><CycleList categoria={categoria} initialView="my_cycles" /></TabsContent>
-        </Tabs>
-      </TabsContent>
-      <TabsContent value="team">
-        <Tabs defaultValue="queue" className="space-y-4">
-          <TabsList aria-label="Equipo">
-            <TabsTrigger value="queue">Cola y asignación</TabsTrigger>
-            <TabsTrigger value="follow-up">Seguimiento</TabsTrigger>
-            <TabsTrigger value="shifts">Turnos</TabsTrigger>
-          </TabsList>
-          <TabsContent value="queue"><CycleList categoria={categoria} initialView="unassigned" /></TabsContent>
-          <TabsContent value="follow-up"><CycleList categoria={categoria} initialView="all_open" /></TabsContent>
-          <TabsContent value="shifts"><TeamShifts /></TabsContent>
-        </Tabs>
-      </TabsContent>
-    </Tabs>
-  );
-}
-
+type Advisor = Awaited<ReturnType<typeof api.listCrmEducationAdvisors>>[number];
+type Queue = Awaited<ReturnType<typeof api.listCrmEducationQueue>>;
+type QueueItem = Queue['items'][number];
+type Detail = Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
+type Mode = 'advisor' | 'team';
+type View = 'pending' | 'cycles' | 'queue' | 'shifts';
+type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
+const pageSize = 25;
 const weekdays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const dates = new Intl.DateTimeFormat('es-PE', {
+  timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short',
+});
 
-function TeamShifts() {
+const stages: Record<string, string> = {
+  por_contactar: 'Por contactar', esperando_respuesta: 'Esperando respuesta',
+  en_conversacion: 'En conversación', promesa_de_pago: 'Promesa de pago',
+  venta_exitosa: 'Venta exitosa', no_interesado: 'No interesado', sin_respuesta: 'Sin respuesta',
+  inactividad: 'Inactividad', seguimiento: 'Seguimiento', negociacion: 'Negociación',
+  venta_por_verificar: 'Venta histórica por verificar', cierre_historico: 'Cierre histórico',
+};
+const editableStages = [
+  'por_contactar', 'esperando_respuesta', 'en_conversacion', 'promesa_de_pago', 'no_interesado',
+];
+const actions: Record<string, string> = {
+  primer_contacto: 'Primer contacto', reintento: 'Volver a contactar',
+  contacto_acordado: 'Contacto acordado', consultar_pago: 'Consultar por el pago',
+  completar_ficha: 'Completar ficha', por_responder: 'Responder mensaje',
+};
+const reviewActions: Record<string, string> = {
+  por_contactar: 'Revisar primer contacto', esperando_respuesta: 'Revisar próximo contacto',
+  seguimiento: 'Revisar seguimiento', negociacion: 'Revisar negociación',
+};
+const activityLabels: Record<string, string> = { call: 'Llamada', whatsapp: 'WhatsApp', email: 'Correo' };
+const activityResults: Record<string, string> = {
+  attempted: 'Intento registrado', reached: 'Contacto efectivo', no_answer: 'Sin respuesta',
+  left_voicemail: 'Buzón de voz', bounced: 'Mensaje rechazado',
+};
+const filters: Record<Exclude<View, 'shifts'>, [string, string][]> = {
+  pending: [['all', 'Todos los pendientes'], ['registered', 'Tareas registradas'], ['review', 'Por revisar'], ['overdue', 'Vencidos']],
+  cycles: [['all', 'Todos los ciclos'], ['open', 'Abiertos'], ['closed', 'Cerrados']],
+  queue: [['all_cycles', 'Todos los ciclos'], ['unassigned', 'Sin titular'], ['overdue', 'Vencidos'], ['closed', 'Cerrados']],
+};
+
+function personName(person: { name: string | null; last_name: string | null } | null) {
+  return [person?.name, person?.last_name].filter(Boolean).join(' ');
+}
+
+function stageName(cycle: { stage_slug: string; closed_at: string | null; close_reason: string | null }) {
+  const stage = cycle.close_reason || cycle.stage_slug;
+  if (stage === 'venta_exitosa' && !cycle.closed_at) return 'Venta histórica por verificar';
+  return stages[stage] || 'Etapa sin clasificar';
+}
+
+function advisorName(advisors: Advisor[], email?: string | null) {
+  return advisors.find(advisor => advisor.email === email?.toLowerCase())?.name ?? email ?? 'Sin titular';
+}
+
+function Picker({ label, options, value, onChange }: {
+  label: string;
+  options: [string, string][];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return <div className="grid gap-1.5">
+    <Label className="text-xs text-muted-foreground">{label}</Label>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger aria-label={label} className="w-full bg-card"><SelectValue /></SelectTrigger>
+      <SelectContent>{options.map(([id, name]) => <SelectItem value={id} key={id}>{name}</SelectItem>)}</SelectContent>
+    </Select>
+  </div>;
+}
+
+export function CrmEducacionColaPanel({ categoria }: { categoria: EducationCategoryScope }) {
+  const { user } = useAuth();
+  const [mode, setMode] = useState<Mode>('advisor');
+  const [view, setView] = useState<View>('pending');
+  const [advisors, setAdvisors] = useState<Advisor[]>();
+  const [advisor, setAdvisor] = useState('');
+  const [teamAdvisor, setTeamAdvisor] = useState('all');
+  const [advisorError, setAdvisorError] = useState(false);
+  const [refreshDirectory, setRefreshDirectory] = useState(0);
+  const email = user?.email.toLowerCase() ?? '';
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.listCrmEducationAdvisors().then(data => {
+      if (!cancelled) {
+        setAdvisors(data);
+        setAdvisor(current => current || data[0]?.email || email);
+        setAdvisorError(false);
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setAdvisorError(true);
+        setAdvisor(current => current || email);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [email, refreshDirectory]);
+
+  function openMode(next: Mode) {
+    setMode(next);
+    setView(next === 'advisor' ? 'pending' : 'queue');
+  }
+  const options: [string, string][] = (advisors ?? []).map(({ email, name }) => [email, name]);
+
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <nav className="flex flex-wrap gap-1" aria-label="Vistas del CRM">
+        <Button type="button" variant={mode === 'advisor' ? 'secondary' : 'ghost'} aria-pressed={mode === 'advisor'} onClick={() => openMode('advisor')}>Asesor</Button>
+        <Button type="button" variant={mode === 'team' ? 'secondary' : 'ghost'} aria-pressed={mode === 'team'} onClick={() => openMode('team')}>Coordinador</Button>
+      </nav>
+      <CommercialStageLegend />
+    </div>
+    {advisorError && <AlertBanner variant="error">
+      No se pudo cargar la lista de asesores. <Button type="button" variant="ghost" onClick={() => setRefreshDirectory(value => value + 1)}>Reintentar</Button>
+    </AlertBanner>}
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <h2 className="text-2xl font-semibold tracking-tight">
+        {mode === 'team' ? 'Equipo de Educación' : advisor ? `Bandeja de ${advisorName(advisors ?? [], advisor)}` : 'Bandeja del asesor'}
+      </h2>
+      {mode === 'advisor' && options.length > 0 && <Picker label="Ver como asesor" options={options} value={advisor} onChange={setAdvisor} />}
+    </div>
+    <Tabs value={view} onValueChange={value => setView(value as View)}>
+      <TabsList aria-label={mode === 'advisor' ? 'Trabajo del asesor' : 'Trabajo del equipo'}>
+        {mode === 'advisor' ? <>
+          <TabsTrigger value="pending">Pendientes</TabsTrigger>
+          <TabsTrigger value="cycles">Mis ciclos</TabsTrigger>
+        </> : <>
+          <TabsTrigger value="queue">Cola del equipo</TabsTrigger>
+          <TabsTrigger value="shifts">Turnos</TabsTrigger>
+        </>}
+      </TabsList>
+      {view === 'shifts' ? <TabsContent value="shifts"><TeamShifts advisors={advisors ?? []} /></TabsContent>
+        : <TabsContent value={view} className="pt-2">
+          <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
+            view={view} advisors={advisors ?? []} actor={email}
+            advisor={view === 'queue' ? teamAdvisor : advisor}
+            ready={view === 'queue' || Boolean(advisors) || advisorError}
+            onTeamAdvisor={setTeamAdvisor}
+            onPreview={() => { setAdvisor(teamAdvisor); openMode('advisor'); }}
+            onOwnersChanged={() => setRefreshDirectory(value => value + 1)} />
+        </TabsContent>}
+    </Tabs>
+  </div>;
+}
+
+function CommercialStageLegend() {
+  const [open, setOpen] = useState(false);
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof api.getCrmEducationCommercialStages>>>();
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open || catalog) return;
+    let cancelled = false;
+    setError(false);
+    void api.getCrmEducationCommercialStages().then(data => {
+      if (!cancelled) setCatalog(data);
+    }).catch(() => {
+      if (!cancelled) setError(true);
+    });
+    return () => { cancelled = true; };
+  }, [open, catalog, retry]);
+
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <DialogTrigger asChild><Button type="button" variant="outline" size="sm">Ver estados</Button></DialogTrigger>
+    <DialogContent showCloseButton={false} className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogHeader>
+        <DialogTitle>Estados del ciclo</DialogTitle>
+        <DialogDescription>Propuesta de CRM Educación para revisión del equipo.</DialogDescription>
+      </DialogHeader>
+      {error && <AlertBanner variant="error">
+        No se pudo cargar el catálogo. <Button type="button" variant="ghost" size="sm" onClick={() => setRetry(value => value + 1)}>Reintentar</Button>
+      </AlertBanner>}
+      {!error && !catalog && <p role="status" className="text-muted-foreground">Cargando estados…</p>}
+      {catalog && <>
+        <div className="grid gap-5 sm:grid-cols-2">
+          {[false, true].map(terminal => <section key={String(terminal)} className="space-y-3">
+            <h3 className="font-semibold">{terminal ? 'Motivos de cierre' : 'Ciclo abierto'}</h3>
+            <dl className="space-y-3">
+              {catalog.stages.filter(stage => stage.terminal === terminal).map(stage => <div key={stage.slug}>
+                <dt className="font-medium">{stage.label}</dt>
+                <dd className="text-muted-foreground">{stage.description}</dd>
+              </div>)}
+            </dl>
+          </section>)}
+        </div>
+        <section className="grid gap-2 border-t pt-3">
+          <p><strong>{catalog.payment_reported.label}.</strong> {catalog.payment_reported.description}</p>
+          <p className="text-muted-foreground">{catalog.next_action_note}</p>
+        </section>
+      </>}
+      <DialogFooter>
+        <DialogClose asChild><Button type="button" variant="outline">Cerrar</Button></DialogClose>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
+function TeamShifts({ advisors }: { advisors: Advisor[] }) {
   const [shifts, setShifts] = useState<Awaited<ReturnType<typeof api.listCrmEducationShifts>>>();
   const [error, setError] = useState(false);
   useEffect(() => {
-    let active = true;
-    void api.listCrmEducationShifts()
-      .then((data) => { if (active) setShifts(data); })
-      .catch(() => { if (active) setError(true); });
-    return () => { active = false; };
+    let cancelled = false;
+    void api.listCrmEducationShifts().then(data => {
+      if (!cancelled) setShifts(data);
+    }).catch(() => { if (!cancelled) setError(true); });
+    return () => { cancelled = true; };
   }, []);
-  if (error) return <p role="alert">No se pudieron cargar los turnos.</p>;
+  if (error) return <AlertBanner variant="error">No se pudieron cargar los turnos.</AlertBanner>;
   if (!shifts) return <TableShellSkeleton rows={4} cols={3} density="compact" />;
-  if (!shifts.length) return <EmptyState title="Sin turnos programados" />;
-  return (
-    <ul className="divide-y rounded-md border">
-      {shifts.map((shift) => (
-        <li key={shift.id} className="flex flex-wrap gap-x-4 gap-y-1 p-3 text-sm">
-          <span className="font-medium">{weekdays[shift.weekday]}</span>
-          <span>{shift.startTime} a {shift.endTime}</span>
-          <span className="text-muted-foreground">{shift.advisorEmail}</span>
-        </li>
-      ))}
-    </ul>
-  );
+  if (!shifts.length) return <div className="space-y-3">
+    <p className="text-sm text-muted-foreground">Aún no hay turnos registrados. Esta es la cartera por asesor.</p>
+    <Card className="gap-0 py-0"><Table>
+      <TableHeader><TableRow><TableHead>Asesor</TableHead><TableHead>Ciclos</TableHead></TableRow></TableHeader>
+      <TableBody>{advisors.map(advisor => <TableRow key={advisor.email}><TableCell>{advisor.name}</TableCell><TableCell>{advisor.cycles}</TableCell></TableRow>)}</TableBody>
+    </Table></Card>
+  </div>;
+  return <Card className="gap-0 py-0"><Table>
+    <TableHeader><TableRow><TableHead>Día</TableHead><TableHead>Horario</TableHead><TableHead>Asesor</TableHead></TableRow></TableHeader>
+    <TableBody>{shifts.map(shift => <TableRow key={shift.id}>
+      <TableCell>{weekdays[shift.weekday]}</TableCell>
+      <TableCell>{shift.startTime} a {shift.endTime}</TableCell>
+      <TableCell>{advisorName(advisors, shift.advisorEmail)}</TableCell>
+    </TableRow>)}</TableBody>
+  </Table></Card>;
 }
 
-type QueueView = 'unassigned' | 'all_open' | 'overdue' | 'my_pending' | 'my_cycles';
-
-function CycleList({ categoria, initialView }: {
+function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdvisor, onPreview, onOwnersChanged }: {
   categoria: EducationCategoryScope;
-  initialView: QueueView;
+  view: Exclude<View, 'shifts'>;
+  advisors: Advisor[];
+  actor: string;
+  advisor: string;
+  ready: boolean;
+  onTeamAdvisor: (email: string) => void;
+  onPreview: () => void;
+  onOwnersChanged: () => void;
+}) {
+  const [filter, setFilter] = useState(filters[view][0][0]);
+  const [query, setQuery] = useState('');
+  const [system, setSystem] = useState('all');
+  const [page, setPage] = useState(1);
+  const [queue, setQueue] = useState<Queue>();
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(true);
+  const [selection, setSelection] = useState('');
+  const [revision, setRevision] = useState(0);
+  const row = queue?.items.find(item => item.id === selection);
+  const options: [string, string][] = advisors.map(item => [item.email, item.name]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(undefined);
+    const timeout = window.setTimeout(() => {
+      const queueView = view === 'queue' ? filter as QueueParams['view'] : view === 'pending' ? 'my_pending' : 'my_cycles';
+      void api.listCrmEducationQueue({
+        categoria, view: queueView, limit: pageSize, page,
+        advisor: advisor && advisor !== 'all' ? advisor : undefined,
+        query,
+        system: system === 'one' || system === 'wa' ? system : undefined,
+        task: view === 'pending' && filter !== 'all' ? filter as QueueParams['task'] : undefined,
+        cycleState: view === 'cycles' && filter !== 'all' ? filter as QueueParams['cycleState'] : undefined,
+      }).then(result => {
+        if (!cancelled) setQueue(result);
+      }).catch((cause: unknown) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista.');
+      }).finally(() => { if (!cancelled) setLoading(false); });
+    }, query ? 250 : 0);
+    return () => { cancelled = true; window.clearTimeout(timeout); };
+  }, [advisor, categoria, filter, page, query, ready, revision, system, view]);
+
+  function resetList() {
+    setPage(1);
+    setSelection('');
+  }
+  return <div className="space-y-3">
+    <div className="flex flex-wrap items-end gap-3">
+      <div className="grid gap-1.5">
+        <Label htmlFor="education-queue-search" className="text-xs text-muted-foreground">Buscar</Label>
+        <Input id="education-queue-search" type="search" placeholder="Contacto, curso o sede" value={query}
+          onChange={event => { setQuery(event.target.value); resetList(); }} />
+      </div>
+      <Picker label="Mostrar" options={filters[view]} value={filter} onChange={value => { setFilter(value); resetList(); }} />
+      <Picker label="Sistema" options={[[ 'all', 'Todos' ], ['one', 'MALI ONE'], ['wa', 'mali-whatsapp']]} value={system}
+        onChange={value => { setSystem(value); resetList(); }} />
+      {view === 'queue' && <>
+        <Picker label="Asesor" options={[[ 'all','Todo el equipo' ], ...options]} value={advisor} onChange={value => {
+          onTeamAdvisor(value);
+          resetList();
+        }} />
+        {advisor !== 'all' && <Button variant="outline" onClick={onPreview}>Ver su bandeja</Button>}
+      </>}
+    </div>
+    {view === 'pending' && <p className="text-xs text-muted-foreground">Los ciclos por revisar se muestran según su etapa. Las tareas registradas conservan su fecha.</p>}
+    {!loading && (queue?.whatsapp_status === 'unavailable' || queue?.whatsapp_status === 'stale') && <p role="status" className="text-sm text-muted-foreground">
+      {queue.whatsapp_status === 'stale'
+        ? 'mali-whatsapp no responde. Se muestra su última lectura disponible.'
+        : 'mali-whatsapp no está disponible. Los resultados solo incluyen ciclos de ONE.'}
+    </p>}
+    {error ? <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setRevision(value => value + 1)}>Reintentar</Button></AlertBanner>
+      : loading ? <TableShellSkeleton rows={5} cols={3} density="compact" />
+        : <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(20rem,2fr)]">
+          <Card className="gap-0 py-0">
+            <p className="border-b px-4 py-3 text-sm font-medium">{(queue?.total ?? 0).toLocaleString('es-PE')} {queue?.total === 1 ? 'ciclo' : 'ciclos'}</p>
+            {queue?.items.length ? <ul className="divide-y">
+              {queue.items.map(item => (
+                <li key={item.id}>
+                  <Button variant="ghost" aria-current={selection === item.id ? 'true' : undefined} onClick={() => setSelection(item.id)}
+                    className={`grid h-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_4.5rem] gap-2 whitespace-normal rounded-none px-4 py-3 text-left sm:gap-4 ${selection === item.id ? 'bg-accent' : ''}`}>
+                    <span><span className="block font-semibold">{personName(item.person) || 'Contacto sin nombre'}</span><span className="block text-xs font-normal text-muted-foreground">{item.interest_course || 'Curso por definir'}</span></span>
+                    <span>
+                      <span className="block">{item.next_action_type ? actions[item.next_action_type] || 'Seguimiento' : item.requires_review_for_action ? reviewActions[item.stage_slug] || 'Revisar seguimiento' : stageName(item)}</span>
+                      <span className="block text-xs font-normal text-muted-foreground">
+                        {item.source_label || item.channel}
+                        {item.origin === 'wa' && item.source_label !== 'mali-whatsapp' ? ' · mali-whatsapp' : ''}
+                        {view === 'queue' ? ` · ${advisorName(advisors, item.advisor_email)}` : ''}
+                      </span>
+                    </span>
+                    <span className="text-right text-xs text-muted-foreground">{item.next_action_at ? dates.format(new Date(item.next_action_at)) : '—'}</span>
+                  </Button>
+                </li>
+              ))}
+            </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda o cambia el filtro." />}
+            {queue && queue.total > pageSize && <Pagination className="border-t p-3" page={queue.page}
+              totalPages={Math.ceil(queue.total / pageSize)} onPageChange={next => { setPage(next); setSelection(''); }} />}
+          </Card>
+          {row ? <CycleDetail key={row.id} row={row} advisors={advisors} actor={actor}
+            canAssign={Boolean(queue?.can_assign)}
+            onSaved={() => setRevision(value => value + 1)}
+            onAssigned={onOwnersChanged} />
+            : <Card className="px-4 py-5"><p className="text-sm text-muted-foreground">Selecciona un ciclo para abrir su ficha.</p></Card>}
+        </div>}
+  </div>;
+}
+
+function CycleDetail({ row, advisors, actor, canAssign, onSaved, onAssigned }: {
+  row: QueueItem;
+  advisors: Advisor[];
+  actor: string;
+  canAssign: boolean;
+  onSaved: () => void;
+  onAssigned: () => void;
 }) {
   const toast = useToast();
-  const [view, setView] = useState<QueueView>(initialView);
-  const [canAssign, setCanAssign] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [rows, setRows] = useState<QueueItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<CycleDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [assignEmail, setAssignEmail] = useState('');
-  const [txnCode, setTxnCode] = useState('');
-  const [amount, setAmount] = useState('');
+  const [detail, setDetail] = useState<Detail>();
+  const [error, setError] = useState<string>();
+  const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
-
-  async function load() {
-    setLoading(true);
-    try {
-      const data = await api.listCrmEducationQueue({
-        categoria: categoria === 'all' ? undefined : categoria,
-        view,
-        limit: 50,
-      });
-      setRows(data.items);
-      setCanAssign(data.can_assign);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo cargar la cola');
-      setRows([]);
-    } finally {
-      setLoading(false);
-    }
-  }
-
+  const [target, setTarget] = useState(row.advisor_email || advisors[0]?.email || '');
+  const [stageDraft, setStageDraft] = useState('');
+  const [contactResult, setContactResult] = useState('conversation');
+  const [channel, setChannel] = useState('whatsapp');
+  const [showPayment, setShowPayment] = useState(false);
+  const [code, setCode] = useState('');
+  const [amount, setAmount] = useState('');
   useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [categoria, view]);
-
-  useEffect(() => {
-    if (!selectedId) {
-      setDetail(null);
-      return;
-    }
+    if (!row.can_open) return;
     let cancelled = false;
-    setDetailLoading(true);
-    void api.getCrmEducationCycleDetail(selectedId)
-      .then((data) => {
-        if (!cancelled) setDetail(data);
-      })
-      .catch((error) => {
-        if (!cancelled) toast.error(error instanceof Error ? error.message : 'No se pudo abrir ficha');
-      })
-      .finally(() => {
-        if (!cancelled) setDetailLoading(false);
-      });
+    setError(undefined);
+    void api.getCrmEducationCycleDetail(row.id).then(data => {
+      if (!cancelled) setDetail(data);
+    }).catch((cause: unknown) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo abrir la ficha.');
+    });
     return () => { cancelled = true; };
-  }, [selectedId, toast]);
+  }, [revision, row.can_open, row.id]);
 
-  async function assign() {
-    if (!selectedId || !assignEmail.trim()) return;
+  async function save(action: () => Promise<unknown>, message: string) {
     setBusy(true);
     try {
-      await api.assignCrmEducationOpportunity(selectedId, {
-        advisor_email: assignEmail.trim(),
-        reason: 'Asignación desde cola',
-      });
-      toast.success('Asignado');
-      setAssignEmail('');
-      await load();
-      setDetail(await api.getCrmEducationCycleDetail(selectedId));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Solo el coordinador puede asignar');
+      await action();
+      toast.success(message);
+      setRevision(value => value + 1);
+      onSaved();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'No se pudo guardar la gestión.');
     } finally {
       setBusy(false);
     }
   }
-
-  async function firstContact(outcome: 'no_exchange' | 'conversation') {
-    if (!selectedId) return;
-    setBusy(true);
-    try {
-      await api.firstContactCrmEducationOpportunity(selectedId, {
-        outcome,
-        channel: 'whatsapp',
-      });
-      toast.success(outcome === 'conversation' ? 'En conversación' : 'Esperando respuesta');
-      setDetail(await api.getCrmEducationCycleDetail(selectedId));
-      await load();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo registrar');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function reportPayment() {
-    if (!selectedId || !txnCode.trim()) return;
-    setBusy(true);
-    try {
-      await api.reportCrmEducationPayment(selectedId, {
-        transaction_code: txnCode.trim(),
-        amount_agreed: amount ? Number(amount) : undefined,
-        modality: 'pago_unico',
-      });
-      toast.success('Pago reportado');
-      setTxnCode('');
-      setAmount('');
-      setDetail(await api.getCrmEducationCycleDetail(selectedId));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo reportar el pago');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-end gap-3">
-        {initialView === 'all_open' && <div className="space-y-1">
-          <Label>Vista</Label>
-          <Select value={view} onValueChange={(v) => setView(v as typeof view)}>
-            <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all_open">Abiertos</SelectItem>
-              <SelectItem value="overdue">Vencidos</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>}
-        <Button type="button" variant="outline" onClick={() => void load()}>Actualizar</Button>
+  const cycle = detail ?? row;
+  const inOne = cycle.commercial_authority === 'one';
+  const waCycle = detail?.wa_cycle_id ?? row.wa_cycle_id;
+  const canManage = Boolean(inOne && detail && !detail.closed_at && actor && [
+    detail.advisor_email?.toLowerCase(), detail.next_action_owner_email?.toLowerCase(),
+  ].includes(actor));
+  const canRegisterFirstContact = canManage
+    && (cycle.stage_slug === 'por_contactar' || cycle.stage_slug === 'esperando_respuesta');
+  const canChangeStage = inOne && detail && !detail.closed_at && (canManage || canAssign);
+  const selectedStage = stageDraft || cycle.stage_slug;
+  const history = [
+    ...(detail?.activities.length ? detail.activities.map(entry => ({
+      id: entry.id,
+      date: entry.occurred_at,
+      label: entry.system === 'anura' ? 'Llamada por Anura' : activityLabels[entry.channel] || 'Gestión',
+      value: entry.notes || activityResults[entry.result] || 'Actividad registrada',
+    })) : (detail?.attempts ?? []).map(entry => ({
+      id: entry.id, date: entry.created_at,
+      label: entry.kind === 'call' ? 'Intento de llamada' : 'Intento de mensajería', value: entry.platform,
+    }))),
+    ...(detail?.ownership ?? []).map((entry, index) => ({ id: `owner-${index}`, date: entry.created_at, label: 'Cambio de titular', value: advisorName(advisors, entry.to_email) })),
+    ...(detail?.captures ?? []).map(entry => ({ id: entry.id, date: entry.created_at, label: 'Captación de WhatsApp', value: entry.source })),
+  ].sort((a, b) => b.date.localeCompare(a.date));
+  return <Card className="gap-0 py-0" aria-label="Ficha del ciclo">
+    <section className="space-y-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3 className="text-xl font-semibold tracking-tight">{personName(cycle.person) || 'Contacto sin nombre'}</h3>
+        <Badge variant="secondary">{stageName(cycle)}</Badge>
       </div>
-
-      {loading ? <TableShellSkeleton rows={6} cols={5} density="compact" /> : rows.length === 0
-        ? <EmptyState title="Cola vacía" description="No hay ciclos para esta vista." />
-        : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <ul className="space-y-2">
-              {rows.map((row) => {
-                const name = `${row.person.name ?? ''} ${row.person.last_name ?? ''}`.trim();
-                const selected = selectedId === row.id;
-                return (
-                  <li key={row.id}>
-                    <button
-                      type="button"
-                      disabled={!row.can_open}
-                      className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
-                        selected ? 'border-foreground bg-muted/30' : 'border-border'
-                      }`}
-                      onClick={() => setSelectedId(row.id)}
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium">{name || 'Sin nombre'}</span>
-                        <Badge variant="secondary" className="text-[10px]">{row.stage_slug}</Badge>
-                        <Badge variant="outline" className="text-[10px]">{row.category}</Badge>
-                      </div>
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        Titular: {row.advisor_email || '—'} · Próxima: {row.next_action_type || '—'}
-                        {' · '}{formatWhen(row.next_action_at)}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {row.interest_course || row.source_label || row.channel}
-                        {typeof row.total_attempts === 'number' ? ` · Intentos ${row.total_attempts}` : ''}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-
-            <div className="rounded-md border border-border p-3 text-sm">
-              {!selectedId ? (
-                <p className="text-muted-foreground">Selecciona un ciclo para ver la ficha.</p>
-              ) : detailLoading || !detail ? (
-                <p className="text-muted-foreground">Cargando ficha…</p>
-              ) : (
-                <div className="space-y-3">
-                  <div>
-                    <div className="text-xs text-muted-foreground">Contacto</div>
-                    <div className="font-medium">
-                      {String((detail.person as { name?: string } | undefined)?.name ?? '')}
-                      {' '}
-                      {String((detail.person as { last_name?: string } | undefined)?.last_name ?? '')}
-                    </div>
-                    <div className="font-mono text-xs">
-                      {String((detail.person as { phone?: string } | undefined)?.phone ?? '—')}
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div>Etapa: <strong>{String(detail.stage_slug ?? '')}</strong></div>
-                    <div>Titular: {String(detail.advisor_email ?? '—')}</div>
-                    <div>Intentos msg: {String(detail.total_message_attempts ?? 0)}</div>
-                    <div>Intentos call: {String(detail.total_call_attempts ?? 0)}</div>
-                    <div>Próxima: {String(detail.next_action_type ?? '—')}</div>
-                    <div>{formatWhen(detail.next_action_at as string | null)}</div>
-                  </div>
-                  {detail.beneficiary ? (
-                    <p className="text-xs text-muted-foreground">
-                      Beneficiario:{' '}
-                      {String((detail.beneficiary as { name?: string }).name ?? '')}
-                      {' '}
-                      {String((detail.beneficiary as { last_name?: string }).last_name ?? '')}
-                    </p>
-                  ) : null}
-
-                  {canAssign && <div className="space-y-2 rounded-md border border-dashed p-2">
-                    <Label className="text-xs">Asignar (coordinador)</Label>
-                    <div className="flex flex-wrap gap-2">
-                      <Input
-                        value={assignEmail}
-                        onChange={(e) => setAssignEmail(e.target.value)}
-                        placeholder="asesor@mali.pe"
-                        className="w-56"
-                      />
-                      <Button type="button" size="sm" disabled={busy} onClick={() => void assign()}>
-                        Asignar
-                      </Button>
-                    </div>
-                  </div>}
-
-                  <div className="flex flex-wrap gap-2">
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void firstContact('no_exchange')}>
-                      Intento sin intercambio
-                    </Button>
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void firstContact('conversation')}>
-                      Conversación efectiva
-                    </Button>
-                  </div>
-
-                  <div className="space-y-2 rounded-md border border-dashed p-2">
-                    <Label className="text-xs">Reportar pago</Label>
-                    <div className="flex flex-wrap gap-2">
-                      <Input
-                        value={txnCode}
-                        onChange={(e) => setTxnCode(e.target.value)}
-                        placeholder="Código transferencia"
-                        className="w-44"
-                      />
-                      <Input
-                        value={amount}
-                        onChange={(e) => setAmount(e.target.value)}
-                        placeholder="Monto"
-                        className="w-28"
-                      />
-                      <Button type="button" size="sm" disabled={busy} onClick={() => void reportPayment()}>
-                        Reportar
-                      </Button>
-                    </div>
-                    {detail.sale ? (
-                      <p className="text-xs text-muted-foreground">
-                        Venta {String((detail.sale as { payment_status?: string }).payment_status)} ·
-                        saldo {String((detail.sale as { balance?: number }).balance ?? '—')}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-    </div>
-  );
+      {waCycle != null && <p className="text-xs text-muted-foreground">
+        {inOne ? 'Vinculado a mali-whatsapp' : 'Gestionado en mali-whatsapp'} · Ciclo #{waCycle}
+      </p>}
+      {canChangeStage && <div className="flex flex-wrap items-end gap-2">
+        <Picker label="Etapa comercial"
+          options={editableStages.map(stage => [stage, stage === 'no_interesado' ? 'No interesado (cerrar ciclo)' : stages[stage]])}
+          value={editableStages.includes(selectedStage) ? selectedStage : ''}
+          onChange={setStageDraft} />
+        <Button type="button" disabled={busy || !stageDraft || stageDraft === cycle.stage_slug}
+          onClick={() => void save(async () => {
+            await api.patchCrmEducationOpportunity(row.id, { stage_slug: stageDraft });
+            setStageDraft('');
+          }, 'Etapa guardada en ONE.')}>Guardar etapa</Button>
+      </div>}
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+        {[
+          ['Beneficiario', personName(cycle.beneficiary) || 'Por confirmar'], ['Asesor', advisorName(advisors, cycle.advisor_email)],
+          ['Curso de interés', cycle.interest_course || 'Por definir'], ['Sede', cycle.interest_sede || 'Por definir'],
+        ].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+    </section>
+    <section className="space-y-3 border-t p-5">
+      <div className="flex items-start justify-between gap-2">
+        <div><h4 className="font-semibold">Próxima acción</h4><p className="text-sm">{cycle.next_action_type ? actions[cycle.next_action_type] || 'Seguimiento' : row.requires_review_for_action ? reviewActions[cycle.stage_slug] || 'Revisar seguimiento' : 'Sin tarea registrada'}</p></div>
+        {cycle.next_action_at ? <Badge variant="outline">{dates.format(new Date(cycle.next_action_at))}</Badge>
+          : row.requires_review_for_action && !cycle.next_action_type ? <Badge variant="outline">Por revisar</Badge> : null}
+      </div>
+      {canAssign && inOne && detail && !detail.closed_at && advisors.length > 0 && <div className="flex flex-wrap items-end gap-2">
+        <Picker label="Asesor titular" options={advisors.map(item => [item.email, item.name])} value={target} onChange={setTarget} />
+        <Button disabled={busy || !target || target === detail.advisor_email} onClick={() => void save(async () => {
+          await api.assignCrmEducationOpportunity(row.id, { advisor_email: target });
+          onAssigned();
+        }, 'Titular actualizado.')}>{detail.advisor_email ? 'Reasignar' : 'Asignar'}</Button>
+      </div>}
+      {canRegisterFirstContact && <div className="flex flex-wrap items-end gap-2">
+        <Picker label="Medio" options={[[ 'whatsapp', 'WhatsApp' ], ['call', 'Llamada'], ['other', 'Otro']]} value={channel} onChange={setChannel} />
+        <Picker label="Resultado" options={[[ 'conversation', 'Hubo conversación' ], ['no_exchange', 'Sin respuesta']]} value={contactResult} onChange={setContactResult} />
+        <Button disabled={busy} onClick={() => void save(
+          () => api.firstContactCrmEducationOpportunity(row.id, {
+            outcome: contactResult as 'conversation' | 'no_exchange',
+            channel: channel as 'call' | 'whatsapp' | 'other',
+          }), 'Contacto registrado.',
+        )}>Registrar contacto</Button>
+      </div>}
+    </section>
+    {(canManage || detail?.sale) && <section className="space-y-3 border-t p-5">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="font-semibold">Pago</h4>
+        {canManage && <Button variant="outline" size="sm" onClick={() => setShowPayment(value => !value)}>{showPayment ? 'Cerrar formulario' : 'Reportar pago'}</Button>}
+      </div>
+      {detail?.sale && <p className="text-sm text-muted-foreground">Estado {detail.sale.payment_status.replaceAll('_', ' ')} · Saldo S/ {detail.sale.balance.toFixed(2)}</p>}
+      {canManage && showPayment && <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        if (!code.trim()) return;
+        void save(async () => {
+          await api.reportCrmEducationPayment(row.id, {
+            transaction_code: code.trim(),
+            amount_agreed: amount ? Number(amount) : undefined,
+          });
+          setCode('');
+          setAmount('');
+          setShowPayment(false);
+        }, 'Pago reportado.');
+      }}>
+        <Label className="grid gap-1">Código de operación<Input value={code} onChange={event => setCode(event.target.value)} required /></Label>
+        <Label className="grid gap-1">Importe acordado<Input type="number" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} /></Label>
+        <Button type="submit" disabled={busy}>Guardar</Button>
+      </form>}
+    </section>}
+    <section className="space-y-2 border-t p-5">
+      <h4 className="font-semibold">Historial</h4>
+      {!row.can_open ? <p className="text-sm text-muted-foreground">Consulta resumida. El historial está disponible para el titular y quienes tienen acceso al ciclo.</p>
+        : error ? <AlertBanner variant="error">{error}</AlertBanner>
+          : !detail ? <p className="text-sm text-muted-foreground">Cargando ficha…</p>
+            : history.length ? <ul className="divide-y text-sm">{history.map(entry => <li key={entry.id} className="flex justify-between gap-3 py-2">
+              <span>{entry.label} · {entry.value}</span><time className="text-xs text-muted-foreground">{dates.format(new Date(entry.date))}</time>
+            </li>)}</ul> : <p className="text-sm text-muted-foreground">Aún no hay gestiones registradas en este ciclo.</p>}
+    </section>
+  </Card>;
 }

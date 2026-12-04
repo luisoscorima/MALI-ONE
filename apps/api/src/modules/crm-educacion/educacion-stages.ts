@@ -46,15 +46,44 @@ export function commercialStagesCatalog() {
     source: 'one',
     mirror_while_wa_writes: true,
     stages: [
-      { slug: 'por_contactar', label: 'Por contactar', terminal: false },
-      { slug: 'esperando_respuesta', label: 'Esperando respuesta', terminal: false },
-      { slug: 'en_conversacion', label: 'En conversación', terminal: false },
-      { slug: 'promesa_de_pago', label: 'Promesa de pago', terminal: false },
-      { slug: 'venta_exitosa', label: 'Venta exitosa', terminal: true, opens_sale_flow: true },
-      { slug: 'no_interesado', label: 'No interesado', terminal: true },
-      { slug: 'sin_respuesta', label: 'Sin respuesta', terminal: true },
-      { slug: 'inactividad', label: 'Inactividad', terminal: true },
+      {
+        slug: 'por_contactar', label: 'Por contactar', terminal: false,
+        description: 'Hay interés registrado y falta el primer contacto. Incluye formularios sin conversación.',
+      },
+      {
+        slug: 'esperando_respuesta', label: 'Esperando respuesta', terminal: false,
+        description: 'Educación ya intentó el contacto y todavía no hubo intercambio sobre esa matrícula.',
+      },
+      {
+        slug: 'en_conversacion', label: 'En conversación', terminal: false,
+        description: 'Ya hubo intercambio sobre la matrícula. Incluye la evaluación de cursos, sedes, precios u horarios.',
+      },
+      {
+        slug: 'promesa_de_pago', label: 'Promesa de pago', terminal: false,
+        description: 'El contacto se comprometió a pagar en una fecha. Si vence sin comprobante, queda pendiente consultar por el pago.',
+      },
+      {
+        slug: 'venta_exitosa', label: 'Venta exitosa', terminal: true, opens_sale_flow: true,
+        description: 'Caja confirmó el importe que asegura la vacante según la modalidad acordada.',
+      },
+      {
+        slug: 'no_interesado', label: 'No interesado', terminal: true,
+        description: 'El contacto dijo expresamente que no continuará con esa matrícula.',
+      },
+      {
+        slug: 'sin_respuesta', label: 'Sin respuesta', terminal: true,
+        description: 'Pasaron 24 horas desde el octavo intento válido sin respuesta del contacto.',
+      },
+      {
+        slug: 'inactividad', label: 'Inactividad', terminal: true,
+        description: 'Pasó el plazo de espera del contacto sin retomar la negociación. Se usan 30 días para Cursos de Arte y 60 para Extensión Profesional.',
+      },
     ],
+    payment_reported: {
+      label: 'Pago reportado',
+      description: 'Se registró el comprobante y Caja tiene la verificación pendiente. El ciclo conserva su etapa.',
+    },
+    next_action_note: 'La próxima acción indica qué hacer, cuándo y quién se encarga. Por responder, Reintento y Contacto acordado son ejemplos.',
     next_action_types: [
       { slug: 'primer_contacto', label: 'Primer contacto' },
       { slug: 'reintento', label: 'Reintento' },

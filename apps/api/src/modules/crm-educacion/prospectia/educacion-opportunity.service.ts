@@ -1,10 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
+import { EDUCACION_CLOSE_REASONS, isOpenEducacionStage, normalizeEducacionStage } from '../educacion-stages';
 
 function enrichmentOf(payload: unknown): {
   fromMeta?: boolean;
@@ -238,7 +241,7 @@ export class EducacionOpportunityService {
     advisorEmail?: string | null;
     interestCourse?: string | null;
     close?: boolean;
-  }) {
+  }, access: { actorEmail: string; isCoordinator: boolean }) {
     const row = await this.prisma.educacionOpportunity.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
     if (row.commercialAuthority === 'wa') {
@@ -246,25 +249,59 @@ export class EducacionOpportunityService {
         'Esta oportunidad escribe etapa en mali-whatsapp (commercialAuthority=wa). Usá la API/UX de WA.',
       );
     }
-    const data: Prisma.EducacionOpportunityUpdateInput = {
-      lastInteractionAt: new Date(),
-    };
-    if (input.stageSlug != null) data.stageSlug = String(input.stageSlug).trim() || row.stageSlug;
+    const actor = access.actorEmail.trim().toLowerCase();
+    if (!access.isCoordinator && (!actor ||
+      ![row.advisorEmail?.toLowerCase(), row.nextActionOwnerEmail?.toLowerCase()].includes(actor))) {
+      throw new ForbiddenException('No tienes permiso para cambiar esta oportunidad');
+    }
+    const data: Prisma.EducacionOpportunityUpdateInput = {};
+    const currentStage = normalizeEducacionStage(row.stageSlug);
+    const stage = input.stageSlug?.trim() ? normalizeEducacionStage(input.stageSlug) : currentStage;
+    if (input.close || stage !== currentStage) {
+      if (row.closedAt) throw new ConflictException('El ciclo está cerrado');
+      if (stage === 'venta_exitosa') throw new BadRequestException('Caja debe confirmar el pago para cerrar la venta');
+      const terminal = (EDUCACION_CLOSE_REASONS as readonly string[]).includes(stage);
+      if ((!isOpenEducacionStage(stage) && !terminal) || (input.close && !terminal)) {
+        throw new BadRequestException('Selecciona una etapa comercial válida');
+      }
+      if (terminal && row.paymentReviewPending) {
+        throw new ConflictException('El ciclo tiene un comprobante pendiente de Caja');
+      }
+      data.stageSlug = stage;
+      if (terminal) Object.assign(data, {
+        closedAt: new Date(), closeReason: stage, nextActionType: null, nextActionAt: null,
+        nextActionOwnerEmail: null, deadlineStartedAt: null,
+      });
+    }
     if (input.advisorEmail !== undefined) {
-      data.advisorEmail = input.advisorEmail?.trim() || null;
+      const advisorEmail = input.advisorEmail?.trim().toLowerCase() || null;
+      if (advisorEmail !== (row.advisorEmail?.toLowerCase() ?? null)) {
+        if (!access.isCoordinator) throw new ForbiddenException('Solo el coordinador puede reasignar');
+        if (row.closedAt || data.closedAt) throw new ConflictException('El ciclo está cerrado');
+        data.advisorEmail = advisorEmail;
+        data.nextActionOwnerEmail = advisorEmail;
+      }
     }
     if (input.interestCourse !== undefined) {
       data.interestCourse = input.interestCourse?.trim() || null;
     }
-    if (input.close) {
-      data.closedAt = new Date();
+    try {
+      const updated = await this.prisma.educacionOpportunity.update({
+        where: {
+          id, commercialAuthority: 'one', stageSlug: row.stageSlug, closedAt: row.closedAt,
+          advisorEmail: row.advisorEmail, nextActionOwnerEmail: row.nextActionOwnerEmail,
+          paymentReviewPending: row.paymentReviewPending,
+        },
+        data,
+        include: { person: true },
+      });
+      return this.toListItem(updated);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new ConflictException('El ciclo cambió. Actualiza la ficha e inténtalo de nuevo.');
+      }
+      throw error;
     }
-    const updated = await this.prisma.educacionOpportunity.update({
-      where: { id },
-      data,
-      include: { person: true },
-    });
-    return this.toListItem(updated);
   }
 
   /** Alta nativa ONE (manual/widget). Escritor = one. */

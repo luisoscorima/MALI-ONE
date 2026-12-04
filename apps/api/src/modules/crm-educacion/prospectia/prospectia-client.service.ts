@@ -40,10 +40,13 @@ export type ProspectiaConversation = {
   last_activity_at?: number;
   created_at?: number;
   meta?: {
+    sender?: { id?: number } | null;
     assignee?: { id?: number; email?: string | null; name?: string | null } | null;
     team?: { id?: number; name?: string | null } | null;
   };
 };
+
+export const PROSPECTIA_STAGE_ATTRIBUTE = 'mali_one_stage';
 
 type Conversation = ProspectiaConversation;
 
@@ -212,6 +215,53 @@ export class ProspectiaClientService {
     );
   }
 
+  private stageApi() {
+    const token = process.env.PROSPECTIA_API_ACCESS_TOKEN?.trim();
+    const accountId = process.env.PROSPECTIA_ACCOUNT_ID?.trim() || '21';
+    if (!token || !/^\d+$/.test(accountId)) throw new Error('Prospectia sin configuración de API');
+    return { token, base: `https://prospectia.attachmedia.com/api/v1/accounts/${accountId}` };
+  }
+
+  async hasCommercialStageAttribute() {
+    const { base, token } = this.stageApi();
+    const definitions = await this.get<Array<{ attribute_key: string; attribute_model: unknown; attribute_display_type: unknown }>>(
+      new URL(`${base}/custom_attribute_definitions?attribute_model=0`), token,
+    );
+    return Array.isArray(definitions) && definitions.some(definition =>
+      definition.attribute_key === PROSPECTIA_STAGE_ATTRIBUTE
+      && [0, '0', 'conversation_attribute'].includes(definition.attribute_model as string | number)
+      && [0, '0', 'text'].includes(definition.attribute_display_type as string | number),
+    );
+  }
+
+  async setCommercialStage(conversationId: number, contactId: number, stage: string): Promise<void> {
+    const { base, token } = this.stageApi();
+    const url = `${base}/conversations/${conversationId}`;
+    const conversation = await this.get<ProspectiaConversation>(new URL(url), token);
+    if (conversation.id !== conversationId || conversation.meta?.sender?.id !== contactId) {
+      throw new Error('Prospectia: la conversación no corresponde al contacto vinculado');
+    }
+    const attributes = conversation.custom_attributes ?? {};
+    if (attributes[PROSPECTIA_STAGE_ATTRIBUTE] === stage) return;
+
+    // Chatwoot antiguo reemplaza todos los atributos, incluso si recibe merge.
+    const response = await fetch(`${url}/custom_attributes`, {
+      method: 'POST',
+      headers: { api_access_token: token, Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ merge: true, custom_attributes: { ...attributes, [PROSPECTIA_STAGE_ATTRIBUTE]: stage } }),
+      signal: AbortSignal.timeout(8000),
+      redirect: 'error',
+    });
+    if (!response.ok) throw new Error(`Prospectia HTTP ${response.status}`);
+    const result = await response.json() as { custom_attributes?: Record<string, unknown> };
+    if (result.custom_attributes?.[PROSPECTIA_STAGE_ATTRIBUTE] !== stage) {
+      const verified = await this.get<ProspectiaConversation>(new URL(url), token);
+      if (verified.custom_attributes?.[PROSPECTIA_STAGE_ATTRIBUTE] !== stage) {
+        throw new Error('Prospectia no confirmó la etapa comercial');
+      }
+    }
+  }
+
   async advisorEmailFor(contactId: number): Promise<string | null> {
     const conversation = await this.primaryConversation(contactId);
     const email = conversation?.meta?.assignee?.email?.trim().toLowerCase();
@@ -339,6 +389,7 @@ export class ProspectiaClientService {
       method: 'GET',
       headers: { api_access_token: token, Accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
+      redirect: 'error',
     });
     if (!response.ok) throw new Error(`Prospectia HTTP ${response.status}`);
     return response.json() as Promise<T>;

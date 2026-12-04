@@ -751,6 +751,12 @@ export class WhatsappCrmClientService {
     return this.request('GET', `/api/crm/education/cycles?${qs}`);
   }
 
+  fetchEducationQueueSnapshot(after: number) {
+    return this.request<{ items: WaEducationQueueCycle[]; next: number | null }>(
+      'GET', `/api/crm/education/queue-snapshot?after=${after}`,
+    );
+  }
+
   fetchEducationSla(params: { area?: string; from?: string; to?: string }) {
     const qs = new URLSearchParams({ area: params.area ?? 'all' });
     if (params.from) qs.set('from', params.from);
@@ -955,4 +961,23 @@ export class WhatsappCrmClientService {
     if (/^[1-9]\d{7,14}$/.test(digits)) return digits;
     return null;
   }
+}
+
+export interface WaEducationQueueCycle {
+  id: number;
+  category: string;
+  advisor_email: string | null;
+  advisor_name: string | null;
+  name: string | null;
+  last_name: string | null;
+  stage_slug: string;
+  source_label: string | null;
+  channel: string | null;
+  interest_course: string | null;
+  started_at: string;
+  updated_at: string;
+  closed_at: string | null;
+  close_reason: string | null;
+  promise_at: string | null;
+  requires_review: boolean;
 }

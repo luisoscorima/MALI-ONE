@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { useSearchParams } from 'react-router-dom';
-import { Columns3, Download, Link2, Plus, Save, UsersRound } from 'lucide-react';
+import { Columns3, Download, Ellipsis, Link2, Plus, Save, UsersRound } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { PageHeader } from '@/components/page-header';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
@@ -16,10 +16,10 @@ import {
 import {
   Badge, Button, DataTable, Dialog, DialogContent, DialogDescription, DialogFooter,
   DialogHeader, DialogTitle, DropdownMenu, DropdownMenuCheckboxItem,
-  DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger, Input, Label,
+  DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger, Input, Label,
   Pagination,
   Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue,
-  Tabs, TabsContent, TabsList, TabsTrigger,
+  Tabs, TabsContent,
 } from '@/components/ui';
 import { TreasuryStatusBadge } from './treasury-status';
 import { CrmEducacionBandejaPanel } from './crm-educacion-bandeja-panel';
@@ -32,8 +32,14 @@ const CRM_TABS = [
 type CrmTab = (typeof CRM_TABS)[number];
 
 function parseCrmTab(raw: string | null): CrmTab {
-  return CRM_TABS.includes(raw as CrmTab) ? (raw as CrmTab) : 'bandeja';
+  return CRM_TABS.includes(raw as CrmTab) ? (raw as CrmTab) : 'cola';
 }
+
+const CRM_UTILITIES: [Exclude<CrmTab, 'cola'>, string][] = [
+  ['bandeja', 'Bandeja anterior'], ['activities', 'Llamadas'], ['payments', 'Pagos y Caja'],
+  ['contacts', 'Contactos de WhatsApp'], ['tools', 'Importación e historial'],
+  ['opportunities', 'SLA y ciclos de WhatsApp'], ['campaigns', 'Campañas'],
+];
 
 const CATEGORY_SCOPE_LABELS: Record<EducationCategoryScope, string> = {
   all: 'Todas',
@@ -220,7 +226,7 @@ export function CrmEducacionPage() {
   const setTab = useCallback((value: string) => {
     const next = new URLSearchParams(searchParams);
     const parsed = parseCrmTab(value);
-    if (parsed === 'contacts') next.delete('tab');
+    if (parsed === 'cola') next.delete('tab');
     else next.set('tab', parsed);
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
@@ -1223,8 +1229,19 @@ export function CrmEducacionPage() {
     </Dialog>
     <PageHeader
       title="CRM Educación"
-      description="Bandeja + ficha comercial (ONE). Medios: mali-whatsapp, Prospectia, Anura. El asesor en WA no debe notar si el dato se mueve a ONE."
+      actions={<>
+        {tab !== 'cola' && <Button variant="outline" onClick={() => setTab('cola')}>Volver al CRM</Button>}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button type="button" variant="outline">
+            <Ellipsis className="size-4" aria-hidden="true" /> Herramientas del CRM
+          </Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {CRM_UTILITIES.map(([id, label]) => <DropdownMenuItem key={id} onSelect={() => setTab(id)}>{label}</DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </>}
     />
+    {tab !== 'cola' && <h2 className="text-xl font-semibold">{CRM_UTILITIES.find(([id]) => id === tab)?.[1]}</h2>}
     <div className="flex flex-wrap items-end gap-3">
       <div className="w-56 space-y-1">
         <Label>Categoría</Label>
@@ -1246,16 +1263,6 @@ export function CrmEducacionPage() {
       </Button>
     </div>
     <Tabs value={tab} onValueChange={(value) => setTab(value)}>
-      <TabsList className="flex h-auto flex-wrap gap-1">
-        <TabsTrigger value="bandeja">Bandeja</TabsTrigger>
-        <TabsTrigger value="cola">Cola / ficha</TabsTrigger>
-        <TabsTrigger value="activities">Llamadas</TabsTrigger>
-        <TabsTrigger value="payments">Pagos / Caja</TabsTrigger>
-        <TabsTrigger value="contacts">Contactos WA</TabsTrigger>
-        <TabsTrigger value="tools">Herramientas</TabsTrigger>
-        <TabsTrigger value="opportunities">SLA / ciclos WA</TabsTrigger>
-        <TabsTrigger value="campaigns">Campañas</TabsTrigger>
-      </TabsList>
       <TabsContent value="bandeja" className="space-y-4">
         <CrmEducacionBandejaPanel
           categoria={categoria}

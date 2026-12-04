@@ -101,6 +101,16 @@ Borrador local iniciado el 4 de diciembre de 2026 para ajustar el modelo objetiv
 - La primera señal identificable puede crear o vincular una persona, incluso sin conversación. El interés de matrícula abre o vincula un ciclo. Un mensaje repetido o un reintento de sincronización no debe crear otra persona ni otro ciclo. Un teléfono familiar compartido no basta para fusionar al contacto con el beneficiario.
 - Alcance: Educación. Revisar los consumidores compartidos, incluido PAM, antes de retirar escrituras existentes.
 
+### Etapa comercial compartida
+
+- MALI ONE conserva la etapa vigente de cada ciclo, su titular y el motivo de cierre. La lista oficial de etapas y el mapeo de datos históricos se aprueban por separado.
+- En la ficha de ONE, el asesor autorizado puede cambiar la etapa. Caja registra la venta exitosa al confirmar el pago.
+- En mali-whatsapp, la bandeja envía a ONE los cambios de etapa y titular para los ciclos del piloto. La ficha consulta a ONE y los reintentos conservan el mismo identificador de solicitud. Los ciclos históricos sin traspaso siguen con el escritor que les corresponde.
+- En Prospectia, **Etiquetas de conversación** incluye señales históricas de captación y seguimiento. **Estados ATC** es un campo de atención con valores como Solo información, Duplicado y Devolución. El campo de conversación **Etapa en MALI ONE** es la copia comercial que ONE publica en la conversación vinculada.
+- La importación desde Prospectia toma las etapas y los asesores de origen al crear el ciclo. En las siguientes importaciones refresca datos del canal y conserva la gestión comercial, el pago reportado y el cierre registrados en ONE.
+- El valor compartido corresponde al ciclo de matrícula. Una persona puede tener varios ciclos. Cuando la conversación todavía no está vinculada a un ciclo sin ambigüedad, el cambio queda guardado en ONE y su publicación espera el vínculo.
+- Cuando se apruebe la lista oficial, se configurarán los nombres visibles en ONE y mali-whatsapp y los valores del campo de Prospectia. Se probará el mismo cambio de etapa en los tres sistemas antes de habilitar la publicación general.
+
 ### Sede, vistas y permisos acordados
 
 - Guardar la sede de interés en las opciones de cada ciclo, junto con el curso cuando se conozca. Puede quedar por definir. Comparar sedes para una sola matrícula conserva un único ciclo.
@@ -117,13 +127,24 @@ Borrador local iniciado el 4 de diciembre de 2026 para ajustar el modelo objetiv
 - Precisar el inicio del plazo para otras tareas sin fecha acordada y cómo se elige al nuevo responsable.
 ## Lista de estados propuesta para la primera versión
 
-Cada ciclo abierto tiene una etapa comercial. Cuando cierra, se guarda el motivo y se conserva la historia de etapas.
+Esta propuesta está disponible en **CRM Educación → Ver estados**. Cada ciclo abierto tiene una etapa comercial. Al cerrar se guarda el motivo y el ciclo conserva su historia.
+
+### Ciclo abierto
 
 - **Por contactar.** Hay interés registrado y falta el primer contacto del equipo. El primer intento sin intercambio lleva a «Esperando respuesta». Una conversación efectiva sobre la matrícula lleva directamente a «En conversación».
 - **Esperando respuesta.** El equipo hizo el primer intento y aún no logró conversar sobre esa matrícula. La próxima acción puede ser un reintento. Una respuesta que inicia el intercambio lleva a «En conversación».
 - **En conversación.** Ya hay intercambio sobre la matrícula. Incluye comparar cursos, sedes, precios u horarios. Una pausa entre mensajes conserva la etapa. Si el lead se compromete a pagar, pasa a «Promesa de pago».
 - **Promesa de pago.** El lead asume un compromiso económico con fecha. Si vence sin comprobante, se conserva la etapa y aparece la tarea de consultar por el pago. Si retoma la evaluación de opciones, vuelve a «En conversación».
 
-Desde cualquier etapa se puede reportar un pago. El ciclo muestra el pago reportado y el pendiente de Caja, conserva su etapa mientras se verifica y queda protegido del cierre por inactividad. Al confirmar Caja el importe que asegura la vacante, cierra como «Venta exitosa», incluso sin promesa previa.
+### Motivos de cierre
 
-Resultados de cierre: **Venta exitosa**, **No interesado**, **Sin respuesta** e **Inactividad**, según las reglas anteriores. «Por responder», «Reintento» y «Contacto acordado» describen trabajo pendiente. «Evaluando» queda comprendido en «En conversación». El mapeo histórico de etiquetas de los canales debe conservar la evidencia disponible, especialmente si una etiqueta antigua de venta solo indica que se envió el comprobante.
+- **Venta exitosa.** Caja confirmó el importe que asegura la vacante según la modalidad acordada. Puede ocurrir sin promesa previa.
+- **No interesado.** El contacto dijo expresamente que no continuará con esa matrícula.
+- **Sin respuesta.** Pasaron 24 horas desde el octavo intento válido sin respuesta del contacto.
+- **Inactividad.** Pasó el plazo de espera del contacto sin retomar la negociación. Se usan 30 días para Cursos de Arte y 60 para Extensión Profesional.
+
+### Qué más puede aparecer en la ficha
+
+- **Pago reportado.** Se registró el comprobante y Caja tiene una verificación pendiente. Se conserva la etapa comercial mientras se verifica el pago y el ciclo queda protegido del cierre por inactividad.
+- **Próxima acción.** Indica qué hacer, cuándo y quién se encarga. «Por responder», «Reintento» y «Contacto acordado» son ejemplos. Una consulta que solo requiere respuesta puede aparecer en la bandeja antes de que exista un ciclo comercial.
+- **Evaluando.** Queda incluido en «En conversación». El mapeo de datos históricos conserva la evidencia original, especialmente si una etiqueta antigua de venta solo indica que se envió un comprobante.
