@@ -260,18 +260,20 @@ test('crea una campaña desde MALICHIMP con audiencia y contenido congelados', {
     assert.equal(saved.scheduledAt?.toISOString(), draftData.scheduledAt);
     assert.equal(saved.previewHtml, '<p>Copia editada</p>');
 
-    let deliveredToTransport = 0;
-    delivery.sendHtml = async () => {
-      deliveredToTransport++;
+    const deliveredSubjects: string[] = [];
+    delivery.sendHtml = async ({ subject }) => {
+      deliveredSubjects.push(subject);
       return { messageId: 'mock-ses-id' };
     };
     const testResult = await service.sendTestCampaign(user, {
       campaignId: saved.id,
       ...draftData,
+      subject: `[prueba] [PRUEBA] ${draftData.subject}`,
       contentRevision: saved.contentRevision ?? undefined,
       emails: [user.email],
     });
     assert.equal(testResult.sends[0]?.status, 'sent');
+    assert.deepEqual(deliveredSubjects, [`[PRUEBA] ${draftData.subject}`]);
     const resumed = await service.getCampaign(saved.id);
     assert.equal(resumed.audienceMode, 'emails');
     assert.deepEqual(resumed.includeContactIds, [contacts[0].id]);
@@ -311,7 +313,7 @@ test('crea una campaña desde MALICHIMP con audiencia y contenido congelados', {
       where: { campaignId: duplicated.id, isTest: false },
     });
     assert.equal(suppressed.status, 'suppressed');
-    assert.equal(deliveredToTransport, 1, 'Solo la prueba debe llegar al transporte simulado');
+    assert.equal(deliveredSubjects.length, 1, 'Solo la prueba debe llegar al transporte simulado');
 
     const setup = await service.getCampaignSetup();
     assert.ok(setup.groups.some((item) => item.id === groupId));
