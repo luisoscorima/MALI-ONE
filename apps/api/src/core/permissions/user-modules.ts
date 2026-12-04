@@ -16,6 +16,7 @@ export const ALL_APP_MODULES: AppModule[] = [
   AppModule.landings,
   AppModule.crm_pam,
   AppModule.crm_educacion,
+  AppModule.crm_educacion_coordinator,
   AppModule.catalog_educacion,
   AppModule.portfolio,
   AppModule.files,

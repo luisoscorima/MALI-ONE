@@ -38,6 +38,7 @@ export type AppModule =
   | 'landings'
   | 'crm_pam'
   | 'crm_educacion'
+  | 'crm_educacion_coordinator'
   | 'catalog_educacion'
   | 'portfolio'
   | 'files'

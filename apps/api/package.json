@@ -30,6 +30,8 @@
     "test:newsletter-working-copies": "node --import tsx --test src/modules/newsletters/newsletter-working-copy.test.ts",
     "test:screen-cast": "node --import tsx --test src/modules/screen-cast/screen-cast.gateway.test.ts src/modules/screen-cast/screen-cast.media.test.ts src/modules/screen-cast/screen-cast-playback-order.test.ts",
     "test:internal-comms:integration": "node --import tsx --test src/modules/internal-communications/internal-communications.integration.test.ts",
+    "test:crm-educacion": "node --import tsx --test src/modules/crm-educacion/educacion-stages.test.ts src/modules/crm-educacion/treasury-settlement.util.test.ts src/modules/crm-educacion/educacion-bandeja.test.ts src/modules/crm-educacion/educacion-assign.role.test.ts src/modules/crm-educacion/educacion-payment-flow.confirm.test.ts src/modules/crm-educacion/educacion-channel-apply.messaging.test.ts src/modules/crm-educacion/educacion-access.test.ts src/modules/crm-educacion/educacion-cycle.scope.test.ts src/modules/crm-educacion/prospectia/prospectia-mapping.test.ts",
+    "test:crm-educacion:migration-dry-run": "tsx prisma/scripts/crm-educacion-migration-dry-run.ts",
     "test:ses-events": "node --import tsx --test src/core/email-delivery/ses-event.test.ts src/core/email-delivery/email-tracking.test.ts src/core/email-delivery/email-merge-tags.test.ts src/core/email-delivery/email-inline-images.service.test.ts src/core/email-delivery/email-delivery.service.test.ts src/core/email-delivery/email-campaign-dispatcher.service.test.ts src/core/email-delivery/email-delivery-quota.service.test.ts",
     "test:ses-events:integration": "node --import tsx --test src/core/email-delivery/ses-event-processor.integration.test.ts"
   },

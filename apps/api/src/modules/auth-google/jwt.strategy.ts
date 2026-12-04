@@ -35,7 +35,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       where: { id: payload.sub },
       include: { moduleAccess: true },
     });
-    if (!user) {
+    if (!user || user.googleId.startsWith('local-dev:')) {
       return null;
     }
 

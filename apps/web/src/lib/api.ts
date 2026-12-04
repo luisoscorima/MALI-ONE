@@ -1084,6 +1084,68 @@ export const api = {
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
+  listCrmEducationQueue: (params?: {
+    categoria?: string; page?: number; limit?: number;
+    view?: 'unassigned' | 'all_open' | 'overdue' | 'my_pending' | 'my_cycles';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.categoria) qs.set('categoria', params.categoria);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.view) qs.set('view', params.view);
+    return request<{
+      items: Array<{
+        id: string; can_open: boolean; stage_slug: string; category: string; channel: string;
+        source_label: string | null; interest_course: string | null;
+        interest_sede: string | null; advisor_email?: string | null;
+        next_action_type: string | null; next_action_at: string | null;
+        payment_review_pending?: boolean; total_attempts?: number;
+        created_at: string;
+        person: {
+          id: string; name: string | null; last_name: string | null;
+          phone: string | null; email: string | null;
+        };
+        beneficiary: { id: string; name: string | null; last_name: string | null } | null;
+      }>;
+      total: number; page: number; limit: number; can_assign: boolean;
+    }>(`/api/crm-educacion/queue?${qs}`);
+  },
+  listCrmEducationShifts: () =>
+    request<Array<{ id: string; advisorEmail: string; weekday: number; startTime: string; endTime: string }>>(
+      '/api/crm-educacion/shifts',
+    ),
+  getCrmEducationCycleDetail: (id: string) =>
+    request<Record<string, unknown>>(`/api/crm-educacion/cycles/${encodeURIComponent(id)}/detail`),
+  assignCrmEducationOpportunity: (id: string, body: {
+    advisor_email: string; reason?: string;
+  }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/assign`, {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+  firstContactCrmEducationOpportunity: (id: string, body: {
+    outcome: 'no_exchange' | 'conversation';
+    channel?: 'call' | 'whatsapp' | 'other';
+    notes?: string;
+  }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/first-contact`, {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+  reportCrmEducationPayment: (id: string, body: {
+    transaction_code: string;
+    amount_agreed?: number;
+    modality?: 'pago_unico' | 'cuotas';
+    first_installment_amount?: number;
+    item_label?: string;
+  }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/report-payment`, {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+  listCrmEducationAdvisorPending: () =>
+    request<{
+      items: Array<{
+        id: string; stage_slug: string; advisor_email: string | null;
+        next_action_type: string | null; next_action_at: string | null;
+        is_owner: boolean;
+        person: { name: string | null; last_name: string | null; phone: string | null };
+      }>;
+    }>('/api/crm-educacion/advisor/pending'),
   createCrmEducationOpportunity: (body: {
     channel: 'manual' | 'widget' | 'anura';
     category: 'ca' | 'ep' | 'general';

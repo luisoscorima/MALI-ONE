@@ -29,6 +29,7 @@ enum AppModule {
   landings
   crm_pam
   crm_educacion
+  crm_educacion_coordinator
   catalog_educacion
   portfolio
   files
@@ -783,15 +784,78 @@ model EducacionPerson {
   email         String?
   name          String?
   lastName      String?
+  /// Documento de identidad (cuando se conozca)
+  documentId    String?
   waContactId   Int?
   /// Contact id Prospectia/Chatwoot (si aplica)
   prospectiaContactId String?
-  opportunities EducacionOpportunity[]
+  /// meta | tiktok | wa | anura | … → external id
+  channelRefs   EducacionPersonChannelRef[]
+  /// Ciclos donde esta persona es el contacto (cliente)
+  opportunitiesAsContact     EducacionOpportunity[] @relation("OpportunityContact")
+  /// Ciclos donde esta persona es el beneficiario (alumno)
+  opportunitiesAsBeneficiary EducacionOpportunity[] @relation("OpportunityBeneficiary")
+  ambiguousMatches           EducacionPersonMatchReview[]
 
   @@index([phone])
   @@index([email])
+  @@index([documentId])
   @@index([waContactId])
   @@index([prospectiaContactId])
+}
+
+/// Referencia estable de canal → persona (reintentos / sync no duplican ficha).
+model EducacionPersonChannelRef {
+  id         String   @id @default(cuid())
+  createdAt  DateTime @default(now())
+  personId   String
+  person     EducacionPerson @relation(fields: [personId], references: [id], onDelete: Cascade)
+  /// widget | meta | tiktok | prospectia | wa | anura | web
+  channel    String
+  externalId String
+  label      String?
+
+  @@unique([channel, externalId])
+  @@index([personId])
+}
+
+/// Coincidencia dudosa (teléfono compartido, etc.) pendiente de revisión humana.
+model EducacionPersonMatchReview {
+  id              String   @id @default(cuid())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  candidatePersonId String?
+  candidatePerson EducacionPerson? @relation(fields: [candidatePersonId], references: [id], onDelete: SetNull)
+  phone           String?
+  email           String?
+  reason          String
+  payload         Json?
+  /// pending | linked | dismissed
+  status          String   @default("pending")
+  resolvedAt      DateTime?
+  resolvedByEmail String?
+
+  @@index([status, createdAt])
+  @@index([phone])
+}
+
+/// Captación idempotente (formulario / leadgen). Un externalId → un pendiente.
+model EducacionCapture {
+  id            String   @id @default(cuid())
+  createdAt     DateTime @default(now())
+  /// widget | meta | tiktok | web | prospectia
+  sourceChannel String
+  /// ID estable del origen (lead.id widget, leadgen_id Meta, etc.)
+  externalId    String
+  personId      String?
+  opportunityId String?
+  opportunity   EducacionOpportunity? @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
+  payload       Json?
+  sourceLabel   String?
+
+  @@unique([sourceChannel, externalId])
+  @@index([opportunityId])
+  @@index([createdAt])
 }
 
 /// Oportunidad comercial nativa ONE. Canal prospectia = maestro ONE (piloto).
@@ -799,9 +863,13 @@ model EducacionOpportunity {
   id                String   @id @default(cuid())
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
+  /// Contacto / cliente (con quien habla el asesor)
   personId          String
-  person            EducacionPerson @relation(fields: [personId], references: [id], onDelete: Cascade)
-  /// prospectia | manual | widget | anura | wa_mirror | (futuros)
+  person            EducacionPerson @relation("OpportunityContact", fields: [personId], references: [id], onDelete: Cascade)
+  /// Beneficiario / alumno (puede ser la misma persona o distinta)
+  beneficiaryPersonId String?
+  beneficiary         EducacionPerson? @relation("OpportunityBeneficiary", fields: [beneficiaryPersonId], references: [id], onDelete: SetNull)
+  /// prospectia | manual | widget | anura | wa_mirror | meta | tiktok | (futuros)
   channel           String
   /// ID estable en sistema origen (Prospectia contact id, manual:cuid, etc.)
   externalId        String
@@ -815,6 +883,10 @@ model EducacionOpportunity {
   prospectiaStatus  String?
   /// Curso/interés (custom attr conversación o contacto)
   interestCourse    String?
+  /// Sede de interés (puede quedar por definir)
+  interestSede      String?
+  /// Opciones comparadas en el mismo ciclo: [{course?, sede?}]
+  interestOptions   Json?
   /// lead_scoring u otro score de Prospectia
   leadScore         Int?
   /// Prospectia-first: true si hay conversación Chatwoot (cualquier inbox). Independiente de mali-whatsapp.
@@ -825,11 +897,39 @@ model EducacionOpportunity {
   requiresReview    Boolean  @default(false)
   lastInteractionAt DateTime?
   closedAt          DateTime?
+  /// venta_exitosa | no_interesado | sin_respuesta | inactividad
+  closeReason       String?
   sourceLabel       String?
   /// Snapshot enriquecido: contact + conversation (labels, custom_attributes, assignee, team)
   payload           Json?
+  /// primer_contacto | reintento | contacto_acordado | consultar_pago | completar_ficha | otro
+  nextActionType    String?
+  nextActionAt      DateTime?
+  nextActionOwnerEmail String?
+  /// Inicio del plazo de 3 días de atención (reasignación)
+  deadlineStartedAt DateTime?
+  /// Contadores de intentos (día Lima YYYY-MM-DD)
+  callAttemptDay       String?
+  callAttemptsOnDay    Int      @default(0)
+  messageAttemptDay    String?
+  messageAttemptsOnDay Int      @default(0)
+  totalCallAttempts    Int      @default(0)
+  totalMessageAttempts Int      @default(0)
+  eighthAttemptAt      DateTime?
+  /// lead | team | caja — de quién es la próxima acción (cierre por inactividad)
+  inactivitySide       String?  @default("team")
+  paymentReportedAt    DateTime?
+  paymentReviewPending Boolean  @default(false)
+  /// pago_unico | cuotas
+  paymentModality      String?
+  firstInstallmentAmount Decimal? @db.Decimal(12, 2)
+  missingContactFields     Json?
+  missingBeneficiaryFields Json?
   activities        EducacionCrmActivity[]
   sales             EducacionSale[]
+  captures          EducacionCapture[]
+  ownershipChanges  EducacionOwnershipChange[]
+  attemptLogs       EducacionAttemptLog[]
 
   @@unique([channel, externalId])
   @@index([waCycleId])
@@ -842,6 +942,118 @@ model EducacionOpportunity {
   @@index([interestCourse])
   @@index([commercialAuthority, closedAt])
   @@index([stageSlug])
+  @@index([beneficiaryPersonId])
+  @@index([nextActionAt])
+  @@index([deadlineStartedAt])
+  @@index([closeReason])
+}
+
+/// Cambio de titular (reparto, reasignación, coordinador).
+model EducacionOwnershipChange {
+  id            String   @id @default(cuid())
+  createdAt     DateTime @default(now())
+  opportunityId String
+  opportunity   EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  fromEmail     String?
+  toEmail       String?
+  actorEmail    String
+  /// rotate | shift_open | reassign_sla | coordinator | continuity | cover_task
+  source        String
+  reason        String?
+
+  @@index([opportunityId, createdAt])
+  @@index([createdAt])
+}
+
+/// Intento de contacto por ciclo (llamada o mensajería). Campaña general: countsTowardLimit=false.
+model EducacionAttemptLog {
+  id                String   @id @default(cuid())
+  createdAt         DateTime @default(now())
+  opportunityId     String
+  opportunity       EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  /// call | messaging
+  kind              String
+  /// anura | mali_whatsapp | prospectia | manual
+  platform          String
+  /// Día Lima YYYY-MM-DD
+  dayKey            String
+  countsTowardLimit Boolean  @default(true)
+  actorEmail        String?
+  externalRef       String?
+  notes             String?
+
+  @@index([opportunityId, dayKey])
+  @@index([dayKey, kind])
+}
+
+/// Calendario semanal de turnos Educación.
+model EducacionAdvisorShift {
+  id           String   @id @default(cuid())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  advisorEmail String
+  /// 0=domingo … 6=sábado (Lima)
+  weekday      Int
+  /// HH:mm local Lima
+  startTime    String
+  endTime      String
+  active       Boolean  @default(true)
+
+  @@index([weekday, active])
+  @@index([advisorEmail])
+}
+
+/// Presencia / conexión de asesor durante el turno.
+model EducacionAdvisorPresence {
+  id           String   @id @default(cuid())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  advisorEmail String
+  /// Día Lima YYYY-MM-DD
+  dayKey       String
+  connectedAt  DateTime
+  lastSeenAt   DateTime
+  /// reserved | released | received
+  shiftShareStatus String @default("reserved")
+
+  @@unique([advisorEmail, dayKey])
+  @@index([dayKey, lastSeenAt])
+}
+
+/// Depósito Treasury pendiente de repartir entre matrículas.
+model EducacionPaymentPool {
+  id                String   @id @default(cuid())
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  transactionCode   String
+  provider          String?
+  providerPaymentId String?
+  amountTotal       Decimal  @db.Decimal(12, 2)
+  currency          String   @default("PEN")
+  /// pending_distribution | partial | allocated
+  status            String   @default("pending_distribution")
+  reportedByEmail   String?
+  allocations       EducacionPaymentAllocation[]
+
+  @@unique([transactionCode])
+  @@index([status])
+}
+
+model EducacionPaymentAllocation {
+  id               String   @id @default(cuid())
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  poolId           String
+  pool             EducacionPaymentPool @relation(fields: [poolId], references: [id], onDelete: Cascade)
+  saleId           String
+  sale             EducacionSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  amount           Decimal  @db.Decimal(12, 2)
+  confirmedByCaja  Boolean  @default(false)
+  confirmedAt      DateTime?
+  confirmedByEmail String?
+
+  @@unique([poolId, saleId])
+  @@index([saleId])
 }
 
 /// Cursor / estado del poller Prospectia → ONE.
@@ -913,8 +1125,11 @@ model EducacionSale {
   payerName       String?
   reportedTxnCode String?
   notes           String?
+  /// true cuando el depósito está asociado pero falta instrucción de reparto
+  distributionPending Boolean @default(false)
   items           EducacionSaleItem[]
   applications    EducacionPaymentApplication[]
+  allocations     EducacionPaymentAllocation[]
 
   @@unique([waCycleId])
   @@unique([opportunityId])

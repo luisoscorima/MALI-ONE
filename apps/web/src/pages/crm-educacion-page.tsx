@@ -23,10 +23,11 @@ import {
 } from '@/components/ui';
 import { TreasuryStatusBadge } from './treasury-status';
 import { CrmEducacionBandejaPanel } from './crm-educacion-bandeja-panel';
+import { CrmEducacionColaPanel } from './crm-educacion-cola-panel';
 
 const EDUCATION_AREA: EducationArea = 'educacion';
 const CRM_TABS = [
-  'bandeja', 'activities', 'payments', 'contacts', 'tools', 'opportunities', 'campaigns',
+  'bandeja', 'cola', 'activities', 'payments', 'contacts', 'tools', 'opportunities', 'campaigns',
 ] as const;
 type CrmTab = (typeof CRM_TABS)[number];
 
@@ -1247,6 +1248,7 @@ export function CrmEducacionPage() {
     <Tabs value={tab} onValueChange={(value) => setTab(value)}>
       <TabsList className="flex h-auto flex-wrap gap-1">
         <TabsTrigger value="bandeja">Bandeja</TabsTrigger>
+        <TabsTrigger value="cola">Cola / ficha</TabsTrigger>
         <TabsTrigger value="activities">Llamadas</TabsTrigger>
         <TabsTrigger value="payments">Pagos / Caja</TabsTrigger>
         <TabsTrigger value="contacts">Contactos WA</TabsTrigger>
@@ -1262,6 +1264,9 @@ export function CrmEducacionPage() {
             setTab('payments');
           }}
         />
+      </TabsContent>
+      <TabsContent value="cola" className="space-y-4">
+        <CrmEducacionColaPanel categoria={categoria} />
       </TabsContent>
       <TabsContent value="contacts" className="space-y-4">
         {contactError && <AlertBanner variant="error">{contactError}</AlertBanner>}

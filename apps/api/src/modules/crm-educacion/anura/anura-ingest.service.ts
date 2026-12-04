@@ -704,7 +704,7 @@ export class AnuraIngestService {
       phoneDigits.startsWith('51') ? `+${phoneDigits}` : `+51${phoneDigits}`,
     ];
     const personInclude = {
-      opportunities: {
+      opportunitiesAsContact: {
         where: { closedAt: null },
         orderBy: [{ createdAt: 'desc' as const }],
         take: 1,
@@ -724,7 +724,7 @@ export class AnuraIngestService {
         include: personInclude,
       });
     }
-    const opportunity = person?.opportunities[0] ?? null;
+    const opportunity = person?.opportunitiesAsContact[0] ?? null;
     if (opportunity) {
       return {
         waCycleId: opportunity.waCycleId ?? null,

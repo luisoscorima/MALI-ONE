@@ -12,6 +12,11 @@ import { AnuraIngestService } from './anura/anura-ingest.service';
 import { AnuraWebhookController } from './anura/anura-webhook.controller';
 import { EducacionBandejaService } from './educacion-bandeja.service';
 import { EducacionChannelEventService } from './educacion-channel-event.service';
+import { EducacionIntakeService } from './educacion-intake.service';
+import { EducacionCycleService } from './educacion-cycle.service';
+import { EducacionShiftService } from './educacion-shift.service';
+import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
+import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 
 @Module({
   controllers: [CrmEducacionController, CrmEducacionInternalController, AnuraWebhookController],
@@ -21,6 +26,11 @@ import { EducacionChannelEventService } from './educacion-channel-event.service'
     EducacionSaleService,
     EducacionBandejaService,
     EducacionChannelEventService,
+    EducacionIntakeService,
+    EducacionCycleService,
+    EducacionShiftService,
+    EducacionPaymentFlowService,
+    EducacionChannelApplyService,
     ProspectiaClientService,
     ProspectiaIngestService,
     EducacionOpportunityService,
@@ -33,6 +43,11 @@ import { EducacionChannelEventService } from './educacion-channel-event.service'
     ProspectiaIngestService,
     EducacionBandejaService,
     EducacionChannelEventService,
+    EducacionIntakeService,
+    EducacionCycleService,
+    EducacionShiftService,
+    EducacionPaymentFlowService,
+    EducacionChannelApplyService,
   ],
 })
 export class CrmEducacionModule {}

@@ -45,25 +45,43 @@ const LABEL_PRIORITY: Record<string, number> = {
   sin_respuesta: 40,
 };
 
-/** Etiqueta Prospectia → etapa CRM Educación (slug aproximado). */
+/**
+ * Etiqueta Prospectia → etapa CRM Educación (catálogo acuerdos).
+ * «venta_exitosa_*» histórica suele indicar solo comprobante enviado → Pago reportado
+ * (ciclo abierto + paymentReviewPending). «alumno_matriculado» sí implica confirmación.
+ */
 const LABEL_TO_STAGE: Record<string, string> = {
-  venta_exitosa_arte: 'venta_exitosa',
-  venta_exitosa_ep: 'venta_exitosa',
+  venta_exitosa_arte: 'en_conversacion',
+  venta_exitosa_ep: 'en_conversacion',
   alumno_matriculado: 'venta_exitosa',
-  sql_cursos_de_arte: 'negociacion',
-  sql_ep: 'negociacion',
-  sql_experiencias: 'negociacion',
-  agendamiento: 'seguimiento',
+  sql_cursos_de_arte: 'en_conversacion',
+  sql_ep: 'en_conversacion',
+  sql_experiencias: 'en_conversacion',
+  agendamiento: 'esperando_respuesta',
   mql_cursos_de_arte: 'por_contactar',
   mql_ep: 'por_contactar',
   mql_experiencias: 'por_contactar',
-  no_contesta: 'seguimiento',
-  sin_respuesta: 'seguimiento',
-  no_vent_cliente: 'perdido',
-  no_vent_horario: 'perdido',
-  no_vent_sede: 'perdido',
-  obj_precio: 'perdido',
+  no_contesta: 'esperando_respuesta',
+  sin_respuesta: 'sin_respuesta',
+  no_vent_cliente: 'no_interesado',
+  no_vent_horario: 'no_interesado',
+  no_vent_sede: 'no_interesado',
+  obj_precio: 'en_conversacion',
+  contactado: 'esperando_respuesta',
+  evaluando: 'en_conversacion',
+  promesa: 'promesa_de_pago',
+  perdido: 'inactividad',
 };
+
+/** Etiquetas Prospectia que solo acreditan comprobante enviado (no Caja). */
+export const PROSPECTIA_PAYMENT_REPORTED_LABELS = new Set([
+  'venta_exitosa_arte',
+  'venta_exitosa_ep',
+]);
+
+export function isProspectiaPaymentReportedOnly(label?: string | null): boolean {
+  return PROSPECTIA_PAYMENT_REPORTED_LABELS.has(String(label ?? '').trim().toLowerCase());
+}
 
 /** Custom attrs Chatwoot/Prospectia de anuncio Meta (CTWA). UI: ID/URL/Título/Cuerpo del anuncio Meta. */
 export const PROSPECTIA_META_CTWA_KEYS = [
@@ -108,6 +126,8 @@ export type ProspectiaEnrichment = {
   category: 'ca' | 'ep' | 'general';
   stageSlug: string;
   prospectiaStatus: string | null;
+  /** True si la etiqueta histórica solo indica comprobante (Pago reportado). */
+  paymentReportedOnly: boolean;
   interestCourse: string | null;
   leadScore: number | null;
   advisorEmail: string | null;
@@ -232,6 +252,7 @@ export function enrichFromProspectiaConversation(input: {
     category,
     stageSlug,
     prospectiaStatus,
+    paymentReportedOnly: isProspectiaPaymentReportedOnly(prospectiaStatus),
     interestCourse,
     leadScore,
     advisorEmail: advisorEmail && advisorEmail.includes('@') ? advisorEmail : null,

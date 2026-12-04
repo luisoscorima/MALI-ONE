@@ -17,6 +17,8 @@ import { Public } from '../../core/guards/public.decorator';
 import { EducacionSaleService } from './educacion-sale.service';
 import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 import { EducacionChannelEventService } from './educacion-channel-event.service';
+import { EducacionChannelApplyService } from './educacion-channel-apply.service';
+import { EducacionIntakeService } from './educacion-intake.service';
 
 class InternalAssociateBody {
   @IsInt() @Min(1) waCycleId!: number;
@@ -53,6 +55,8 @@ export class CrmEducacionInternalController {
     private readonly sales: EducacionSaleService,
     private readonly opportunities: EducacionOpportunityService,
     private readonly channelEvents: EducacionChannelEventService,
+    private readonly channelApply: EducacionChannelApplyService,
+    private readonly intake: EducacionIntakeService,
     private readonly config: ConfigService,
   ) {}
 
@@ -170,21 +174,69 @@ export class CrmEducacionInternalController {
   }
 
   /**
-   * Outbox shadow WA→ONE. Idempotente por eventId. No escribe etapa comercial.
+   * Outbox WA→ONE. Idempotente por eventId.
+   * La recepción se confirma al instante; la aplicación comercial se procesa en apply.
    */
   @Public()
   @Post('channel-events')
-  ingestChannelEvent(
+  async ingestChannelEvent(
     @Body() body: InternalChannelEventBody,
     @Headers('x-crm-educacion-service-token') headerToken?: string,
     @Headers('authorization') authorization?: string,
   ) {
     this.assertServiceToken(headerToken, authorization);
-    return this.channelEvents.ingest({
+    const ingested = await this.channelEvents.ingest({
       eventId: body.eventId,
       eventType: body.eventType,
       occurredAt: body.occurredAt,
       payload: body.payload,
+    });
+    // Aplicación best-effort del evento recién recibido (idempotente).
+    const applied = await this.channelApply.applyPending(5);
+    return { ...ingested, apply: applied };
+  }
+
+  @Public()
+  @Post('channel-events/apply')
+  applyChannelEvents(
+    @Query('limit') limitRaw: string | undefined,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    const limit = limitRaw ? Number(limitRaw) : 50;
+    return this.channelApply.applyPending(Number.isFinite(limit) ? limit : 50);
+  }
+
+  @Public()
+  @Post('captures')
+  ingestCapture(
+    @Body() body: Record<string, unknown>,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    return this.intake.ingestCapture({
+      sourceChannel: String(body.sourceChannel ?? body.source_channel ?? 'web') as
+        'widget' | 'meta' | 'tiktok' | 'web' | 'manual' | 'prospectia',
+      externalId: String(body.externalId ?? body.external_id ?? ''),
+      category: (body.category as 'ca' | 'ep' | 'general') || 'general',
+      name: body.name ? String(body.name) : undefined,
+      lastName: body.lastName || body.last_name
+        ? String(body.lastName ?? body.last_name)
+        : undefined,
+      phone: body.phone ? String(body.phone) : undefined,
+      email: body.email ? String(body.email) : undefined,
+      interestCourse: body.interestCourse || body.interest_course
+        ? String(body.interestCourse ?? body.interest_course)
+        : undefined,
+      interestSede: body.interestSede || body.interest_sede
+        ? String(body.interestSede ?? body.interest_sede)
+        : undefined,
+      sourceLabel: body.sourceLabel || body.source_label
+        ? String(body.sourceLabel ?? body.source_label)
+        : undefined,
+      payload: body as Record<string, unknown>,
     });
   }
 

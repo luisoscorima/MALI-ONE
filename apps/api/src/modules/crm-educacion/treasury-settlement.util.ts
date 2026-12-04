@@ -79,9 +79,23 @@ export function classifyTreasurySettlementStatus(
   return 'unknown';
 }
 
-/** Ciclo WA puede cerrar: liquidado o Autorizada/processing. */
+/**
+ * Cierre automático por estado Treasury (legado WA).
+ * En el modelo ONE acordado, solo Caja confirma venta exitosa; la autorización
+ * del proveedor deja validación pendiente (ver settlementAwaitsCaja).
+ */
 export function settlementClosesCycle(kind: TreasurySettlementKind): boolean {
   return kind === 'positive' || kind === 'authorized';
+}
+
+/** ONE: autorización del proveedor NO cierra; espera confirmación de Caja. */
+export function settlementAwaitsCaja(kind: TreasurySettlementKind): boolean {
+  return kind === 'authorized' || kind === 'in_progress' || kind === 'positive';
+}
+
+/** ONE: no cerrar ciclo solo por match Treasury (Caja confirma). */
+export function settlementClosesCycleOne(_kind: TreasurySettlementKind): boolean {
+  return false;
 }
 
 /** Obs para Caja: todo lo que no esté liquidado/pagado. */

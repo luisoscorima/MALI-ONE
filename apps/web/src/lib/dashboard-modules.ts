@@ -140,6 +140,12 @@ export const moduleMeta: Record<
     group: 'crms',
     accent: 'cyan',
   },
+  crm_educacion_coordinator: {
+    to: '/admin/crm-educacion',
+    icon: GraduationCap,
+    group: 'crms',
+    accent: 'cyan',
+  },
   catalog_educacion: {
     to: '/admin/catalogo-educacion',
     icon: Library,

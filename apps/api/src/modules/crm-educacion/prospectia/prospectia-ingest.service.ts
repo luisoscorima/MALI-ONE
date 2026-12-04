@@ -266,6 +266,21 @@ export class ProspectiaIngestService {
       leadScore: enrichment.leadScore,
       cameWithInbound: hasProspectiaChat,
       lastInteractionAt,
+      // venta_exitosa_* histórica = comprobante enviado → Pago reportado (no cierra).
+      ...(enrichment.paymentReportedOnly
+        ? {
+            paymentReportedAt: lastInteractionAt,
+            paymentReviewPending: true,
+            inactivitySide: 'caja' as const,
+            closedAt: null,
+            closeReason: null,
+          }
+        : enrichment.stageSlug === 'venta_exitosa'
+          ? {
+              closedAt: lastInteractionAt,
+              closeReason: 'venta_exitosa',
+            }
+          : {}),
       sourceLabel: prospectiaSourceLabel({
         fromMeta: enrichment.fromMeta,
         interestCourse: enrichment.interestCourse,

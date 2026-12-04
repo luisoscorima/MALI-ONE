@@ -1,4 +1,16 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseIntPipe, Patch, Post, Query, Req } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { AppModule, type User } from '@prisma/client';
 import type { Request } from 'express';
 import {
@@ -14,6 +26,18 @@ import { EducacionOpportunityService } from './prospectia/educacion-opportunity.
 import { ProspectiaIngestService } from './prospectia/prospectia-ingest.service';
 import { AnuraIngestService } from './anura/anura-ingest.service';
 import { EducacionBandejaService } from './educacion-bandeja.service';
+import { EducacionIntakeService } from './educacion-intake.service';
+import { EducacionCycleService } from './educacion-cycle.service';
+import { EducacionShiftService } from './educacion-shift.service';
+import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
+import { EducacionChannelApplyService } from './educacion-channel-apply.service';
+import { commercialStagesCatalog } from './educacion-stages';
+import {
+  educacionActorEmail,
+  isEducacionCaja,
+  isEducacionCoordinator,
+  type EducacionAuthUser,
+} from './educacion-access';
 
 class ListContactsQuery {
   @IsOptional() @IsIn([...EDUCATION_CATEGORY_SCOPES]) categoria?: string;
@@ -194,6 +218,120 @@ class ReversePaymentBody {
   @IsOptional() @IsString() @MaxLength(500) reason?: string;
 }
 
+class FirstContactBody {
+  @IsIn(['no_exchange', 'conversation']) outcome!: 'no_exchange' | 'conversation';
+  @IsOptional() @IsIn(['call', 'whatsapp', 'other']) channel?: 'call' | 'whatsapp' | 'other';
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
+  @IsOptional() @IsString() @MaxLength(80) technical_result?: string;
+}
+
+class AssignBody {
+  @IsEmail() advisor_email!: string;
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
+class ScheduleNextActionBody {
+  @IsString() @MaxLength(64) next_action_type!: string;
+  @IsString() @MaxLength(40) next_action_at!: string;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
+}
+
+class CoverTaskBody {
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
+  @IsOptional() @IsIn(['attempted', 'reached', 'no_answer', 'other'])
+  result?: 'attempted' | 'reached' | 'no_answer' | 'other';
+}
+
+class LinkMessageBody {
+  @IsOptional() @IsBoolean() mark_general_inquiry?: boolean;
+  @IsOptional() @IsString() @MaxLength(120) event_id?: string;
+  @IsOptional() @IsString() @MaxLength(120) wa_message_id?: string;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
+}
+
+class ConfirmAnuraBody {
+  @IsBoolean() produced_conversation!: boolean;
+  @IsOptional() @IsString() activity_id?: string;
+  @IsOptional() @IsString() @MaxLength(80) technical_result?: string;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
+}
+
+class ReportPaymentBody {
+  @IsString() @MaxLength(120) transaction_code!: string;
+  @IsOptional() @IsNumber() amount_agreed?: number;
+  @IsOptional() @IsIn(['pago_unico', 'cuotas']) modality?: 'pago_unico' | 'cuotas';
+  @IsOptional() @IsNumber() first_installment_amount?: number;
+  @IsOptional() @IsString() @MaxLength(200) item_label?: string;
+}
+
+class SharedDepositAllocBody {
+  @IsString() sale_id!: string;
+  @IsNumber() amount!: number;
+}
+
+class SharedDepositBody {
+  @IsString() @MaxLength(120) transaction_code!: string;
+  @IsNumber() amount_total!: number;
+  @IsOptional() @IsString() currency?: string;
+  @IsOptional() @IsString() provider?: string;
+  @IsOptional() @IsString() provider_payment_id?: string;
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => SharedDepositAllocBody)
+  allocations?: SharedDepositAllocBody[];
+}
+
+class ConfirmCajaBody {
+  @IsString() sale_id!: string;
+  @IsIn(['niubiz', 'paycash', 'mercadopago']) provider!: 'niubiz' | 'paycash' | 'mercadopago';
+  @IsString() provider_payment_id!: string;
+  @IsString() transaction_code!: string;
+  @IsNumber() amount_applied!: number;
+  @IsOptional() @IsString() currency?: string;
+}
+
+class CaptureBeneficiaryBody {
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() @IsString() last_name?: string;
+  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsEmail() email?: string;
+  @IsOptional() @IsString() document_id?: string;
+}
+
+class CaptureBody {
+  @IsIn(['widget', 'meta', 'tiktok', 'web', 'manual', 'prospectia'])
+  source_channel!: 'widget' | 'meta' | 'tiktok' | 'web' | 'manual' | 'prospectia';
+  @IsString() @MaxLength(160) external_id!: string;
+  @IsOptional() @IsIn(['ca', 'ep', 'general']) category?: 'ca' | 'ep' | 'general';
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() @IsString() last_name?: string;
+  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsEmail() email?: string;
+  @IsOptional() @IsString() interest_course?: string;
+  @IsOptional() @IsString() interest_sede?: string;
+  @IsOptional() @IsArray() interest_options?: Array<{ course?: string; sede?: string }>;
+  @IsOptional() @ValidateNested() @Type(() => CaptureBeneficiaryBody)
+  beneficiary?: CaptureBeneficiaryBody;
+  @IsOptional() @IsBoolean() force_new_cycle?: boolean;
+  @IsOptional() @IsString() source_label?: string;
+  @IsOptional() @IsObject() payload?: Record<string, unknown>;
+}
+
+class AdditionalCycleBody {
+  @IsIn(['ca', 'ep', 'general']) category!: 'ca' | 'ep' | 'general';
+  @IsOptional() @IsString() interest_course?: string;
+  @IsOptional() @IsString() interest_sede?: string;
+  @IsOptional() @ValidateNested() @Type(() => CaptureBeneficiaryBody)
+  beneficiary?: CaptureBeneficiaryBody;
+  @IsOptional() @IsString() source_label?: string;
+}
+
+class ShiftBody {
+  @IsEmail() advisor_email!: string;
+  @IsInt() weekday!: number;
+  @IsString() start_time!: string;
+  @IsString() end_time!: string;
+  @IsOptional() @IsBoolean() active?: boolean;
+}
+
 @Controller('crm-educacion')
 @RequireModule(AppModule.crm_educacion)
 export class CrmEducacionController {
@@ -205,6 +343,11 @@ export class CrmEducacionController {
     private readonly opportunities: EducacionOpportunityService,
     private readonly prospectiaIngest: ProspectiaIngestService,
     private readonly anuraIngest: AnuraIngestService,
+    private readonly intake: EducacionIntakeService,
+    private readonly cycleService: EducacionCycleService,
+    private readonly shifts: EducacionShiftService,
+    private readonly paymentFlow: EducacionPaymentFlowService,
+    private readonly channelApply: EducacionChannelApplyService,
   ) {}
 
   @Get('contacts')
@@ -274,26 +417,12 @@ export class CrmEducacionController {
   }
 
   /**
-   * Catálogo de etapas comerciales destino ONE.
+   * Catálogo de etapas comerciales destino ONE (acuerdos CRM Educación).
    * Mientras WA escriba etapas, el CRUD operativo de estados sigue espejado vía catalog-educacion → WA.
    */
   @Get('commercial-stages')
   commercialStages() {
-    return {
-      source: 'one',
-      mirror_while_wa_writes: true,
-      stages: [
-        { slug: 'por_contactar', label: 'Por contactar', terminal: false },
-        { slug: 'contactado', label: 'Contactado', terminal: false },
-        { slug: 'evaluando', label: 'Evaluando', terminal: false },
-        { slug: 'promesa', label: 'Promesa', terminal: false },
-        { slug: 'venta_exitosa', label: 'Venta exitosa', terminal: false, opens_sale_flow: true },
-        { slug: 'no_contesta', label: 'No contesta', terminal: false },
-        { slug: 'no_interesado', label: 'No interesado', terminal: true },
-        { slug: 'perdido', label: 'Perdido', terminal: true },
-      ],
-      note: 'stage_slug = etapa comercial. prospectia_status = solo lectura (≠ etapa). Sync/espejo hacia WA mientras commercialAuthority=wa en canales WA.',
-    };
+    return commercialStagesCatalog();
   }
 
   @Get('bandeja')
@@ -533,5 +662,285 @@ export class CrmEducacionController {
   @Patch('sales/:id/billing')
   patchBilling(@Param('id') id: string, @Body() body: BillingBody) {
     return this.sales.patchBilling(id, body);
+  }
+
+  // ─── CRM Educación v2: cola, gestión, turnos, pagos ─────────────────
+
+  @Get('queue')
+  listQueue(
+    @Query('categoria') categoria?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('view') view?: string,
+    @Req() req?: Request,
+  ) {
+    const allowed = ['unassigned', 'all_open', 'overdue', 'my_pending', 'my_cycles'] as const;
+    const selected = (allowed as readonly string[]).includes(String(view ?? ''))
+      ? (view as (typeof allowed)[number])
+      : 'unassigned';
+    const user = req?.user as EducacionAuthUser;
+    return this.cycleService.listQueue({
+      categoria,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+      view: selected,
+      actorEmail: educacionActorEmail(user),
+      isCoordinator: isEducacionCoordinator(user),
+    });
+  }
+
+  @Get('advisor/pending')
+  advisorPending(@Req() req: Request) {
+    return this.cycleService.listAdvisorPending((req.user as User).email);
+  }
+
+  @Get('cycles/:id/detail')
+  cycleDetail(@Param('id') id: string, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    return this.cycleService.getCycleDetail(id, {
+      actorEmail: educacionActorEmail(user),
+      isCoordinator: isEducacionCoordinator(user),
+    });
+  }
+
+  @Post('opportunities/:id/schedule-next-action')
+  scheduleNextAction(
+    @Param('id') id: string,
+    @Body() body: ScheduleNextActionBody,
+    @Req() req: Request,
+  ) {
+    return this.cycleService.scheduleNextAction({
+      opportunityId: id,
+      nextActionType: body.next_action_type,
+      nextActionAt: new Date(body.next_action_at),
+      actorEmail: (req.user as User).email,
+      notes: body.notes,
+    });
+  }
+
+  @Post('opportunities/:id/first-contact')
+  firstContact(
+    @Param('id') id: string,
+    @Body() body: FirstContactBody,
+    @Req() req: Request,
+  ) {
+    return this.cycleService.registerFirstContact({
+      opportunityId: id,
+      outcome: body.outcome,
+      channel: body.channel,
+      notes: body.notes,
+      technicalResult: body.technical_result,
+      actorEmail: (req.user as User).email,
+    });
+  }
+
+  @Post('opportunities/:id/assign')
+  assignOpportunity(
+    @Param('id') id: string,
+    @Body() body: AssignBody,
+    @Req() req: Request,
+  ) {
+    const user = req.user as EducacionAuthUser;
+    return this.cycleService.assignFromQueue({
+      opportunityId: id,
+      advisorEmail: body.advisor_email,
+      actorEmail: educacionActorEmail(user) || user.email,
+      isCoordinator: isEducacionCoordinator(user),
+      reason: body.reason,
+    });
+  }
+
+  @Post('opportunities/:id/cover-task')
+  coverTask(
+    @Param('id') id: string,
+    @Body() body: CoverTaskBody,
+    @Req() req: Request,
+  ) {
+    return this.cycleService.coverTask({
+      opportunityId: id,
+      actorEmail: (req.user as User).email,
+      notes: body.notes,
+      result: body.result,
+    });
+  }
+
+  @Post('opportunities/:id/link-message')
+  linkMessage(
+    @Param('id') id: string,
+    @Body() body: LinkMessageBody,
+    @Req() req: Request,
+  ) {
+    return this.cycleService.linkMessage({
+      opportunityId: body.mark_general_inquiry ? null : id,
+      markGeneralInquiry: body.mark_general_inquiry,
+      eventId: body.event_id,
+      waMessageId: body.wa_message_id,
+      notes: body.notes,
+      actorEmail: (req.user as User).email,
+    });
+  }
+
+  @Post('opportunities/:id/confirm-anura')
+  confirmAnura(
+    @Param('id') id: string,
+    @Body() body: ConfirmAnuraBody,
+    @Req() req: Request,
+  ) {
+    return this.cycleService.confirmAnuraCommercial({
+      opportunityId: id,
+      activityId: body.activity_id,
+      producedConversation: body.produced_conversation,
+      technicalResult: body.technical_result,
+      notes: body.notes,
+      actorEmail: (req.user as User).email,
+    });
+  }
+
+  @Post('opportunities/:id/report-payment')
+  reportPayment(
+    @Param('id') id: string,
+    @Body() body: ReportPaymentBody,
+    @Req() req: Request,
+  ) {
+    return this.paymentFlow.reportPayment({
+      opportunityId: id,
+      transactionCode: body.transaction_code,
+      amountAgreed: body.amount_agreed,
+      modality: body.modality,
+      firstInstallmentAmount: body.first_installment_amount,
+      itemLabel: body.item_label,
+      actorEmail: (req.user as User).email,
+    });
+  }
+
+  @Post('payments/shared-deposit')
+  sharedDeposit(@Body() body: SharedDepositBody, @Req() req: Request) {
+    return this.paymentFlow.reportSharedDeposit({
+      transactionCode: body.transaction_code,
+      amountTotal: body.amount_total,
+      currency: body.currency,
+      provider: body.provider,
+      providerPaymentId: body.provider_payment_id,
+      allocations: body.allocations?.map((a) => ({
+        saleId: a.sale_id,
+        amount: a.amount,
+      })),
+      actorEmail: (req.user as User).email,
+    });
+  }
+
+  @Post('payments/confirm-caja')
+  confirmCaja(@Body() body: ConfirmCajaBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!isEducacionCaja(user)) {
+      throw new ForbiddenException(
+        'Solo Caja (módulo Treasury o rol de caja) puede confirmar el pago',
+      );
+    }
+    return this.paymentFlow.confirmByCaja({
+      saleId: body.sale_id,
+      provider: body.provider,
+      providerPaymentId: body.provider_payment_id,
+      transactionCode: body.transaction_code,
+      amountApplied: body.amount_applied,
+      currency: body.currency,
+      actorEmail: educacionActorEmail(user) || user.email,
+    });
+  }
+
+  @Post('captures')
+  ingestCapture(@Body() body: CaptureBody) {
+    return this.intake.ingestCapture({
+      sourceChannel: body.source_channel,
+      externalId: body.external_id,
+      category: body.category,
+      name: body.name,
+      lastName: body.last_name,
+      phone: body.phone,
+      email: body.email,
+      interestCourse: body.interest_course,
+      interestSede: body.interest_sede,
+      interestOptions: body.interest_options,
+      beneficiary: body.beneficiary
+        ? {
+            name: body.beneficiary.name,
+            lastName: body.beneficiary.last_name,
+            phone: body.beneficiary.phone,
+            email: body.beneficiary.email,
+            documentId: body.beneficiary.document_id,
+          }
+        : undefined,
+      forceNewCycle: body.force_new_cycle,
+      sourceLabel: body.source_label,
+      payload: body.payload,
+    });
+  }
+
+  @Post('persons/:id/additional-cycle')
+  additionalCycle(
+    @Param('id') id: string,
+    @Body() body: AdditionalCycleBody,
+    @Req() req: Request,
+  ) {
+    return this.intake.openAdditionalCycle({
+      personId: id,
+      category: body.category,
+      interestCourse: body.interest_course,
+      interestSede: body.interest_sede,
+      beneficiary: body.beneficiary
+        ? {
+            name: body.beneficiary.name,
+            lastName: body.beneficiary.last_name,
+            phone: body.beneficiary.phone,
+            email: body.beneficiary.email,
+          }
+        : undefined,
+      actorEmail: (req.user as User).email,
+      sourceLabel: body.source_label,
+    });
+  }
+
+  @Get('shifts')
+  listShifts() {
+    return this.shifts.listShifts();
+  }
+
+  @Post('shifts')
+  upsertShift(@Body() body: ShiftBody) {
+    return this.shifts.upsertShift({
+      advisorEmail: body.advisor_email,
+      weekday: body.weekday,
+      startTime: body.start_time,
+      endTime: body.end_time,
+      active: body.active,
+    });
+  }
+
+  @Post('shifts/heartbeat')
+  shiftHeartbeat(@Req() req: Request) {
+    return this.shifts.heartbeat((req.user as User).email);
+  }
+
+  @Post('shifts/distribute')
+  distributeShift(@Req() req: Request) {
+    return this.shifts.distributeShiftQueue((req.user as User).email);
+  }
+
+  @Post('channel-events/apply')
+  applyChannelEvents(@Query('limit') limit?: string) {
+    return this.channelApply.applyPending(limit ? Number(limit) : 50);
+  }
+
+  @Post('payments/retry-treasury-links')
+  retryTreasuryLinks() {
+    return this.paymentFlow.retryPendingTreasuryLinks();
+  }
+
+  @Post('automations/run')
+  runAutomations() {
+    return Promise.all([
+      this.shifts.applyReassignments(),
+      this.shifts.applyAutoCloses(),
+    ]).then(([reassign, closes]) => ({ reassign, closes }));
   }
 }

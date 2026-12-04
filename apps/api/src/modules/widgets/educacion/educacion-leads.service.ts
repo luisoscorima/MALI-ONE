@@ -9,6 +9,7 @@ import { PrismaService } from '../../../core/prisma/prisma.service';
 import { RedisService } from '../../../core/redis/redis.service';
 import { WhatsappCrmClientService } from '../../crm/whatsapp-crm-client.service';
 import { EducacionOpportunityService } from '../../crm-educacion/prospectia/educacion-opportunity.service';
+import { EducacionIntakeService } from '../../crm-educacion/educacion-intake.service';
 import { CreateEducacionLeadDto } from '../dto/create-educacion-lead.dto';
 import { EducacionLeadsSheetsService } from './educacion-leads-sheets.service';
 
@@ -22,6 +23,7 @@ export class EducacionLeadsService {
     private readonly crm: WhatsappCrmClientService,
     private readonly sheets: EducacionLeadsSheetsService,
     private readonly opportunities: EducacionOpportunityService,
+    private readonly intake: EducacionIntakeService,
   ) {}
 
   async createLead(dto: CreateEducacionLeadDto, ip: string) {
@@ -72,7 +74,7 @@ export class EducacionLeadsService {
 
     await this.syncWhatsapp(lead);
     void this.syncSheet(lead.id);
-    // Oportunidad nativa ONE (escritor one). WA solo si hay chat/ciclo (link-cycle aditivo).
+    // Captación idempotente ONE (externalId = lead.id). Reintentos → un solo pendiente.
     let oneOpportunityId: string | null = null;
     try {
       const category = whatsappArea.includes('_ca') ? 'ca'
@@ -81,8 +83,9 @@ export class EducacionLeadsService {
       const phone = lead.celular.trim().startsWith('+')
         ? lead.celular.trim()
         : `+${lead.celular.trim().replace(/\D/g, '')}`;
-      const one = await this.opportunities.createNative({
-        channel: 'widget',
+      const one = await this.intake.ingestCapture({
+        sourceChannel: 'widget',
+        externalId: lead.id,
         category,
         name: lead.nombres,
         lastName: lead.apellidos,
@@ -90,9 +93,13 @@ export class EducacionLeadsService {
         email: lead.email ?? undefined,
         interestCourse: lead.courseTitle ?? lead.courseSlug ?? undefined,
         sourceLabel: `widget · ${lead.captureSource ?? 'lead-form'}`,
-        stageSlug: 'por_contactar',
+        payload: {
+          educacionLeadId: lead.id,
+          captureSource: lead.captureSource,
+          pageUrl: lead.pageUrl,
+        },
       });
-      oneOpportunityId = one.id;
+      oneOpportunityId = one.opportunity?.id ?? null;
     } catch (err) {
       this.logger.warn(
         `ONE opportunity widget falló para lead ${lead.id}: ${err instanceof Error ? err.message : err}`,
