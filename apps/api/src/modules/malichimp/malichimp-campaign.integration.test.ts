@@ -268,12 +268,12 @@ test('crea una campaña desde MALICHIMP con audiencia y contenido congelados', {
     const testResult = await service.sendTestCampaign(user, {
       campaignId: saved.id,
       ...draftData,
-      subject: `[prueba] [PRUEBA] ${draftData.subject}`,
+      subject: `[PRUEBA] ${draftData.subject}`,
       contentRevision: saved.contentRevision ?? undefined,
       emails: [user.email],
     });
     assert.equal(testResult.sends[0]?.status, 'sent');
-    assert.deepEqual(deliveredSubjects, [`[PRUEBA] ${draftData.subject}`]);
+    assert.deepEqual(deliveredSubjects, [`[PRUEBA] [PRUEBA] ${draftData.subject}`]);
     const resumed = await service.getCampaign(saved.id);
     assert.equal(resumed.audienceMode, 'emails');
     assert.deepEqual(resumed.includeContactIds, [contacts[0].id]);

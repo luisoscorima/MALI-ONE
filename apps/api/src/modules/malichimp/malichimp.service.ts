@@ -1394,16 +1394,14 @@ export class MalichimpService implements OnModuleInit {
       });
 
       try {
-        const personalizedSubject = applyEmailMergeTags(subject, names)
-          .trim()
-          .replace(/^(?:\[PRUEBA\]\s*)+/i, '');
+        const personalizedSubject = applyEmailMergeTags(subject, names);
         const personalizedHtml = applyEmailMergeTags(workingHtml, names, { html: true });
         const viewInBrowserUrl = this.emailTracking.publicUrl(
           `mail/view/${send.openToken}`,
         );
         const result = await this.emailDelivery.sendHtml({
           to: email,
-          subject: `[PRUEBA] ${personalizedSubject}`.trimEnd(),
+          subject: `[PRUEBA] ${personalizedSubject}`,
           html: this.emailTracking.inject(
             personalizedHtml,
             send.openToken,
