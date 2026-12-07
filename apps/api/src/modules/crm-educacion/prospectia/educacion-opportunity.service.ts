@@ -238,6 +238,7 @@ export class EducacionOpportunityService {
    */
   async patchCommercial(id: string, input: {
     stageSlug?: string;
+    note?: string;
     advisorEmail?: string | null;
     interestCourse?: string | null;
     close?: boolean;
@@ -260,14 +261,17 @@ export class EducacionOpportunityService {
     if (input.close || stage !== currentStage) {
       if (row.closedAt) throw new ConflictException('El ciclo está cerrado');
       if (stage === 'venta_exitosa') throw new BadRequestException('Caja debe confirmar el pago para cerrar la venta');
+      if (stage === 'pago_reportado') throw new BadRequestException('Registra el comprobante para pasar a Pago reportado');
       const terminal = (EDUCACION_CLOSE_REASONS as readonly string[]).includes(stage);
       if ((!isOpenEducacionStage(stage) && !terminal) || (input.close && !terminal)) {
         throw new BadRequestException('Selecciona una etapa comercial válida');
       }
-      if (terminal && row.paymentReviewPending) {
+      if (row.paymentReviewPending) {
         throw new ConflictException('El ciclo tiene un comprobante pendiente de Caja');
       }
       data.stageSlug = stage;
+      data.stageChangeActor = actor;
+      data.stageChangeNote = input.note?.trim() || null;
       if (terminal) Object.assign(data, {
         closedAt: new Date(), closeReason: stage, nextActionType: null, nextActionAt: null,
         nextActionOwnerEmail: null, deadlineStartedAt: null,

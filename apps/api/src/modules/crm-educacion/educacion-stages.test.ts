@@ -2,39 +2,55 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   commercialStagesCatalog,
+  educacionStageFromLabel,
   limaDayKey,
   normalizeEducacionStage,
   isOpenEducacionStage,
+  stageAfterConversation,
 } from './educacion-stages';
 
 describe('educacion-stages', () => {
   it('normaliza etapas legadas al catálogo acordado', () => {
-    assert.equal(normalizeEducacionStage('contactado'), 'esperando_respuesta');
-    assert.equal(normalizeEducacionStage('evaluando'), 'en_conversacion');
-    assert.equal(normalizeEducacionStage('promesa'), 'promesa_de_pago');
+    assert.equal(normalizeEducacionStage('esperando_respuesta'), 'contactado');
+    assert.equal(normalizeEducacionStage('en_conversacion'), 'evaluando');
+    assert.equal(normalizeEducacionStage('promesa_de_pago'), 'promesa_de_compra');
+    assert.equal(normalizeEducacionStage('promesa'), 'promesa_de_compra');
     assert.equal(normalizeEducacionStage('no_contesta'), 'sin_respuesta');
     assert.equal(normalizeEducacionStage('perdido'), 'inactividad');
-    assert.equal(normalizeEducacionStage('por_contactar'), 'por_contactar');
+    assert.equal(normalizeEducacionStage('contactado'), 'contactado');
+    assert.equal(normalizeEducacionStage('evaluando'), 'evaluando');
+    assert.equal(normalizeEducacionStage(null), 'por_contactar');
   });
 
   it('distingue etapas abiertas', () => {
     assert.equal(isOpenEducacionStage('por_contactar'), true);
+    assert.equal(isOpenEducacionStage('interesado'), true);
+    assert.equal(isOpenEducacionStage('pago_reportado'), true);
     assert.equal(isOpenEducacionStage('en_conversacion'), true);
     assert.equal(isOpenEducacionStage('venta_exitosa'), false);
     assert.equal(isOpenEducacionStage('sin_respuesta'), false);
   });
 
-  it('expone catálogo con 4 abiertas + 4 cierres', () => {
+  it('una conversación solo sube las etapas iniciales', () => {
+    assert.equal(stageAfterConversation('por_contactar'), 'evaluando');
+    assert.equal(stageAfterConversation('esperando_respuesta'), 'evaluando');
+    assert.equal(stageAfterConversation('interesado'), 'interesado');
+    assert.equal(stageAfterConversation('promesa_de_pago'), 'promesa_de_compra');
+  });
+
+  it('expone 6 abiertas + 4 cierres con los nombres de la lista de Prospectia', () => {
     const catalog = commercialStagesCatalog();
-    const open = catalog.stages.filter((s) => !s.terminal);
-    const closed = catalog.stages.filter((s) => s.terminal);
-    assert.equal(open.length, 4);
-    assert.equal(closed.length, 4);
-    assert.ok(catalog.stages.some((s) => s.slug === 'promesa_de_pago'));
-    assert.ok(catalog.stages.some((s) => s.slug === 'esperando_respuesta'));
+    assert.deepEqual(catalog.stages.map((s) => s.label), [
+      'Por contactar', 'Contactado', 'Evaluando', 'Interesado', 'Promesa de compra',
+      'Pago reportado', 'Venta exitosa', 'No interesado', 'Sin respuesta', 'Inactividad',
+    ]);
+    assert.equal(catalog.stages.filter((s) => s.terminal).length, 4);
     assert.ok(catalog.stages.every((stage) => stage.description.trim().length > 0));
-    assert.equal(catalog.payment_reported.label, 'Pago reportado');
-    assert.ok(catalog.stages.every((stage) => stage.label !== catalog.payment_reported.label));
+    for (const stage of catalog.stages) {
+      assert.equal(educacionStageFromLabel(stage.label), stage.slug);
+    }
+    assert.equal(educacionStageFromLabel(' promesa de compra '), 'promesa_de_compra');
+    assert.equal(educacionStageFromLabel('otra cosa'), null);
   });
 
   it('limaDayKey es YYYY-MM-DD', () => {

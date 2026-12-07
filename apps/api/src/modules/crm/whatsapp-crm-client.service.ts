@@ -751,6 +751,13 @@ export class WhatsappCrmClientService {
     return this.request('GET', `/api/crm/education/cycles?${qs}`);
   }
 
+  fetchEducationCycleHistory(id: number) {
+    return this.request<{
+      stages: Array<{ id: string; date: string; previous: string; next: string; actor: string; note: string | null }>;
+      chats: Array<{ id: number; date: string; count: number }>;
+    }>('GET', `/api/crm/education/cycles/${id}/history`);
+  }
+
   fetchEducationQueueSnapshot(after: number) {
     return this.request<{ items: WaEducationQueueCycle[]; next: number | null }>(
       'GET', `/api/crm/education/queue-snapshot?after=${after}`,
@@ -964,6 +971,8 @@ export class WhatsappCrmClientService {
 }
 
 export interface WaEducationQueueCycle {
+  contact_id?: number;
+  conversation_id?: number | null;
   id: number;
   category: string;
   advisor_email: string | null;

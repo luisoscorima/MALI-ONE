@@ -106,7 +106,7 @@ async function seedAndVerify() {
   await prisma.educacionOpportunity.update({
     where: { id: capture1.opportunityId! },
     data: {
-      stageSlug: 'esperando_respuesta',
+      stageSlug: 'contactado',
       totalMessageAttempts: 1,
       messageAttemptsOnDay: 1,
       messageAttemptDay: '2026-12-04',
@@ -147,7 +147,7 @@ async function seedAndVerify() {
     where: { id: saleOpp },
     data: {
       advisorEmail: 'asesor.dryrun@mali.pe',
-      stageSlug: 'en_conversacion',
+      stageSlug: 'evaluando',
       paymentModality: 'pago_unico',
     },
   });

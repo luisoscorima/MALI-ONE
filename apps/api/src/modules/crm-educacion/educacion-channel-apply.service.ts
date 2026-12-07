@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
+import { stageAfterConversation } from './educacion-stages';
 
 /**
  * Aplica hechos comerciales de EducacionChannelEvent de forma idempotente.
@@ -161,7 +162,7 @@ export class EducacionChannelApplyService {
     // Respuesta del lead: reinicia contador; NO reasigna titular.
     const before = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },
-      select: { advisorEmail: true, commercialAuthority: true },
+      select: { advisorEmail: true, commercialAuthority: true, stageSlug: true },
     });
     if (before?.commercialAuthority === 'wa') return { linked: false, reason: 'autoridad_wa' };
     await this.shifts.registerAttempt({
@@ -176,7 +177,8 @@ export class EducacionChannelApplyService {
     await this.prisma.educacionOpportunity.updateMany({
       where: { id: opportunityId, closedAt: null, commercialAuthority: 'one' },
       data: {
-        stageSlug: 'en_conversacion',
+        stageSlug: stageAfterConversation(before?.stageSlug),
+        stageChangeActor: 'mali-whatsapp',
         cameWithInbound: true,
         lastInteractionAt: new Date(),
         inactivitySide: 'team',

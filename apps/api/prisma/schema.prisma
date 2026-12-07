@@ -876,6 +876,9 @@ model EducacionOpportunity {
   /// ca | ep | general
   category          String   @default("general")
   stageSlug         String   @default("por_contactar")
+  /// Contexto transitorio consumido por el trigger al registrar un cambio de etapa.
+  stageChangeActor String?
+  stageChangeNote  String?
   /// Quién escribe etapa/ciclo: one | wa (un solo escritor; sin dual-write)
   commercialAuthority String @default("one")
   advisorEmail      String?

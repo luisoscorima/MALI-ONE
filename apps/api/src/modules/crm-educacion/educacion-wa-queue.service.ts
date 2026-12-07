@@ -13,6 +13,14 @@ export class EducacionWaQueueService {
 
   constructor(private readonly client: WhatsappCrmClientService) {}
 
+  async history(id: number) {
+    try {
+      return await this.client.fetchEducationCycleHistory(id);
+    } catch {
+      return null;
+    }
+  }
+
   read(): Promise<Snapshot> {
     if (this.last && Date.now() < this.expiresAt) return Promise.resolve({ rows: this.last, status: 'ok' });
     if (!this.client.configured || Date.now() < this.retryAt) return Promise.resolve(this.fallback());

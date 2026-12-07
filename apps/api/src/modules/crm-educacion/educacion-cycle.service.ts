@@ -13,17 +13,18 @@ import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import {
   limaDayKey,
   normalizeEducacionStage,
+  stageAfterConversation,
   type EducacionCloseReason,
 } from './educacion-stages';
 
-const stagesToReview = ['por_contactar', 'esperando_respuesta', 'seguimiento', 'negociacion'];
+const stagesToReview = ['por_contactar', 'contactado', 'seguimiento', 'negociacion'];
 const historicalReview: Prisma.EducacionOpportunityWhereInput = {
   closedAt: null,
   nextActionType: null,
   stageSlug: { in: stagesToReview },
 };
 const registeredTask: Prisma.EducacionOpportunityWhereInput = { nextActionType: { not: null } };
-const waReviewStages = new Set([...stagesToReview, 'en_conversacion', 'promesa_de_pago']);
+const waReviewStages = new Set([...stagesToReview, 'evaluando', 'interesado', 'promesa_de_compra']);
 
 function assertOneWriter(opportunity: { commercialAuthority?: string }) {
   if (opportunity.commercialAuthority === 'wa') {
@@ -33,13 +34,28 @@ function assertOneWriter(opportunity: { commercialAuthority?: string }) {
 
 function waFlags(cycle: WaEducationQueueCycle) {
   const stage = normalizeEducacionStage(cycle.stage_slug);
-  const actionDate = !cycle.closed_at && stage === 'promesa_de_pago' ? cycle.promise_at : null;
+  const actionDate = !cycle.closed_at && stage === 'promesa_de_compra' ? cycle.promise_at : null;
   const review = !cycle.closed_at && !actionDate && (cycle.requires_review || waReviewStages.has(stage));
   return { stage, actionDate, review };
 }
 
 function waOwner(cycle: WaEducationQueueCycle) {
   return cycle.advisor_email?.trim().toLowerCase() || null;
+}
+
+function whatsappConversationUrl(id?: number | null) {
+  if (!id) return null;
+  const base = process.env.WHATSAPP_CRM_PUBLIC_URL || 'https://whatsapp.mali.pe';
+  return new URL(`/conversations/${id}`, base).href;
+}
+
+function asIso(value: string | Date | null | undefined) {
+  if (value == null) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  const text = String(value).trim();
+  if (!text) return null;
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString();
 }
 
 function waQueueItem(cycle: WaEducationQueueCycle, email: string, coordinator: boolean) {
@@ -50,6 +66,7 @@ function waQueueItem(cycle: WaEducationQueueCycle, email: string, coordinator: b
     origin: 'wa' as const,
     commercial_authority: 'wa' as const,
     wa_cycle_id: cycle.id,
+    wa_contact_id: cycle.contact_id,
     can_open: coordinator || owner === email,
     stage_slug: stage,
     category: cycle.category,
@@ -86,8 +103,8 @@ export class EducacionCycleService {
 
   /**
    * Primera gestión / intento desde la ficha.
-   * Sin intercambio → Esperando respuesta.
-   * Conversación efectiva → En conversación.
+   * Sin intercambio → Contactado.
+   * Conversación efectiva → Evaluando (si aún estaba en una etapa inicial).
    */
   async registerFirstContact(input: {
     opportunityId: string;
@@ -105,9 +122,10 @@ export class EducacionCycleService {
     assertOneWriter(opp);
     if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
 
+    const current = normalizeEducacionStage(opp.stageSlug);
     const stage = input.outcome === 'conversation'
-      ? 'en_conversacion'
-      : 'esperando_respuesta';
+      ? stageAfterConversation(current)
+      : current === 'por_contactar' ? 'contactado' : current;
     const now = new Date();
     const dayKey = limaDayKey(now);
     const kind = input.channel === 'call' ? 'call' : 'messaging';
@@ -166,6 +184,7 @@ export class EducacionCycleService {
         where: { id: opp.id },
         data: {
           stageSlug: stage,
+          stageChangeActor: input.actorEmail, stageChangeNote: input.notes?.trim() || null,
           ...attemptPatch,
           eighthAttemptAt: totalAttempts >= 8 && !opp.eighthAttemptAt ? now : opp.eighthAttemptAt,
           nextActionType: input.outcome === 'conversation' ? null : 'reintento',
@@ -238,7 +257,7 @@ export class EducacionCycleService {
     reason: string;
   }) {
     if (!input.isCoordinator) {
-      throw new ForbiddenException('Solo el coordinador puede reasignar el titular');
+      throw new ForbiddenException('Solo el coordinador puede reasignar el ciclo a otro asesor');
     }
     if (!input.reason?.trim()) {
       throw new BadRequestException('Indica el motivo de reasignación');
@@ -286,7 +305,7 @@ export class EducacionCycleService {
         occurredAt: now,
         actorEmail: input.actorEmail,
         result: input.result ?? 'attempted',
-        notes: `[cobertura] titular=${opp.advisorEmail ?? 'sin_titular'}; ${input.notes ?? ''}`.trim(),
+        notes: `[cobertura] asesor=${opp.advisorEmail ?? 'sin asesor'}; ${input.notes ?? ''}`.trim(),
         externalSystem: 'manual',
       },
     });
@@ -298,7 +317,7 @@ export class EducacionCycleService {
         toEmail: opp.advisorEmail,
         actorEmail: input.actorEmail,
         source: 'cover_task',
-        reason: 'Cobertura puntual; titular conservado',
+        reason: 'Cobertura puntual con el mismo asesor',
       },
     });
     return {
@@ -347,10 +366,8 @@ export class EducacionCycleService {
       return this.prisma.educacionOpportunity.update({
         where: { id: opp.id },
         data: {
-          stageSlug: normalizeEducacionStage(opp.stageSlug) === 'por_contactar'
-            || normalizeEducacionStage(opp.stageSlug) === 'esperando_respuesta'
-            ? 'en_conversacion'
-            : opp.stageSlug,
+          stageChangeActor: input.actorEmail, stageChangeNote: input.notes?.trim() || null,
+          stageSlug: stageAfterConversation(opp.stageSlug),
           inactivitySide: 'lead',
           lastInteractionAt: new Date(),
           // Reinicia contador del ciclo al confirmar conversación sobre matrícula.
@@ -422,15 +439,13 @@ export class EducacionCycleService {
       },
     });
 
-    const stage = normalizeEducacionStage(opp.stageSlug);
-    const nextStage = stage === 'por_contactar' || stage === 'esperando_respuesta'
-      ? 'en_conversacion'
-      : opp.stageSlug;
+    const nextStage = stageAfterConversation(opp.stageSlug);
 
     await this.prisma.educacionOpportunity.update({
       where: { id: opp.id },
       data: {
         stageSlug: nextStage,
+        stageChangeActor: input.actorEmail, stageChangeNote: input.notes?.trim() || null,
         inactivitySide: 'team',
         lastInteractionAt: new Date(),
         totalCallAttempts: 0,
@@ -466,6 +481,7 @@ export class EducacionCycleService {
       where: { id: opp.id },
       data: {
         stageSlug: input.reason,
+        stageChangeActor: input.actorEmail, stageChangeNote: input.notes?.trim() || null,
         closeReason: input.reason,
         closedAt: new Date(),
         nextActionType: null,
@@ -520,9 +536,9 @@ export class EducacionCycleService {
         person: true,
         beneficiary: true,
         sales: { include: { applications: { where: { reversedAt: null } } } },
-        activities: { orderBy: { occurredAt: 'desc' }, take: 20 },
-        captures: { where: { sourceChannel: 'wa_entry' }, orderBy: { createdAt: 'desc' }, take: 20 },
-        attemptLogs: { orderBy: { createdAt: 'desc' }, take: 20 },
+        activities: { orderBy: { occurredAt: 'desc' } },
+        captures: { orderBy: { createdAt: 'desc' } },
+        attemptLogs: { orderBy: { createdAt: 'desc' } },
         ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 10 },
       },
     });
@@ -540,14 +556,22 @@ export class EducacionCycleService {
       }
     }
 
+    const linkedChat = row.waCycleId
+      ? (await this.waQueue?.read())?.rows.find(item => item.id === row.waCycleId)?.conversation_id
+      : null;
+    const waHistory = row.waCycleId ? await this.waQueue?.history(row.waCycleId) : null;
+    const prospectiaUrl = row.prospectiaConversationId
+      ? `https://prospectia.attachmedia.com/app/accounts/${encodeURIComponent(process.env.PROSPECTIA_ACCOUNT_ID?.trim() || '21')}/conversations/${row.prospectiaConversationId}` : null;
+    const payload = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload) ? row.payload : {};
+    const conversation = payload.conversation;
+    const lastActivity = conversation && typeof conversation === 'object' && !Array.isArray(conversation) ? conversation.last_activity_at : null;
     const sale = row.sales[0] ?? null;
     const legacyActivities = row.waCycleId ? await this.prisma.educacionCrmActivity.findMany({
       where: { waCycleId: row.waCycleId, opportunityId: null },
       orderBy: { occurredAt: 'desc' },
-      take: 20,
     }) : [];
     const activities = [...(row.activities ?? []), ...legacyActivities]
-      .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime()).slice(0, 20);
+      .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
     const applied = sale?.applications.reduce(
       (sum, a) => sum + Number(a.amountApplied),
       0,
@@ -576,6 +600,30 @@ export class EducacionCycleService {
       total_message_attempts: row.totalMessageAttempts,
       closed_at: row.closedAt?.toISOString() ?? null,
       close_reason: row.closeReason,
+      conversation_url: prospectiaUrl ?? whatsappConversationUrl(linkedChat),
+      prospectia_url: prospectiaUrl,
+      whatsapp_url: whatsappConversationUrl(linkedChat),
+      prospectia_last_at: typeof lastActivity === 'number' && Number.isFinite(lastActivity) ? new Date(lastActivity * 1000).toISOString() : null,
+      whatsapp_history_unavailable: Boolean(row.waCycleId && !waHistory),
+      whatsapp_chats: (waHistory?.chats ?? []).map(chat => ({
+        id: chat.id,
+        date: asIso(chat.date) ?? '',
+        count: chat.count,
+        url: whatsappConversationUrl(chat.id),
+      })),
+      stage_history: [
+        ...activities.filter(item => item.channel === 'stage').flatMap(item => {
+          const data = item.payload;
+          if (!data || typeof data !== 'object' || Array.isArray(data)) return [];
+          return [{ id: item.id, date: item.occurredAt.toISOString(), previous: String(data.from), next: String(data.to),
+            actor: item.actorEmail || 'MALI ONE', note: item.notes }];
+        }),
+        ...(waHistory?.stages ?? []).map(item => ({
+          ...item,
+          date: asIso(item.date) ?? String(item.date),
+          note: item.note ?? null,
+        })),
+      ].sort((a, b) => b.date.localeCompare(a.date)),
       wa_cycle_id: row.waCycleId,
       person: {
         id: row.person.id,
@@ -614,7 +662,7 @@ export class EducacionCycleService {
         created_at: a.createdAt.toISOString(),
         notes: a.notes,
       })),
-      activities: activities.map(activity => ({
+      activities: activities.filter(activity => activity.channel !== 'stage').map(activity => ({
         id: activity.id,
         channel: activity.channel,
         result: activity.result,
@@ -629,7 +677,8 @@ export class EducacionCycleService {
         return {
           id: capture.id,
           created_at: capture.createdAt.toISOString(),
-          source: typeof origin === 'string' ? origin : 'mali-whatsapp',
+          platform: capture.sourceChannel,
+          source: typeof origin === 'string' ? origin : capture.sourceChannel,
         };
       }),
       ownership: row.ownershipChanges.map((o) => ({
@@ -653,12 +702,27 @@ export class EducacionCycleService {
     if (!cycle) throw new NotFoundException('Ciclo no encontrado');
     const item = waQueueItem(cycle, access?.actorEmail.trim().toLowerCase() ?? '', Boolean(access?.isCoordinator));
     if (!item.can_open) throw new ForbiddenException('No tienes acceso a este ciclo');
+    const waHistory = await this.waQueue?.history(waId);
     const activities = await this.prisma.educacionCrmActivity.findMany({
-      where: { waCycleId: waId }, orderBy: { occurredAt: 'desc' }, take: 20,
+      where: { waCycleId: waId, channel: { not: 'stage' } }, orderBy: { occurredAt: 'desc' },
       select: { id: true, channel: true, result: true, externalSystem: true, occurredAt: true, notes: true },
     });
     return {
       ...item,
+      conversation_url: whatsappConversationUrl(cycle.conversation_id),
+      whatsapp_url: whatsappConversationUrl(cycle.conversation_id),
+      whatsapp_history_unavailable: !waHistory,
+      whatsapp_chats: (waHistory?.chats ?? []).map(chat => ({
+        id: chat.id,
+        date: asIso(chat.date) ?? '',
+        count: chat.count,
+        url: whatsappConversationUrl(chat.id),
+      })),
+      stage_history: (waHistory?.stages ?? []).map(item => ({
+        ...item,
+        date: asIso(item.date) ?? String(item.date),
+        note: item.note ?? null,
+      })),
       next_action_owner_email: item.advisor_email,
       sale: null,
       attempts: [],
@@ -679,7 +743,9 @@ export class EducacionCycleService {
     categoria?: string;
     page?: number;
     limit?: number;
-    view?: 'unassigned' | 'all_open' | 'all_cycles' | 'closed' | 'overdue' | 'my_pending' | 'my_cycles';
+    view?: 'unassigned' | 'all_open' | 'all_cycles' | 'closed' | 'overdue' | 'my_pending' | 'my_cycles' | 'portfolio';
+    contactId?: string;
+    waContactId?: number;
     advisorEmail?: string;
     query?: string;
     task?: 'registered' | 'review' | 'overdue';
@@ -696,8 +762,21 @@ export class EducacionCycleService {
     const isCoordinator = params.isCoordinator === true;
     const advisor = params.advisorEmail?.trim().toLowerCase();
     const clauses: Prisma.EducacionOpportunityWhereInput[] = [];
-    const selectedAdvisor = advisor || email;
+    const portfolio = view === 'portfolio';
+    const selectedAdvisor = portfolio && !isCoordinator ? email : advisor || email;
     const advisorIs = { equals: selectedAdvisor, mode: 'insensitive' } as const;
+    const owned = { advisorEmail: advisorIs };
+    const covered = { closedAt: null, nextActionOwnerEmail: advisorIs, nextActionType: { not: null } };
+    const scope = { OR: [owned, covered] };
+    if (portfolio) {
+      if (!isCoordinator || advisor || (!params.contactId && !params.waContactId)) clauses.push(scope);
+      if (params.cycleState) clauses.push({ closedAt: params.cycleState === 'open' ? null : { not: null } });
+      if (params.task === 'registered') clauses.push(registeredTask, { closedAt: null });
+    }
+    if (params.contactId || params.waContactId) clauses.push({ OR: [
+      ...(params.contactId ? [{ personId: params.contactId }] : []),
+      ...(params.waContactId ? [{ waContactId: params.waContactId }, { person: { waContactId: params.waContactId } }] : []),
+    ] });
     if (view === 'my_pending') {
       clauses.push({
         OR: [
@@ -713,7 +792,7 @@ export class EducacionCycleService {
       clauses.push({ advisorEmail: advisorIs });
       if (params.cycleState === 'open') clauses.push({ closedAt: null });
       if (params.cycleState === 'closed') clauses.push({ closedAt: { not: null } });
-    } else {
+    } else if (!portfolio) {
       if (view !== 'all_cycles' && view !== 'closed') clauses.push({ closedAt: null });
       if (view === 'closed') clauses.push({ closedAt: { not: null } });
       if (advisor) clauses.push({ advisorEmail: advisorIs });
@@ -722,11 +801,30 @@ export class EducacionCycleService {
     }
     if (params.categoria && params.categoria !== 'all') clauses.push({ category: params.categoria });
     const search = params.query?.trim().slice(0, 120);
+    const matchingWa = new Set<number>();
+    const wa = params.system === 'one' ? { rows: [], status: 'excluded' } as const : await this.readStandaloneWa();
     if (search) {
+      const words = search.toLowerCase().split(/\s+/);
+      for (const item of wa.rows) {
+        if (portfolio && waOwner(item) !== selectedAdvisor) continue;
+        const name = [item.name, item.last_name].join(' ').toLowerCase();
+        if (item.contact_id && words.every(word => name.includes(word))) matchingWa.add(item.contact_id);
+      }
       const matchesName = search.split(/\s+/).map(word => ({
         OR: [{ name: { contains: word, mode: 'insensitive' as const } }, { lastName: { contains: word, mode: 'insensitive' as const } }],
       }));
+      const families = await this.prisma.educacionOpportunity.findMany({
+        where: { ...(portfolio ? scope : {}), AND: [{ OR: [{ person: { AND: matchesName } }, { beneficiary: { AND: matchesName } }] }] },
+        select: { personId: true, waContactId: true, person: { select: { waContactId: true } } },
+        distinct: ['personId', 'waContactId'],
+      });
+      for (const item of families) {
+        const id = item.waContactId ?? item.person.waContactId;
+        if (id) matchingWa.add(id);
+      }
       clauses.push({ OR: [
+        { personId: { in: families.map(item => item.personId) } },
+        { waContactId: { in: [...matchingWa] } }, { person: { waContactId: { in: [...matchingWa] } } },
         { person: { AND: matchesName } },
         { beneficiary: { AND: matchesName } },
         { interestCourse: { contains: search, mode: 'insensitive' } },
@@ -735,9 +833,9 @@ export class EducacionCycleService {
     }
     const where = { AND: clauses };
     const pageOffset = (page - 1) * limit;
-    const wa = params.system === 'one' ? { rows: [], status: 'excluded' } as const : await this.readStandaloneWa();
     const waItems = wa.rows.filter(cycle => {
       if (params.categoria && params.categoria !== 'all' && params.categoria !== cycle.category) return false;
+      if ((params.contactId || params.waContactId) && (!params.waContactId || cycle.contact_id !== params.waContactId)) return false;
       const owner = waOwner(cycle);
       const closed = Boolean(cycle.closed_at);
       const { actionDate, review } = waFlags(cycle);
@@ -750,7 +848,12 @@ export class EducacionCycleService {
       if (view === 'my_cycles' && (
         owner !== selectedAdvisor || (params.cycleState === 'open' && closed) || (params.cycleState === 'closed' && !closed)
       )) return false;
-      if (view !== 'my_pending' && view !== 'my_cycles') {
+      if (portfolio) {
+        if ((!isCoordinator || advisor || (!params.contactId && !params.waContactId)) && owner !== selectedAdvisor) return false;
+        if ((params.cycleState === 'open' && closed) || (params.cycleState === 'closed' && !closed)) return false;
+        if (params.task === 'registered' && !actionDate) return false;
+      }
+      if (!portfolio && view !== 'my_pending' && view !== 'my_cycles') {
         if (advisor && advisor !== owner) return false;
         if (view === 'closed' && !closed) return false;
         if (view !== 'all_cycles' && view !== 'closed' && closed) return false;
@@ -758,7 +861,7 @@ export class EducacionCycleService {
         if (view === 'overdue' && !overdue) return false;
       }
       const query = search?.toLowerCase();
-      if (!query) return true;
+      if (!query || (cycle.contact_id && matchingWa.has(cycle.contact_id))) return true;
       const name = `${cycle.name ?? ''} ${cycle.last_name ?? ''}`.toLowerCase();
       return query.split(/\s+/).every(part => name.includes(part))
         || Boolean(cycle.interest_course?.toLowerCase().includes(query));
@@ -767,7 +870,15 @@ export class EducacionCycleService {
     const skipOne = Math.max(0, pageOffset - waItems.length);
     const [oneTotal, rows] = params.system === 'wa' ? [0, []] as const : await Promise.all([
       this.prisma.educacionOpportunity.count({ where }),
-      this.prisma.educacionOpportunity.findMany({
+      portfolio ? Promise.all([
+        { ...owned, closedAt: null, ...registeredTask },
+        { AND: [covered, { OR: [{ advisorEmail: null }, { NOT: owned }] }] },
+        { NOT: { AND: [{ OR: [owned, covered] }, { closedAt: null }, registeredTask] } },
+      ].map(bucket => this.prisma.educacionOpportunity.findMany({
+        where: { AND: [where, bucket] }, include: { person: true, beneficiary: true },
+        orderBy: [{ nextActionAt: { sort: 'asc', nulls: 'last' } }, { updatedAt: 'desc' }, { id: 'asc' }],
+        take: pageOffset + limit,
+      }))).then(parts => parts.flat()) : this.prisma.educacionOpportunity.findMany({
         where,
         include: { person: true, beneficiary: true },
         orderBy: view === 'unassigned'
@@ -782,6 +893,7 @@ export class EducacionCycleService {
         origin: 'one' as const,
         commercial_authority: row.commercialAuthority === 'wa' ? 'wa' as const : 'one' as const,
         wa_cycle_id: row.waCycleId,
+        wa_contact_id: row.person.waContactId ?? row.waContactId,
         can_open: isCoordinator || row.advisorEmail?.toLowerCase() === email || row.nextActionOwnerEmail?.toLowerCase() === email,
         stage_slug: normalizeEducacionStage(row.stageSlug),
         category: row.category,
@@ -814,7 +926,13 @@ export class EducacionCycleService {
             }
           : null,
     }));
+    function priority(item: { next_action_type: string | null; closed_at: string | null; advisor_email: string | null }) {
+      if (item.closed_at) return 3;
+      if (!item.next_action_type) return 2;
+      return item.advisor_email?.toLowerCase() === selectedAdvisor ? 0 : 1;
+    }
     const combined = [...oneItems, ...waItems].sort((a, b) => {
+      if (portfolio && priority(a) !== priority(b)) return priority(a) - priority(b);
       const order = view === 'unassigned'
         ? Date.parse(a.created_at) - Date.parse(b.created_at)
         : (a.next_action_at ? Date.parse(a.next_action_at) : Infinity)
@@ -822,9 +940,32 @@ export class EducacionCycleService {
           || Date.parse(b.updated_at) - Date.parse(a.updated_at);
       return order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     });
-    const start = params.system === 'wa' ? pageOffset : pageOffset - skipOne;
+    const start = portfolio || params.system === 'wa' ? pageOffset : pageOffset - skipOne;
+    const visible = combined.slice(start, start + limit);
+    const personIds = visible.filter(item => item.origin === 'one').map(item => item.person.id);
+    const waIds = visible.filter(item => item.origin === 'wa').flatMap(item => item.wa_contact_id ? [item.wa_contact_id] : []);
+    const relations = personIds.length || waIds.length ? await this.prisma.educacionOpportunity.findMany({
+      where: {
+        ...(portfolio && !isCoordinator ? { AND: [scope] } : {}),
+        beneficiaryPersonId: { not: null },
+        OR: [{ personId: { in: personIds } }, { person: { waContactId: { in: waIds } } }, { waContactId: { in: waIds } }],
+      },
+      select: { personId: true, waContactId: true, person: { select: { waContactId: true } },
+        beneficiary: { select: { id: true, name: true, lastName: true } } },
+      orderBy: { id: 'asc' },
+    }) : [];
     return {
-      items: combined.slice(start, start + limit),
+      items: visible.map(item => {
+        const beneficiaries = new Map<string, { id: string; name: string | null; last_name: string | null }>();
+        for (const relation of relations) {
+          const beneficiary = relation.beneficiary;
+          if (!beneficiary) continue;
+          const sameContact = item.origin === 'one' ? relation.personId === item.person.id
+            : item.wa_contact_id != null && [relation.waContactId, relation.person.waContactId].includes(item.wa_contact_id);
+          if (sameContact) beneficiaries.set(beneficiary.id, { id: beneficiary.id, name: beneficiary.name, last_name: beneficiary.lastName });
+        }
+        return { ...item, contact_beneficiaries: [...beneficiaries.values()] };
+      }),
       total: oneTotal + waItems.length,
       page,
       limit,

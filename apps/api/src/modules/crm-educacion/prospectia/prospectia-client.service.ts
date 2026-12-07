@@ -230,7 +230,8 @@ export class ProspectiaClientService {
     return Array.isArray(definitions) && definitions.some(definition =>
       definition.attribute_key === PROSPECTIA_STAGE_ATTRIBUTE
       && [0, '0', 'conversation_attribute'].includes(definition.attribute_model as string | number)
-      && [0, '0', 'text'].includes(definition.attribute_display_type as string | number),
+      // Lista «Estados CRM»: sus valores son los nombres visibles del catálogo.
+      && [6, '6', 'list', 0, '0', 'text'].includes(definition.attribute_display_type as string | number),
     );
   }
 

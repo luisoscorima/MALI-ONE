@@ -97,7 +97,7 @@ export class EducacionPaymentFlowService {
           missingContactFields: missingContact as unknown as Prisma.InputJsonValue,
           missingBeneficiaryFields: missingBeneficiary as unknown as Prisma.InputJsonValue,
           inactivitySide: 'caja',
-          // Conserva etapa; no cierra.
+          ...(opp.closedAt ? {} : { stageSlug: 'pago_reportado', stageChangeActor: input.actorEmail }),
         },
       });
 
@@ -459,6 +459,7 @@ export class EducacionPaymentFlowService {
               where: { id: opp.id },
               data: {
                 stageSlug: 'venta_exitosa',
+                stageChangeActor: input.actorEmail,
                 closeReason: 'venta_exitosa',
                 closedAt: new Date(),
                 paymentReviewPending: false,

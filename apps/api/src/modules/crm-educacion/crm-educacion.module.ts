@@ -19,7 +19,6 @@ import { EducacionShiftService } from './educacion-shift.service';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
-import { EducacionWaPilotService } from './educacion-wa-pilot.service';
 
 @Module({
   controllers: [CrmEducacionController, CrmEducacionInternalController, AnuraWebhookController],
@@ -32,7 +31,6 @@ import { EducacionWaPilotService } from './educacion-wa-pilot.service';
     EducacionIntakeService,
     EducacionCycleService,
     EducacionWaQueueService,
-    EducacionWaPilotService,
     EducacionShiftService,
     EducacionPaymentFlowService,
     EducacionChannelApplyService,

@@ -34,6 +34,56 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.equal(onlyWa.total, 1);
   });
 
+  it('portfolio prioriza mis pendientes, luego cobertura y después el resto', async () => {
+    const date = new Date('2026-01-01T12:00:00Z');
+    const row = (id: string, advisorEmail: string, nextActionOwnerEmail: string | null, nextActionType: string | null) => ({
+      id, advisorEmail, nextActionOwnerEmail, nextActionType, nextActionAt: date, closedAt: null,
+      commercialAuthority: 'one', stageSlug: 'evaluando', category: 'ca', channel: 'manual',
+      sourceLabel: null, interestCourse: null, interestSede: null, waCycleId: null, paymentReviewPending: false,
+      totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null, createdAt: date, updatedAt: date,
+      person: { id: `p-${id}`, name: id, lastName: null, phone: null, email: null, waContactId: null },
+      beneficiary: null,
+    });
+    const prisma = {
+      educacionOpportunity: {
+        count: async () => 3,
+        findMany: async ({ where, select }: { where?: { AND?: unknown[] }; select?: unknown }) => {
+          if (select) return [];
+          const bucket = where?.AND?.[1] as Record<string, unknown> | undefined;
+          if (bucket && 'closedAt' in bucket && bucket.closedAt === null && 'nextActionType' in bucket) {
+            return [row('mine-pending', 'asesor@mali.pe', 'asesor@mali.pe', 'reintento')];
+          }
+          if (bucket && 'AND' in bucket) {
+            return [row('cover', 'otro@mali.pe', 'asesor@mali.pe', 'contacto_acordado')];
+          }
+          return [row('mine-open', 'asesor@mali.pe', 'asesor@mali.pe', null)];
+        },
+      },
+    };
+    const whatsapp = { read: async () => ({ status: 'ok', rows: [] }) };
+    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
+    const queue = await service.listQueue({
+      view: 'portfolio', actorEmail: 'asesor@mali.pe', isCoordinator: false, cycleState: 'open',
+    });
+    assert.deepEqual(queue.items.map(item => item.id), ['mine-pending', 'cover', 'mine-open']);
+  });
+
+  it('agrupa beneficiarios por contacto aunque sus ciclos estén fuera de la página', async () => {
+    const date = new Date('2026-01-01T12:00:00Z');
+    const relation = (personId: string, id: string) => ({
+      personId, person: { waContactId: null }, beneficiary: { id, name: id, lastName: null },
+    });
+    const prisma = { educacionOpportunity: {
+      count: async () => 3,
+      findMany: async ({ select }: { select?: unknown }) => select
+        ? [relation('contacto', 'Ana'), relation('contacto', 'Ana'), relation('contacto', 'Luis'), relation('otro', 'Rosa')]
+        : [{ id: 'ciclo', person: { id: 'contacto' }, createdAt: date, updatedAt: date, stageSlug: 'por_contactar' }],
+    } };
+    const service = new EducacionCycleService(prisma as never);
+    const queue = await service.listQueue({ view: 'all_cycles', system: 'one', limit: 1, isCoordinator: true });
+    assert.deepEqual(queue.items[0].contact_beneficiaries.map(person => person.name), ['Ana', 'Luis']);
+  });
+
   it('Pendientes usa el asesor seleccionado y conserva por separado los ciclos por revisar', async () => {
     const queries: unknown[] = [];
     const prisma = {
@@ -65,7 +115,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     ] });
     assert.deepEqual(where.AND[2], {
       closedAt: null, nextActionType: null,
-      stageSlug: { in: ['por_contactar', 'esperando_respuesta', 'seguimiento', 'negociacion'] },
+      stageSlug: { in: ['por_contactar', 'contactado', 'seguimiento', 'negociacion'] },
     });
   });
 
@@ -96,7 +146,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       educacionOpportunity: {
         findUnique: async () => ({
           id: 'opp-cover',
-          stageSlug: 'en_conversacion',
+          stageSlug: 'evaluando',
           category: 'ca',
           channel: 'wa',
           sourceLabel: null,
@@ -187,6 +237,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       educacionOpportunity: {
         findUnique: async () => ({
           id: 'opp-equipo',
+          prospectiaConversationId: 123,
           advisorEmail: 'asesor@mali.pe',
           nextActionOwnerEmail: null,
           person: { id: 'p1', name: 'A', lastName: 'B', phone: null, email: null },
@@ -221,5 +272,6 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       isCoordinator: true,
     });
     assert.equal(detail.id, 'opp-equipo');
+    assert.match(detail.conversation_url ?? '', /\/conversations\/123$/);
   });
 });

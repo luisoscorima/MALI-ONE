@@ -16,15 +16,17 @@ const PAGE_SIZE = 25;
 
 const STAGE_OPTIONS = [
   ['por_contactar', 'Por contactar'],
-  ['esperando_respuesta', 'Esperando respuesta'],
-  ['en_conversacion', 'En conversación'],
-  ['promesa_de_pago', 'Promesa de pago'],
+  ['contactado', 'Contactado'],
+  ['evaluando', 'Evaluando'],
+  ['interesado', 'Interesado'],
+  ['promesa_de_compra', 'Promesa de compra'],
   ['no_interesado', 'No interesado (cerrar ciclo)'],
   ['sin_respuesta', 'Sin respuesta (cerrar ciclo)'],
   ['inactividad', 'Inactividad (cerrar ciclo)'],
 ] as const;
 const STAGE_ALIASES: Record<string, string> = {
-  contactado: 'esperando_respuesta', evaluando: 'en_conversacion', promesa: 'promesa_de_pago',
+  esperando_respuesta: 'contactado', en_conversacion: 'evaluando', calificado: 'evaluando',
+  promesa_de_pago: 'promesa_de_compra', promesa: 'promesa_de_compra',
   no_contesta: 'sin_respuesta', perdido: 'inactividad',
 };
 

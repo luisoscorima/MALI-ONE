@@ -159,7 +159,7 @@ export class EducacionShiftService {
       where: {
         closedAt: null,
         OR: [{ advisorEmail: null }, { advisorEmail: '' }],
-        stageSlug: { in: ['por_contactar', 'esperando_respuesta'] },
+        stageSlug: { in: ['por_contactar', 'contactado'] },
         commercialAuthority: 'one',
       },
       orderBy: [{ createdAt: 'asc' }],
@@ -243,7 +243,7 @@ export class EducacionShiftService {
       return {
         assigned: false,
         reason: 'varios_titulares_coordinador',
-        note: 'Matrícula independiente con varios titulares posibles; el coordinador elige',
+        note: 'El coordinador elige entre los posibles asesores para esta matrícula',
       };
     }
 
@@ -278,7 +278,7 @@ export class EducacionShiftService {
           actorEmail,
           source: continuity ? 'continuity' : 'rotate',
           reason: continuity
-            ? 'Continuidad titular ciclo abierto / venta exitosa'
+            ? 'Continúa el asesor del ciclo abierto o de la venta exitosa'
             : 'Rotación durante turno',
         },
       });

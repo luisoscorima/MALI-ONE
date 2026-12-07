@@ -1,13 +1,15 @@
 /**
- * Catálogo de etapas / cierres CRM Educación (acuerdos de trabajo).
+ * Catálogo de etapas CRM Educación, compartido con mali-whatsapp y Prospectia (`mali_one_stage`).
  * Los slugs legados se aceptan en lectura y se normalizan al escribir.
  */
 
 export const EDUCACION_OPEN_STAGES = [
   'por_contactar',
-  'esperando_respuesta',
-  'en_conversacion',
-  'promesa_de_pago',
+  'contactado',
+  'evaluando',
+  'interesado',
+  'promesa_de_compra',
+  'pago_reportado',
 ] as const;
 
 export const EDUCACION_CLOSE_REASONS = [
@@ -20,11 +22,15 @@ export const EDUCACION_CLOSE_REASONS = [
 export type EducacionOpenStage = (typeof EDUCACION_OPEN_STAGES)[number];
 export type EducacionCloseReason = (typeof EDUCACION_CLOSE_REASONS)[number];
 
-/** Mapeo legado → etapa/cierre objetivo. */
+/** Mapeo legado → etapa objetivo. */
 export const EDUCACION_LEGACY_STAGE_MAP: Record<string, string> = {
-  contactado: 'esperando_respuesta',
-  evaluando: 'en_conversacion',
-  promesa: 'promesa_de_pago',
+  nuevo: 'por_contactar',
+  esperando_respuesta: 'contactado',
+  en_conversacion: 'evaluando',
+  calificado: 'evaluando',
+  promesa_de_pago: 'promesa_de_compra',
+  promesa: 'promesa_de_compra',
+  convertido: 'venta_exitosa',
   no_contesta: 'sin_respuesta',
   perdido: 'inactividad',
 };
@@ -41,48 +47,67 @@ export function isOpenEducacionStage(slug?: string | null): boolean {
   );
 }
 
+/** Una conversación efectiva sube las etapas iniciales a Evaluando; las demás se conservan. */
+export function stageAfterConversation(slug?: string | null): string {
+  const stage = normalizeEducacionStage(slug);
+  return stage === 'por_contactar' || stage === 'contactado' ? 'evaluando' : stage;
+}
+
+const STAGES = [
+  {
+    slug: 'por_contactar', label: 'Por contactar', terminal: false,
+    description: 'Existe un interés registrado, pero aún no se ha realizado el primer contacto. Incluye formularios sin conversación iniciada.',
+  },
+  {
+    slug: 'contactado', label: 'Contactado', terminal: false,
+    description: 'Se ha realizado al menos un intento de contacto, pero aún no existe un intercambio sobre la matrícula.',
+  },
+  {
+    slug: 'evaluando', label: 'Evaluando', terminal: false,
+    description: 'Existe una conversación con el prospecto, pero con un nivel mínimo de interacción e intención de compra.',
+  },
+  {
+    slug: 'interesado', label: 'Interesado', terminal: false,
+    description: 'El prospecto demuestra una mayor intención de compra y se encuentra en proceso de negociación.',
+  },
+  {
+    slug: 'promesa_de_compra', label: 'Promesa de compra', terminal: false,
+    description: 'El prospecto se compromete a realizar el pago en una fecha determinada. Si vence el plazo sin comprobante, se deberá realizar el seguimiento correspondiente.',
+  },
+  {
+    slug: 'pago_reportado', label: 'Pago reportado', terminal: false,
+    description: 'El asesor concreta la venta y registra el pago reportado por el cliente, quedando pendiente su validación y boleteo.',
+  },
+  {
+    slug: 'venta_exitosa', label: 'Venta exitosa', terminal: true, opens_sale_flow: true,
+    description: 'Caja confirma el importe que asegura la vacante, según la modalidad de pago acordada, y se registra el número de boleta emitida.',
+  },
+  {
+    slug: 'no_interesado', label: 'No interesado', terminal: true,
+    description: 'El prospecto manifiesta expresamente que no desea continuar con el proceso de matrícula.',
+  },
+  {
+    slug: 'sin_respuesta', label: 'Sin respuesta', terminal: true,
+    description: 'Transcurrieron 24 horas desde el octavo intento válido de contacto sin obtener respuesta del prospecto.',
+  },
+  {
+    slug: 'inactividad', label: 'Inactividad', terminal: true,
+    description: 'El prospecto no retoma la negociación dentro del plazo establecido: 30 días para Cursos y Talleres de Arte y 60 días para Extensión Profesional.',
+  },
+];
+
+const LABEL_TO_SLUG = new Map(STAGES.map(stage => [stage.label.toLowerCase(), stage.slug]));
+
+/** Valor de la lista `mali_one_stage` de Prospectia (nombre visible) → slug. */
+export function educacionStageFromLabel(label?: unknown): string | null {
+  return LABEL_TO_SLUG.get(String(label ?? '').trim().toLowerCase()) ?? null;
+}
+
 export function commercialStagesCatalog() {
   return {
     source: 'one',
     mirror_while_wa_writes: true,
-    stages: [
-      {
-        slug: 'por_contactar', label: 'Por contactar', terminal: false,
-        description: 'Hay interés registrado y falta el primer contacto. Incluye formularios sin conversación.',
-      },
-      {
-        slug: 'esperando_respuesta', label: 'Esperando respuesta', terminal: false,
-        description: 'Educación ya intentó el contacto y todavía no hubo intercambio sobre esa matrícula.',
-      },
-      {
-        slug: 'en_conversacion', label: 'En conversación', terminal: false,
-        description: 'Ya hubo intercambio sobre la matrícula. Incluye la evaluación de cursos, sedes, precios u horarios.',
-      },
-      {
-        slug: 'promesa_de_pago', label: 'Promesa de pago', terminal: false,
-        description: 'El contacto se comprometió a pagar en una fecha. Si vence sin comprobante, queda pendiente consultar por el pago.',
-      },
-      {
-        slug: 'venta_exitosa', label: 'Venta exitosa', terminal: true, opens_sale_flow: true,
-        description: 'Caja confirmó el importe que asegura la vacante según la modalidad acordada.',
-      },
-      {
-        slug: 'no_interesado', label: 'No interesado', terminal: true,
-        description: 'El contacto dijo expresamente que no continuará con esa matrícula.',
-      },
-      {
-        slug: 'sin_respuesta', label: 'Sin respuesta', terminal: true,
-        description: 'Pasaron 24 horas desde el octavo intento válido sin respuesta del contacto.',
-      },
-      {
-        slug: 'inactividad', label: 'Inactividad', terminal: true,
-        description: 'Pasó el plazo de espera del contacto sin retomar la negociación. Se usan 30 días para Cursos de Arte y 60 para Extensión Profesional.',
-      },
-    ],
-    payment_reported: {
-      label: 'Pago reportado',
-      description: 'Se registró el comprobante y Caja tiene la verificación pendiente. El ciclo conserva su etapa.',
-    },
+    stages: STAGES,
     next_action_note: 'La próxima acción indica qué hacer, cuándo y quién se encarga. Por responder, Reintento y Contacto acordado son ejemplos.',
     next_action_types: [
       { slug: 'primer_contacto', label: 'Primer contacto' },
@@ -93,7 +118,7 @@ export function commercialStagesCatalog() {
       { slug: 'otro', label: 'Otro' },
     ],
     legacy_aliases: EDUCACION_LEGACY_STAGE_MAP,
-    note: 'Etapa comercial ≠ próxima acción. Cierre guarda closeReason. Etiquetas Prospectia/WA históricas se conservan en prospectia_status / source.',
+    note: 'Etapa comercial ≠ próxima acción. Cierre guarda closeReason. Pago reportado lo pone el registro del comprobante y Venta exitosa la confirmación de Caja.',
   };
 }
 

@@ -1,19 +1,17 @@
 import {
   Body,
-  ConflictException,
   Controller,
   Get,
   Headers,
   Param,
   ParseIntPipe,
-  Patch,
   Post,
   Query,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  IsBoolean, IsDateString, IsEmail, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateIf,
+  IsBoolean, IsEmail, IsInt, IsNumber, IsObject, IsOptional, IsString, MaxLength, Min,
 } from 'class-validator';
 import { Public } from '../../core/guards/public.decorator';
 import { EducacionSaleService } from './educacion-sale.service';
@@ -21,16 +19,6 @@ import { EducacionOpportunityService } from './prospectia/educacion-opportunity.
 import { EducacionChannelEventService } from './educacion-channel-event.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionIntakeService } from './educacion-intake.service';
-import { EducacionWaPilotService } from './educacion-wa-pilot.service';
-
-class InternalWaPilotBody {
-  @IsUUID() requestId!: string;
-  @IsEmail() @MaxLength(255) actorEmail!: string;
-  @IsOptional() @IsBoolean() canAssign?: boolean;
-  @ValidateIf((_, value) => value !== undefined) @IsString() @MaxLength(80) stage?: string;
-  @ValidateIf((_, value) => value !== undefined) @IsEmail() @MaxLength(255) advisorEmail?: string;
-  @ValidateIf((_, value) => value !== undefined) @IsDateString() followupAt?: string;
-}
 
 class InternalAssociateBody {
   @IsInt() @Min(1) waCycleId!: number;
@@ -70,7 +58,6 @@ export class CrmEducacionInternalController {
     private readonly channelApply: EducacionChannelApplyService,
     private readonly intake: EducacionIntakeService,
     private readonly config: ConfigService,
-    private readonly waPilot: EducacionWaPilotService,
   ) {}
 
   private assertServiceToken(headerToken?: string, authorization?: string): void {
@@ -90,27 +77,6 @@ export class CrmEducacionInternalController {
     if (provided !== expected) {
       throw new UnauthorizedException('Token de servicio inválido');
     }
-  }
-
-  @Public()
-  @Get('wa-pilot/:cycleId')
-  getWaPilot(
-    @Param('cycleId', ParseIntPipe) cycleId: number,
-    @Headers('x-crm-educacion-service-token') token?: string,
-  ) {
-    this.assertServiceToken(token);
-    return this.waPilot.get(cycleId);
-  }
-
-  @Public()
-  @Patch('wa-pilot/:cycleId')
-  updateWaPilot(
-    @Param('cycleId', ParseIntPipe) cycleId: number,
-    @Body() body: InternalWaPilotBody,
-    @Headers('x-crm-educacion-service-token') token?: string,
-  ) {
-    this.assertServiceToken(token);
-    return this.waPilot.update(cycleId, body);
   }
 
   /** Lectura informativa para WA (facade); no cambia escritor. */
@@ -162,9 +128,6 @@ export class CrmEducacionInternalController {
     @Headers('authorization') authorization?: string,
   ) {
     this.assertServiceToken(headerToken, authorization);
-    if (this.waPilot.includes(body.waCycleId)) {
-      throw new ConflictException('Registra el comprobante en CRM Educación. Caja confirma la venta.');
-    }
     return this.sales.associateCode({
       waCycleId: body.waCycleId,
       waContactId: body.waContactId,

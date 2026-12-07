@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
@@ -16,7 +16,7 @@ type Queue = Awaited<ReturnType<typeof api.listCrmEducationQueue>>;
 type QueueItem = Queue['items'][number];
 type Detail = Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
 type Mode = 'advisor' | 'team';
-type View = 'pending' | 'cycles' | 'queue' | 'shifts';
+type View = 'cycles' | 'queue' | 'shifts' | 'management';
 type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
 const pageSize = 25;
 const weekdays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -25,14 +25,15 @@ const dates = new Intl.DateTimeFormat('es-PE', {
 });
 
 const stages: Record<string, string> = {
-  por_contactar: 'Por contactar', esperando_respuesta: 'Esperando respuesta',
-  en_conversacion: 'En conversación', promesa_de_pago: 'Promesa de pago',
+  por_contactar: 'Por contactar', contactado: 'Contactado', evaluando: 'Evaluando',
+  interesado: 'Interesado', promesa_de_compra: 'Promesa de compra', pago_reportado: 'Pago reportado',
   venta_exitosa: 'Venta exitosa', no_interesado: 'No interesado', sin_respuesta: 'Sin respuesta',
   inactividad: 'Inactividad', seguimiento: 'Seguimiento', negociacion: 'Negociación',
   venta_por_verificar: 'Venta histórica por verificar', cierre_historico: 'Cierre histórico',
 };
 const editableStages = [
-  'por_contactar', 'esperando_respuesta', 'en_conversacion', 'promesa_de_pago', 'no_interesado',
+  'por_contactar', 'contactado', 'evaluando', 'interesado', 'promesa_de_compra',
+  'no_interesado', 'sin_respuesta', 'inactividad',
 ];
 const actions: Record<string, string> = {
   primer_contacto: 'Primer contacto', reintento: 'Volver a contactar',
@@ -40,7 +41,7 @@ const actions: Record<string, string> = {
   completar_ficha: 'Completar ficha', por_responder: 'Responder mensaje',
 };
 const reviewActions: Record<string, string> = {
-  por_contactar: 'Revisar primer contacto', esperando_respuesta: 'Revisar próximo contacto',
+  por_contactar: 'Revisar primer contacto', contactado: 'Revisar próximo contacto',
   seguimiento: 'Revisar seguimiento', negociacion: 'Revisar negociación',
 };
 const activityLabels: Record<string, string> = { call: 'Llamada', whatsapp: 'WhatsApp', email: 'Correo' };
@@ -48,10 +49,9 @@ const activityResults: Record<string, string> = {
   attempted: 'Intento registrado', reached: 'Contacto efectivo', no_answer: 'Sin respuesta',
   left_voicemail: 'Buzón de voz', bounced: 'Mensaje rechazado',
 };
-const filters: Record<Exclude<View, 'shifts'>, [string, string][]> = {
-  pending: [['all', 'Todos los pendientes'], ['registered', 'Tareas registradas'], ['review', 'Por revisar'], ['overdue', 'Vencidos']],
-  cycles: [['all', 'Todos los ciclos'], ['open', 'Abiertos'], ['closed', 'Cerrados']],
-  queue: [['all_cycles', 'Todos los ciclos'], ['unassigned', 'Sin titular'], ['overdue', 'Vencidos'], ['closed', 'Cerrados']],
+const filters: Record<Exclude<View, 'shifts' | 'management'>, [string, string][]> = {
+  cycles: [['open', 'Abiertos + pendientes'], ['pending', 'Con tarea pendiente'], ['closed', 'Cerrados'], ['all', 'Todos los ciclos']],
+  queue: [['all_cycles', 'Todos los ciclos'], ['unassigned', 'Sin asesor'], ['overdue', 'Vencidos'], ['closed', 'Cerrados']],
 };
 
 function personName(person: { name: string | null; last_name: string | null } | null) {
@@ -65,7 +65,7 @@ function stageName(cycle: { stage_slug: string; closed_at: string | null; close_
 }
 
 function advisorName(advisors: Advisor[], email?: string | null) {
-  return advisors.find(advisor => advisor.email === email?.toLowerCase())?.name ?? email ?? 'Sin titular';
+  return advisors.find(advisor => advisor.email === email?.toLowerCase())?.name ?? email ?? 'Sin asesor';
 }
 
 function Picker({ label, options, value, onChange }: {
@@ -83,10 +83,15 @@ function Picker({ label, options, value, onChange }: {
   </div>;
 }
 
-export function CrmEducacionColaPanel({ categoria }: { categoria: EducationCategoryScope }) {
+export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkChange, onAssociatePayment }: {
+  categoria: EducationCategoryScope;
+  teamWorkContent: ReactNode;
+  onTeamWorkChange: (active: boolean) => void;
+  onAssociatePayment: (id: number) => void;
+}) {
   const { user } = useAuth();
   const [mode, setMode] = useState<Mode>('advisor');
-  const [view, setView] = useState<View>('pending');
+  const [view, setView] = useState<View>('cycles');
   const [advisors, setAdvisors] = useState<Advisor[]>();
   const [advisor, setAdvisor] = useState('');
   const [teamAdvisor, setTeamAdvisor] = useState('all');
@@ -99,7 +104,7 @@ export function CrmEducacionColaPanel({ categoria }: { categoria: EducationCateg
     void api.listCrmEducationAdvisors().then(data => {
       if (!cancelled) {
         setAdvisors(data);
-        setAdvisor(current => current || data[0]?.email || email);
+        setAdvisor(current => current || email);
         setAdvisorError(false);
       }
     }).catch(() => {
@@ -113,14 +118,18 @@ export function CrmEducacionColaPanel({ categoria }: { categoria: EducationCateg
 
   function openMode(next: Mode) {
     setMode(next);
-    setView(next === 'advisor' ? 'pending' : 'queue');
+    setView(next === 'advisor' ? 'cycles' : 'queue');
   }
-  const options: [string, string][] = (advisors ?? []).map(({ email, name }) => [email, name]);
+  useEffect(() => {
+    onTeamWorkChange(view === 'management');
+    return () => onTeamWorkChange(false);
+  }, [view, onTeamWorkChange]);
+
 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <nav className="flex flex-wrap gap-1" aria-label="Vistas del CRM">
-        <Button type="button" variant={mode === 'advisor' ? 'secondary' : 'ghost'} aria-pressed={mode === 'advisor'} onClick={() => openMode('advisor')}>Asesor</Button>
+        <Button type="button" variant={mode === 'advisor' ? 'secondary' : 'ghost'} aria-pressed={mode === 'advisor'} onClick={() => { setAdvisor(email); openMode('advisor'); }}>Asesor</Button>
         <Button type="button" variant={mode === 'team' ? 'secondary' : 'ghost'} aria-pressed={mode === 'team'} onClick={() => openMode('team')}>Coordinador</Button>
       </nav>
       <CommercialStageLegend />
@@ -132,22 +141,18 @@ export function CrmEducacionColaPanel({ categoria }: { categoria: EducationCateg
       <h2 className="text-2xl font-semibold tracking-tight">
         {mode === 'team' ? 'Equipo de Educación' : advisor ? `Bandeja de ${advisorName(advisors ?? [], advisor)}` : 'Bandeja del asesor'}
       </h2>
-      {mode === 'advisor' && options.length > 0 && <Picker label="Ver como asesor" options={options} value={advisor} onChange={setAdvisor} />}
+
     </div>
     <Tabs value={view} onValueChange={value => setView(value as View)}>
-      <TabsList aria-label={mode === 'advisor' ? 'Trabajo del asesor' : 'Trabajo del equipo'}>
-        {mode === 'advisor' ? <>
-          <TabsTrigger value="pending">Pendientes</TabsTrigger>
-          <TabsTrigger value="cycles">Mis ciclos</TabsTrigger>
-        </> : <>
+      {mode === 'team' && <TabsList aria-label="Trabajo del equipo">
           <TabsTrigger value="queue">Cola del equipo</TabsTrigger>
           <TabsTrigger value="shifts">Turnos</TabsTrigger>
-        </>}
-      </TabsList>
-      {view === 'shifts' ? <TabsContent value="shifts"><TeamShifts advisors={advisors ?? []} /></TabsContent>
+          <TabsTrigger value="management">Gestión de WhatsApp</TabsTrigger>
+      </TabsList>}
+      {view === 'management' ? <TabsContent value="management">{teamWorkContent}</TabsContent> : view === 'shifts' ? <TabsContent value="shifts"><TeamShifts advisors={advisors ?? []} /></TabsContent>
         : <TabsContent value={view} className="pt-2">
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
-            view={view} advisors={advisors ?? []} actor={email}
+            onAssociatePayment={onAssociatePayment} view={view} advisors={advisors ?? []} actor={email}
             advisor={view === 'queue' ? teamAdvisor : advisor}
             ready={view === 'queue' || Boolean(advisors) || advisorError}
             onTeamAdvisor={setTeamAdvisor}
@@ -199,7 +204,6 @@ function CommercialStageLegend() {
           </section>)}
         </div>
         <section className="grid gap-2 border-t pt-3">
-          <p><strong>{catalog.payment_reported.label}.</strong> {catalog.payment_reported.description}</p>
           <p className="text-muted-foreground">{catalog.next_action_note}</p>
         </section>
       </>}
@@ -239,15 +243,16 @@ function TeamShifts({ advisors }: { advisors: Advisor[] }) {
   </Table></Card>;
 }
 
-function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdvisor, onPreview, onOwnersChanged }: {
+function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdvisor, onPreview, onOwnersChanged, onAssociatePayment }: {
   categoria: EducationCategoryScope;
-  view: Exclude<View, 'shifts'>;
+  view: Exclude<View, 'shifts' | 'management'>;
   advisors: Advisor[];
   actor: string;
   advisor: string;
   ready: boolean;
   onTeamAdvisor: (email: string) => void;
   onPreview: () => void;
+  onAssociatePayment: (id: number) => void;
   onOwnersChanged: () => void;
 }) {
   const [filter, setFilter] = useState(filters[view][0][0]);
@@ -259,7 +264,8 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
   const [loading, setLoading] = useState(true);
   const [selection, setSelection] = useState('');
   const [revision, setRevision] = useState(0);
-  const row = queue?.items.find(item => item.id === selection);
+  const [relatedRow, setRelatedRow] = useState<QueueItem>();
+  const row = relatedRow ?? queue?.items.find(item => item.id === selection);
   const options: [string, string][] = advisors.map(item => [item.email, item.name]);
 
   useEffect(() => {
@@ -268,14 +274,14 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
     setLoading(true);
     setError(undefined);
     const timeout = window.setTimeout(() => {
-      const queueView = view === 'queue' ? filter as QueueParams['view'] : view === 'pending' ? 'my_pending' : 'my_cycles';
+      const queueView = view === 'queue' ? filter as QueueParams['view'] : 'portfolio';
       void api.listCrmEducationQueue({
         categoria, view: queueView, limit: pageSize, page,
         advisor: advisor && advisor !== 'all' ? advisor : undefined,
         query,
         system: system === 'one' || system === 'wa' ? system : undefined,
-        task: view === 'pending' && filter !== 'all' ? filter as QueueParams['task'] : undefined,
-        cycleState: view === 'cycles' && filter !== 'all' ? filter as QueueParams['cycleState'] : undefined,
+        task: view === 'cycles' && filter === 'pending' ? 'registered' : undefined,
+        cycleState: view === 'cycles' && (filter === 'open' || filter === 'closed') ? filter : undefined,
       }).then(result => {
         if (!cancelled) setQueue(result);
       }).catch((cause: unknown) => {
@@ -288,12 +294,13 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
   function resetList() {
     setPage(1);
     setSelection('');
+    setRelatedRow(undefined);
   }
   return <div className="space-y-3">
     <div className="flex flex-wrap items-end gap-3">
       <div className="grid gap-1.5">
         <Label htmlFor="education-queue-search" className="text-xs text-muted-foreground">Buscar</Label>
-        <Input id="education-queue-search" type="search" placeholder="Contacto, curso o sede" value={query}
+        <Input id="education-queue-search" type="search" placeholder="Contacto, participante, curso o sede" value={query}
           onChange={event => { setQuery(event.target.value); resetList(); }} />
       </div>
       <Picker label="Mostrar" options={filters[view]} value={filter} onChange={value => { setFilter(value); resetList(); }} />
@@ -307,7 +314,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
         {advisor !== 'all' && <Button variant="outline" onClick={onPreview}>Ver su bandeja</Button>}
       </>}
     </div>
-    {view === 'pending' && <p className="text-xs text-muted-foreground">Los ciclos por revisar se muestran según su etapa. Las tareas registradas conservan su fecha.</p>}
+
     {!loading && (queue?.whatsapp_status === 'unavailable' || queue?.whatsapp_status === 'stale') && <p role="status" className="text-sm text-muted-foreground">
       {queue.whatsapp_status === 'stale'
         ? 'mali-whatsapp no responde. Se muestra su última lectura disponible.'
@@ -321,9 +328,13 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
             {queue?.items.length ? <ul className="divide-y">
               {queue.items.map(item => (
                 <li key={item.id}>
-                  <Button variant="ghost" aria-current={selection === item.id ? 'true' : undefined} onClick={() => setSelection(item.id)}
+                  <Button variant="ghost" aria-current={selection === item.id ? 'true' : undefined} onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
                     className={`grid h-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_4.5rem] gap-2 whitespace-normal rounded-none px-4 py-3 text-left sm:gap-4 ${selection === item.id ? 'bg-accent' : ''}`}>
-                    <span><span className="block font-semibold">{personName(item.person) || 'Contacto sin nombre'}</span><span className="block text-xs font-normal text-muted-foreground">{item.interest_course || 'Curso por definir'}</span></span>
+                    <span><span className="block font-semibold">{personName(item.person) || 'Contacto sin nombre'}</span><span className="block text-xs font-normal text-muted-foreground">{item.interest_course || 'Curso por definir'}</span>
+                      {item.beneficiary && <span className="block text-xs">Participante: {personName(item.beneficiary)}</span>}
+                      {view === 'cycles' && item.next_action_type && item.advisor_email?.toLowerCase() !== advisor && <Badge variant="outline">En cobertura</Badge>}
+                      {view === 'queue' && <ContactBeneficiaries row={item} />}
+                    </span>
                     <span>
                       <span className="block">{item.next_action_type ? actions[item.next_action_type] || 'Seguimiento' : item.requires_review_for_action ? reviewActions[item.stage_slug] || 'Revisar seguimiento' : stageName(item)}</span>
                       <span className="block text-xs font-normal text-muted-foreground">
@@ -338,9 +349,9 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
               ))}
             </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda o cambia el filtro." />}
             {queue && queue.total > pageSize && <Pagination className="border-t p-3" page={queue.page}
-              totalPages={Math.ceil(queue.total / pageSize)} onPageChange={next => { setPage(next); setSelection(''); }} />}
+              totalPages={Math.ceil(queue.total / pageSize)} onPageChange={next => { setPage(next); setSelection(''); setRelatedRow(undefined); }} />}
           </Card>
-          {row ? <CycleDetail key={row.id} row={row} advisors={advisors} actor={actor}
+          {row ? <CycleDetail key={row.id} onRelated={setRelatedRow} portfolioAdvisor={view === 'cycles' ? advisor : undefined} onAssociatePayment={onAssociatePayment} row={row} advisors={advisors} actor={actor}
             canAssign={Boolean(queue?.can_assign)}
             onSaved={() => setRevision(value => value + 1)}
             onAssigned={onOwnersChanged} />
@@ -349,21 +360,79 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
   </div>;
 }
 
-function CycleDetail({ row, advisors, actor, canAssign, onSaved, onAssigned }: {
+function ContactProfile({ row, advisor, onClose, onSelect }: {
+  row: QueueItem; advisor?: string; onClose: () => void; onSelect: (row: QueueItem) => void;
+}) {
+  const [items, setItems] = useState<QueueItem[]>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      if (row.origin === 'wa' && !row.wa_contact_id) return [row];
+      const result: QueueItem[] = [];
+      for (let page = 1; active; page++) {
+        const data = await api.listCrmEducationQueue({ view: 'portfolio', advisor,
+          contactId: row.origin === 'one' ? row.person.id : undefined, waContactId: row.wa_contact_id ?? undefined, page, limit: 100 });
+        result.push(...data.items);
+        if (!data.items.length || result.length >= data.total) break;
+      }
+      return result.sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
+    }
+    void load().then(data => { if (active) setItems(data); }).catch(() => { if (active) setError('No se pudieron cargar los ciclos.'); });
+    return () => { active = false; };
+  }, [row, advisor]);
+  const groups = new Map<string, QueueItem[]>();
+  for (const item of items ?? []) {
+    const key = item.beneficiary?.id ?? '';
+    const group = groups.get(key) ?? [];
+    group.push(item);
+    groups.set(key, group);
+  }
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+    <DialogContent className="max-h-[85vh] overflow-y-auto">
+      <DialogHeader><DialogTitle>{personName(row.person) || 'Contacto sin nombre'}</DialogTitle>
+        <DialogDescription>{[row.person.phone, row.person.email].filter(Boolean).join(' · ') || 'Ficha del contacto'}</DialogDescription></DialogHeader>
+      <h3 className="font-semibold">Ciclos por participante</h3>
+      {error ? <AlertBanner variant="error">{error}</AlertBanner> : !items ? <p role="status">Cargando ciclos…</p>
+        : !items.length ? <p>Sin ciclos en tu alcance.</p> : [...groups.entries()].map(([id, group]) => <section key={id}>
+          <h4 className="font-medium">{personName(group[0].beneficiary) || 'Participante por confirmar'}</h4>
+          <ul className="divide-y">{group.map(item => <li key={item.id}><button type="button" className="w-full py-2 text-left" onClick={() => onSelect(item)}>
+            {item.interest_course || 'Curso por definir'} · {item.closed_at ? 'Cerrado' : 'Abierto'} · {stageName(item)}
+            <span className="block text-xs text-muted-foreground">{dates.format(new Date(item.created_at))}</span>
+          </button></li>)}</ul>
+        </section>)}
+    </DialogContent>
+  </Dialog>;
+}
+
+function ContactBeneficiaries({ row }: { row: QueueItem }) {
+  const people = row.contact_beneficiaries?.length ? row.contact_beneficiaries : row.beneficiary ? [row.beneficiary] : [];
+  if (!people.length) return null;
+  return <span className="block text-xs font-normal text-muted-foreground">
+    {people.length === 1 ? 'Participante' : 'Participantes'} del contacto: {people.map(person => personName(person) || 'Sin nombre').join(', ')}
+  </span>;
+}
+
+function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAssign, onSaved, onAssigned, onAssociatePayment }: {
   row: QueueItem;
+  onRelated: (row: QueueItem) => void;
+  portfolioAdvisor?: string;
   advisors: Advisor[];
   actor: string;
   canAssign: boolean;
   onSaved: () => void;
   onAssigned: () => void;
+  onAssociatePayment: (id: number) => void;
 }) {
   const toast = useToast();
+  const [contactOpen, setContactOpen] = useState(false);
   const [detail, setDetail] = useState<Detail>();
   const [error, setError] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState(row.advisor_email || advisors[0]?.email || '');
   const [stageDraft, setStageDraft] = useState('');
+  const [stageNote, setStageNote] = useState('');
   const [contactResult, setContactResult] = useState('conversation');
   const [channel, setChannel] = useState('whatsapp');
   const [showPayment, setShowPayment] = useState(false);
@@ -401,48 +470,65 @@ function CycleDetail({ row, advisors, actor, canAssign, onSaved, onAssigned }: {
     detail.advisor_email?.toLowerCase(), detail.next_action_owner_email?.toLowerCase(),
   ].includes(actor));
   const canRegisterFirstContact = canManage
-    && (cycle.stage_slug === 'por_contactar' || cycle.stage_slug === 'esperando_respuesta');
+    && (cycle.stage_slug === 'por_contactar' || cycle.stage_slug === 'contactado');
   const canChangeStage = inOne && detail && !detail.closed_at && (canManage || canAssign);
   const selectedStage = stageDraft || cycle.stage_slug;
+  const anuraCalls = (detail?.activities ?? []).filter(entry => entry.system === 'anura');
   const history = [
-    ...(detail?.activities.length ? detail.activities.map(entry => ({
+    ...(detail?.activities.length ? detail.activities.filter(entry => entry.system !== 'anura').map(entry => ({
       id: entry.id,
       date: entry.occurred_at,
-      label: entry.system === 'anura' ? 'Llamada por Anura' : activityLabels[entry.channel] || 'Gestión',
+      label: activityLabels[entry.channel] || 'Gestión',
       value: entry.notes || activityResults[entry.result] || 'Actividad registrada',
     })) : (detail?.attempts ?? []).map(entry => ({
       id: entry.id, date: entry.created_at,
       label: entry.kind === 'call' ? 'Intento de llamada' : 'Intento de mensajería', value: entry.platform,
     }))),
-    ...(detail?.ownership ?? []).map((entry, index) => ({ id: `owner-${index}`, date: entry.created_at, label: 'Cambio de titular', value: advisorName(advisors, entry.to_email) })),
+    ...(detail?.ownership ?? []).map((entry, index) => ({ id: `owner-${index}`, date: entry.created_at, label: 'Cambio de asesor', value: advisorName(advisors, entry.to_email) })),
     ...(detail?.captures ?? []).map(entry => ({ id: entry.id, date: entry.created_at, label: 'Captación de WhatsApp', value: entry.source })),
   ].sort((a, b) => b.date.localeCompare(a.date));
+  const stageHistory = detail?.stage_history ?? [];
+  const whatsappChats = detail?.whatsapp_chats ?? [];
   return <Card className="gap-0 py-0" aria-label="Ficha del ciclo">
     <section className="space-y-4 p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <h3 className="text-xl font-semibold tracking-tight">{personName(cycle.person) || 'Contacto sin nombre'}</h3>
+        <h3 className="text-xl font-semibold tracking-tight"><span className="block text-xs font-normal text-muted-foreground">Contacto</span><button type="button" className="text-left underline underline-offset-4" onClick={() => setContactOpen(true)}>{personName(cycle.person) || 'Contacto sin nombre'}</button></h3>
+        {contactOpen && <ContactProfile row={row} advisor={portfolioAdvisor} onClose={() => setContactOpen(false)}
+          onSelect={item => { setContactOpen(false); onRelated(item); }} />}
         <Badge variant="secondary">{stageName(cycle)}</Badge>
       </div>
       {waCycle != null && <p className="text-xs text-muted-foreground">
         {inOne ? 'Vinculado a mali-whatsapp' : 'Gestionado en mali-whatsapp'} · Ciclo #{waCycle}
       </p>}
-      {canChangeStage && <div className="flex flex-wrap items-end gap-2">
-        <Picker label="Etapa comercial"
-          options={editableStages.map(stage => [stage, stage === 'no_interesado' ? 'No interesado (cerrar ciclo)' : stages[stage]])}
-          value={editableStages.includes(selectedStage) ? selectedStage : ''}
-          onChange={setStageDraft} />
-        <Button type="button" disabled={busy || !stageDraft || stageDraft === cycle.stage_slug}
-          onClick={() => void save(async () => {
-            await api.patchCrmEducationOpportunity(row.id, { stage_slug: stageDraft });
-            setStageDraft('');
-          }, 'Etapa guardada en ONE.')}>Guardar etapa</Button>
+      {canChangeStage && <div className="space-y-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <Picker label="Etapa comercial"
+            options={editableStages.map(stage => [stage, stage === 'no_interesado' ? 'No interesado (cerrar ciclo)' : stages[stage]])}
+            value={editableStages.includes(selectedStage) ? selectedStage : ''}
+            onChange={setStageDraft} />
+          <Button type="button" disabled={busy || !stageDraft || stageDraft === cycle.stage_slug}
+            onClick={() => void save(async () => {
+              await api.patchCrmEducationOpportunity(row.id, {
+                stage_slug: stageDraft,
+                note: stageNote.trim() || undefined,
+              });
+              setStageDraft('');
+              setStageNote('');
+            }, 'Etapa guardada en ONE.')}>Guardar etapa</Button>
+        </div>
+        {stageDraft && stageDraft !== cycle.stage_slug && <Label className="grid gap-1 text-xs text-muted-foreground">
+          Nota (opcional)
+          <Input value={stageNote} onChange={event => setStageNote(event.target.value)} placeholder="Motivo del cambio de etapa" />
+        </Label>}
       </div>}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
         {[
-          ['Beneficiario', personName(cycle.beneficiary) || 'Por confirmar'], ['Asesor', advisorName(advisors, cycle.advisor_email)],
+          ...(cycle.beneficiary ? [['Participante de este ciclo', personName(cycle.beneficiary) || 'Sin nombre']] : []), ['Asesor', advisorName(advisors, cycle.advisor_email)],
           ['Curso de interés', cycle.interest_course || 'Por definir'], ['Sede', cycle.interest_sede || 'Por definir'],
         ].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd>{value}</dd></div>)}
       </dl>
+      {row.contact_beneficiaries?.some(person => person.id !== row.beneficiary?.id) && <ContactBeneficiaries row={row} />}
+      {detail?.conversation_url && <a className="text-sm underline" target="_blank" rel="noreferrer" href={detail.conversation_url}>Abrir conversación</a>}
     </section>
     <section className="space-y-3 border-t p-5">
       <div className="flex items-start justify-between gap-2">
@@ -451,11 +537,11 @@ function CycleDetail({ row, advisors, actor, canAssign, onSaved, onAssigned }: {
           : row.requires_review_for_action && !cycle.next_action_type ? <Badge variant="outline">Por revisar</Badge> : null}
       </div>
       {canAssign && inOne && detail && !detail.closed_at && advisors.length > 0 && <div className="flex flex-wrap items-end gap-2">
-        <Picker label="Asesor titular" options={advisors.map(item => [item.email, item.name])} value={target} onChange={setTarget} />
+        <Picker label="Asesor" options={advisors.map(item => [item.email, item.name])} value={target} onChange={setTarget} />
         <Button disabled={busy || !target || target === detail.advisor_email} onClick={() => void save(async () => {
           await api.assignCrmEducationOpportunity(row.id, { advisor_email: target });
           onAssigned();
-        }, 'Titular actualizado.')}>{detail.advisor_email ? 'Reasignar' : 'Asignar'}</Button>
+        }, 'Asesor actualizado.')}>{detail.advisor_email ? 'Reasignar' : 'Asignar'}</Button>
       </div>}
       {canRegisterFirstContact && <div className="flex flex-wrap items-end gap-2">
         <Picker label="Medio" options={[[ 'whatsapp', 'WhatsApp' ], ['call', 'Llamada'], ['other', 'Otro']]} value={channel} onChange={setChannel} />
@@ -468,9 +554,10 @@ function CycleDetail({ row, advisors, actor, canAssign, onSaved, onAssigned }: {
         )}>Registrar contacto</Button>
       </div>}
     </section>
-    {(canManage || detail?.sale) && <section className="space-y-3 border-t p-5">
+    {(canManage || detail?.sale || (row.can_open && waCycle != null)) && <section className="space-y-3 border-t p-5">
       <div className="flex items-center justify-between gap-2">
         <h4 className="font-semibold">Pago</h4>
+        {row.can_open && waCycle != null && <Button variant="outline" size="sm" onClick={() => onAssociatePayment(waCycle)}>Asociar pago</Button>}
         {canManage && <Button variant="outline" size="sm" onClick={() => setShowPayment(value => !value)}>{showPayment ? 'Cerrar formulario' : 'Reportar pago'}</Button>}
       </div>
       {detail?.sale && <p className="text-sm text-muted-foreground">Estado {detail.sale.payment_status.replaceAll('_', ' ')} · Saldo S/ {detail.sale.balance.toFixed(2)}</p>}
@@ -492,9 +579,52 @@ function CycleDetail({ row, advisors, actor, canAssign, onSaved, onAssigned }: {
         <Button type="submit" disabled={busy}>Guardar</Button>
       </form>}
     </section>}
+    {row.can_open && <section className="space-y-3 border-t p-5">
+      <h4 className="font-semibold">Interacciones por plataforma</h4>
+      {error ? <AlertBanner variant="error">{error}</AlertBanner>
+        : !detail ? <p className="text-sm text-muted-foreground">Cargando ficha…</p>
+          : <div className="space-y-3 text-sm">
+            <div>
+              <p className="font-medium">mali-whatsapp</p>
+              {detail.whatsapp_history_unavailable ? <p className="text-muted-foreground">Historial de chats no disponible por ahora.</p>
+                : whatsappChats.length ? <ul className="divide-y">{whatsappChats.map(chat => <li key={chat.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span>{chat.count} mensaje{chat.count === 1 ? '' : 's'} · {chat.date ? dates.format(new Date(chat.date)) : '—'}</span>
+                  {chat.url ? <a className="underline" target="_blank" rel="noreferrer" href={chat.url}>Abrir conversación</a>
+                    : <span className="text-muted-foreground">Sin enlace</span>}
+                </li>)}</ul>
+                  : detail.whatsapp_url ? <a className="underline" target="_blank" rel="noreferrer" href={detail.whatsapp_url}>Abrir conversación</a>
+                    : <p className="text-muted-foreground">Sin chats vinculados.</p>}
+            </div>
+            <div>
+              <p className="font-medium">Prospectia</p>
+              {detail.prospectia_url ? <p>
+                {detail.prospectia_last_at ? <>Última actividad {dates.format(new Date(detail.prospectia_last_at))} · </> : null}
+                <a className="underline" target="_blank" rel="noreferrer" href={detail.prospectia_url}>Abrir conversación</a>
+              </p> : <p className="text-muted-foreground">Sin conversación Prospectia.</p>}
+            </div>
+            <div>
+              <p className="font-medium">Anura</p>
+              {anuraCalls.length ? <ul className="divide-y">{anuraCalls.map(entry => <li key={entry.id} className="flex justify-between gap-3 py-2">
+                <span>{entry.notes || activityResults[entry.result] || entry.result || 'Llamada'}</span>
+                <time className="text-xs text-muted-foreground">{dates.format(new Date(entry.occurred_at))}</time>
+              </li>)}</ul> : <p className="text-muted-foreground">Sin llamadas Anura.</p>}
+            </div>
+          </div>}
+    </section>}
+    {row.can_open && <section className="space-y-2 border-t p-5">
+      <h4 className="font-semibold">Historial de etapas</h4>
+      {!detail ? <p className="text-sm text-muted-foreground">Cargando ficha…</p>
+        : stageHistory.length ? <ul className="divide-y text-sm">{stageHistory.map(entry => <li key={entry.id} className="space-y-1 py-2">
+          <div className="flex justify-between gap-3">
+            <span>{stages[entry.previous] || entry.previous} → {stages[entry.next] || entry.next}</span>
+            <time className="text-xs text-muted-foreground">{dates.format(new Date(entry.date))}</time>
+          </div>
+          <p className="text-xs text-muted-foreground">{entry.actor || 'sistema'}{entry.note ? ` · ${entry.note}` : ''}</p>
+        </li>)}</ul> : <p className="text-sm text-muted-foreground">Aún no hay cambios de etapa registrados.</p>}
+    </section>}
     <section className="space-y-2 border-t p-5">
       <h4 className="font-semibold">Historial</h4>
-      {!row.can_open ? <p className="text-sm text-muted-foreground">Consulta resumida. El historial está disponible para el titular y quienes tienen acceso al ciclo.</p>
+      {!row.can_open ? <p className="text-sm text-muted-foreground">Consulta resumida. El historial está disponible para el asesor y quienes tienen acceso al ciclo.</p>
         : error ? <AlertBanner variant="error">{error}</AlertBanner>
           : !detail ? <p className="text-sm text-muted-foreground">Cargando ficha…</p>
             : history.length ? <ul className="divide-y text-sm">{history.map(entry => <li key={entry.id} className="flex justify-between gap-3 py-2">

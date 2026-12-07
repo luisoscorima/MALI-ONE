@@ -35,11 +35,12 @@ function parseCrmTab(raw: string | null): CrmTab {
   return CRM_TABS.includes(raw as CrmTab) ? (raw as CrmTab) : 'cola';
 }
 
-const CRM_UTILITIES: [Exclude<CrmTab, 'cola'>, string][] = [
-  ['bandeja', 'Bandeja anterior'], ['activities', 'Llamadas'], ['payments', 'Pagos y Caja'],
-  ['contacts', 'Contactos de WhatsApp'], ['tools', 'Importación e historial'],
-  ['opportunities', 'SLA y ciclos de WhatsApp'], ['campaigns', 'Campañas'],
-];
+const CRM_TOOL_LABELS: Record<Exclude<CrmTab, 'cola'>, string> = {
+  activities: 'Llamadas', payments: 'Pagos y Caja', tools: 'Importación e historial',
+  bandeja: 'Bandeja anterior', contacts: 'Contactos de WhatsApp',
+  opportunities: 'SLA y ciclos de WhatsApp', campaigns: 'Campañas',
+};
+const CRM_UTILITIES = ['activities', 'payments', 'tools'] as const;
 
 const CATEGORY_SCOPE_LABELS: Record<EducationCategoryScope, string> = {
   all: 'Todas',
@@ -170,8 +171,10 @@ function waUsername(value: string | null) {
   return value ? `@${value.replace(/^@/, '')}` : null;
 }
 
-const LEAD_STATUS_PATH = ['por_contactar', 'contactado', 'evaluando', 'promesa', 'venta_exitosa'] as const;
-const LEAD_STATUS_EXITS = ['no_contesta', 'no_interesado', 'perdido'] as const;
+const LEAD_STATUS_PATH = [
+  'por_contactar', 'contactado', 'evaluando', 'interesado', 'promesa_de_compra', 'pago_reportado', 'venta_exitosa',
+] as const;
+const LEAD_STATUS_EXITS = ['no_interesado', 'sin_respuesta', 'inactividad'] as const;
 
 function LeadStatusSelect({
   value, disabled, statuses, onChange, className,
@@ -243,6 +246,8 @@ export function CrmEducacionPage() {
   const reviewEntryRequestId = useRef(0);
   const needsCatalogs = tab === 'contacts' || tab === 'opportunities';
   const needsContacts = tab === 'contacts';
+  const [teamWork, setTeamWork] = useState(false);
+  const needsTeamWork = tab === 'cola' && teamWork;
   const needsOpportunities = tab === 'opportunities';
   const needsProspectiaStatus = tab === 'opportunities' || tab === 'tools';
   const [contactQ, setContactQ] = useState('');
@@ -291,6 +296,7 @@ export function CrmEducacionPage() {
   const [managementCatalog, setManagementCatalog] = useState<EducationManagementCatalog>({ advisors: [], statuses: [] });
   const [managementSaving, setManagementSaving] = useState(false);
   const [distributing, setDistributing] = useState(false);
+  const [paymentDialogCycle, setPaymentDialogCycle] = useState<number | null>(null);
   const [paymentCyclePrefill, setPaymentCyclePrefill] = useState('');
   const [ingestingProspectia, setIngestingProspectia] = useState(false);
   const [prospectiaIngestWatch, setProspectiaIngestWatch] = useState(0);
@@ -412,11 +418,11 @@ export function CrmEducacionPage() {
     }
   }, [categoria]);
   useEffect(() => {
-    if (!needsOpportunities) return;
+    if (!needsOpportunities && !needsTeamWork) return;
     const ac = new AbortController();
     void loadSla(ac.signal);
     return () => ac.abort();
-  }, [needsOpportunities, loadSla]);
+  }, [needsOpportunities, needsTeamWork, loadSla]);
 
   const loadReviewEntries = useCallback(async (signal?: AbortSignal) => {
     const requestId = ++reviewEntryRequestId.current;
@@ -424,7 +430,7 @@ export function CrmEducacionPage() {
     setReviewEntryError('');
     try {
       const data = await api.listCrmEducationLeads({
-        categoria, channel, q: debouncedOpportunityQ, view: 'conflict',
+        categoria, channel: needsTeamWork ? '' : channel, q: needsTeamWork ? '' : debouncedOpportunityQ, view: 'conflict',
         page: reviewEntryPage, limit: PAGE_SIZE,
       }, signal);
       if (signal?.aborted || requestId !== reviewEntryRequestId.current) return;
@@ -438,13 +444,13 @@ export function CrmEducacionPage() {
         setReviewEntryLoading(false);
       }
     }
-  }, [categoria, channel, debouncedOpportunityQ, reviewEntryPage]);
+  }, [categoria, channel, debouncedOpportunityQ, reviewEntryPage, needsTeamWork]);
   useEffect(() => {
-    if (!needsOpportunities) return;
+    if (!needsOpportunities && !needsTeamWork) return;
     const ac = new AbortController();
     void loadReviewEntries(ac.signal);
     return () => ac.abort();
-  }, [needsOpportunities, loadReviewEntries]);
+  }, [needsOpportunities, needsTeamWork, loadReviewEntries]);
 
   const seedSaleReadyPrompt = useCallback((
     contactId: number,
@@ -509,7 +515,7 @@ export function CrmEducacionPage() {
     }
     const statusId = Number(statusIdRaw);
     const status = managementCatalog.statuses.find((item) => item.id === statusId);
-    if (status?.slug === 'promesa') {
+    if (status?.slug === 'promesa_de_compra') {
       const date = window.prompt('Fecha de promesa (YYYY-MM-DD o ISO)');
       if (!date?.trim()) {
         toast.error('Promesa requiere fecha');
@@ -651,9 +657,9 @@ export function CrmEducacionPage() {
     try {
       await api.reviewCrmEducationLead(lead.id, { area: EDUCATION_AREA, action });
       toast.success('Conflicto resuelto');
-      await Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]);
+      await (needsTeamWork ? loadReviewEntries() : Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]));
     } catch (error) { toast.error(error instanceof Error ? error.message : 'No se pudo revisar el conflicto'); }
-  }, [loadContacts, loadCycles, loadReviewEntries, toast]);
+  }, [needsTeamWork, loadContacts, loadCycles, loadReviewEntries, toast]);
 
   useEffect(() => {
     if (!needsProspectiaStatus) return;
@@ -728,9 +734,9 @@ export function CrmEducacionPage() {
   async function distributeLeads() {
     setDistributing(true);
     try {
-      const result = await api.distributeCrmEducation({ categoria, channel, q: debouncedOpportunityQ });
+      const result = await api.distributeCrmEducation(needsTeamWork ? { categoria } : { categoria, channel, q: debouncedOpportunityQ });
       toast.success(`${result.assigned} leads asignados`);
-      await Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]);
+      await (needsTeamWork ? Promise.all([loadSla(), loadReviewEntries()]) : Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]));
     } catch (error) { toast.error(error instanceof Error ? error.message : 'No se pudieron asignar los leads'); }
     finally { setDistributing(false); }
   }
@@ -1068,6 +1074,51 @@ export function CrmEducacionPage() {
     );
   }
 
+  const slaSummary = slaError ? (
+          <p className="text-xs text-muted-foreground">SLA: {slaError}</p>
+        ) : sla ? (
+          <p className="text-sm text-muted-foreground">
+            SLA 1.ª respuesta (≤{sla.summary.sla_minutes} min, {sla.filters.from} → {sla.filters.to}):
+            {' '}promedio <strong>{sla.summary.avg_first_response_minutes} min</strong>
+            {' · '}{sla.summary.sla_met_pct}% dentro de SLA
+            {' · '}respondidos {sla.summary.answered_count}
+            {' · '}sin respuesta {sla.summary.unanswered_open_count}
+            {sla.by_advisor.length > 0 ? (
+              <>
+                <br />
+                <span className="text-xs">
+                  Por asesor:{' '}
+                  {sla.by_advisor
+                    .map((row) =>
+                      `${row.advisor_label} ${row.avg_first_response_minutes} min (${row.sla_met_pct}%)`,
+                    )
+                    .join(' · ')}
+                </span>
+              </>
+            ) : null}
+          </p>
+        ) : null;
+  const reentries = <div className="space-y-3 border-t pt-4">
+          <div>
+            <h3 className="text-sm font-semibold">Revisión de reingresos</h3>
+            <p className="text-xs text-muted-foreground">
+              Reingresos que requieren decidir si abren un ciclo nuevo o conservan el anterior.
+            </p>
+          </div>
+          {reviewEntryError && <AlertBanner variant="error">{reviewEntryError}</AlertBanner>}
+          {reviewEntryLoading ? <TableShellSkeleton rows={5} cols={6} density="compact" /> : reviewEntries.length === 0 ?
+            <EmptyState title="Sin conflictos comerciales" description="No hay captaciones pendientes de decisión." /> :
+            <DataTable columns={reviewEntryColumns} data={reviewEntries}
+              getRowId={(lead) => String(lead.id)} tableClassName="min-w-full" />}
+          <Pagination
+            page={reviewEntryPage}
+            totalPages={Math.max(1, Math.ceil(reviewEntryTotal / PAGE_SIZE))}
+            disabled={reviewEntryLoading}
+            onPageChange={setReviewEntryPage}
+            summary={`${reviewEntryTotal} en total`}
+          />
+        </div>;
+
   return <div className="space-y-6">
     <Dialog open={Boolean(saleReadyPrompt)} onOpenChange={(open) => {
       if (!open && !saleReadySaving) setSaleReadyPrompt(null);
@@ -1203,7 +1254,7 @@ export function CrmEducacionPage() {
             Ya existe el contacto #{manualLeadExists.contact_id}
             {manualLeadExists.lead_status_label ? ` · ${manualLeadExists.lead_status_label}` : ''}
             {manualLeadExists.assigned_user_label ? ` · ${manualLeadExists.assigned_user_label}` : ''}.
-            Ábrelo en Contactos u Oportunidades; no se creó un lead nuevo.
+            Consulta su ciclo en la bandeja; no se creó un lead nuevo.
           </p>
         )}
         <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-end">
@@ -1227,6 +1278,15 @@ export function CrmEducacionPage() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <Dialog open={paymentDialogCycle !== null} onOpenChange={open => { if (!open) setPaymentDialogCycle(null); }}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Asociar pago</DialogTitle>
+          <DialogDescription>Selecciona la operación de Treasury para el ciclo #{paymentDialogCycle}.</DialogDescription>
+        </DialogHeader>
+        {paymentDialogCycle !== null && <AssociatePaymentPanel initialCycleId={String(paymentDialogCycle)} fixedCycle />}
+      </DialogContent>
+    </Dialog>
     <PageHeader
       title="CRM Educación"
       actions={<>
@@ -1236,12 +1296,12 @@ export function CrmEducacionPage() {
             <Ellipsis className="size-4" aria-hidden="true" /> Herramientas del CRM
           </Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {CRM_UTILITIES.map(([id, label]) => <DropdownMenuItem key={id} onSelect={() => setTab(id)}>{label}</DropdownMenuItem>)}
+            {CRM_UTILITIES.map(id => <DropdownMenuItem key={id} onSelect={() => setTab(id)}>{CRM_TOOL_LABELS[id]}</DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>
       </>}
     />
-    {tab !== 'cola' && <h2 className="text-xl font-semibold">{CRM_UTILITIES.find(([id]) => id === tab)?.[1]}</h2>}
+    {tab !== 'cola' && <h2 className="text-xl font-semibold">{CRM_TOOL_LABELS[tab]}</h2>}
     <div className="flex flex-wrap items-end gap-3">
       <div className="w-56 space-y-1">
         <Label>Categoría</Label>
@@ -1273,7 +1333,15 @@ export function CrmEducacionPage() {
         />
       </TabsContent>
       <TabsContent value="cola" className="space-y-4">
-        <CrmEducacionColaPanel categoria={categoria} />
+        <CrmEducacionColaPanel categoria={categoria} onAssociatePayment={setPaymentDialogCycle}
+          onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-4">
+            <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
+            {slaSummary}
+            <Button disabled={distributing} onClick={() => void distributeLeads()}>
+              {distributing ? 'Asignando…' : 'Asignar automáticamente en WhatsApp'}
+            </Button>
+            {reentries}
+          </div>} />
       </TabsContent>
       <TabsContent value="contacts" className="space-y-4">
         {contactError && <AlertBanner variant="error">{contactError}</AlertBanner>}
@@ -1379,30 +1447,7 @@ export function CrmEducacionPage() {
       </TabsContent>
       <TabsContent value="opportunities" className="space-y-4">
         {cycleError && <AlertBanner variant="error">{cycleError}</AlertBanner>}
-        {slaError ? (
-          <p className="text-xs text-muted-foreground">SLA: {slaError}</p>
-        ) : sla ? (
-          <p className="text-sm text-muted-foreground">
-            SLA 1.ª respuesta (≤{sla.summary.sla_minutes} min, {sla.filters.from} → {sla.filters.to}):
-            {' '}promedio <strong>{sla.summary.avg_first_response_minutes} min</strong>
-            {' · '}{sla.summary.sla_met_pct}% dentro de SLA
-            {' · '}respondidos {sla.summary.answered_count}
-            {' · '}sin respuesta {sla.summary.unanswered_open_count}
-            {sla.by_advisor.length > 0 ? (
-              <>
-                <br />
-                <span className="text-xs">
-                  Por asesor:{' '}
-                  {sla.by_advisor
-                    .map((row) =>
-                      `${row.advisor_label} ${row.avg_first_response_minutes} min (${row.sla_met_pct}%)`,
-                    )
-                    .join(' · ')}
-                </span>
-              </>
-            ) : null}
-          </p>
-        ) : null}
+        {slaSummary}
         <div className="flex flex-wrap items-center gap-2">
           {([
             ['open', 'Abiertas', cycleCounts.open],
@@ -1527,26 +1572,7 @@ export function CrmEducacionPage() {
           }}
           showWhenSinglePage
         />
-        {opportunityView === 'review' && <div className="space-y-3 border-t pt-4">
-          <div>
-            <h3 className="text-sm font-semibold">Conflictos comerciales</h3>
-            <p className="text-xs text-muted-foreground">
-              Reingresos que requieren decidir si abren un ciclo nuevo o conservan el anterior.
-            </p>
-          </div>
-          {reviewEntryError && <AlertBanner variant="error">{reviewEntryError}</AlertBanner>}
-          {reviewEntryLoading ? <TableShellSkeleton rows={5} cols={6} density="compact" /> : reviewEntries.length === 0 ?
-            <EmptyState title="Sin conflictos comerciales" description="No hay captaciones pendientes de decisión." /> :
-            <DataTable columns={reviewEntryColumns} data={reviewEntries}
-              getRowId={(lead) => String(lead.id)} tableClassName="min-w-full" />}
-          <Pagination
-            page={reviewEntryPage}
-            totalPages={Math.max(1, Math.ceil(reviewEntryTotal / PAGE_SIZE))}
-            disabled={reviewEntryLoading}
-            onPageChange={setReviewEntryPage}
-            summary={`${reviewEntryTotal} en total`}
-          />
-        </div>}
+        {opportunityView === 'review' && reentries}
       </TabsContent>
       <TabsContent value="activities" className="space-y-4">
         <p className="text-sm text-muted-foreground">
@@ -1558,7 +1584,7 @@ export function CrmEducacionPage() {
       <TabsContent value="payments" className="space-y-4">
         <p className="text-sm text-muted-foreground">
           Post-venta Caja: validar CRM↔Treasury y boleteo. Flujo Venta desde ficha (`venta_exitosa`).
-          Preferible abrir desde Bandeja con ciclo prefijado.
+          Desde la ficha del ciclo puedes abrir la asociación con el ciclo seleccionado.
         </p>
         <AssociatePaymentPanel initialCycleId={paymentCyclePrefill} />
         <CajaPaymentPanel />
@@ -1577,12 +1603,7 @@ export function CrmEducacionPage() {
           >
             {ingestingProspectia || prospectiaIngest.running ? 'Ingesta Prospectia…' : 'Ingestar Prospectia'}
           </Button>
-          <Button type="button" variant="outline" onClick={() => setTab('activities')}>
-            Ir a Llamadas Anura
-          </Button>
-          <Button type="button" variant="outline" onClick={() => setTab('bandeja')}>
-            Ir a Bandeja
-          </Button>
+
         </div>
         {prospectiaIngest.lastRunAt && !prospectiaIngest.running && (
           <p className="text-xs text-muted-foreground">
@@ -1738,9 +1759,9 @@ const PAYMENT_PROVIDERS = [
 ] as const;
 
 function AssociatePaymentPanel({
-  initialCycleId = '',
+  initialCycleId = '', fixedCycle = false,
 }: {
-  initialCycleId?: string;
+  initialCycleId?: string; fixedCycle?: boolean;
 }) {
   const toast = useToast();
   const [cycleId, setCycleId] = useState(initialCycleId);
@@ -1807,11 +1828,13 @@ function AssociatePaymentPanel({
   const selectedBlocked = selectedHit?.settlementKind === 'negative';
 
   return <div className="max-w-xl space-y-4 rounded-md border p-4">
-    <p className="text-sm font-medium">Asociar pago a oportunidad</p>
-    <div className="space-y-1">
-      <Label>ID oportunidad (ciclo WA)</Label>
-      <Input value={cycleId} onChange={(e) => setCycleId(e.target.value)} placeholder="Ej. 1234" />
-    </div>
+    {!fixedCycle && <>
+      <p className="text-sm font-medium">Asociar pago a oportunidad</p>
+      <div className="space-y-1">
+        <Label>ID oportunidad (ciclo WA)</Label>
+        <Input value={cycleId} onChange={(e) => setCycleId(e.target.value)} placeholder="Ej. 1234" />
+      </div>
+    </>}
     <div className="space-y-1">
       <Label>Fuente</Label>
       <Select value={provider} onValueChange={setProvider}>

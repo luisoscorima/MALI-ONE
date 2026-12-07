@@ -119,6 +119,7 @@ class ProspectiaCheckBody {
 }
 
 class PatchOpportunityBody {
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
   @IsOptional() @IsString() @MaxLength(64) stage_slug?: string;
   @IsOptional() @IsString() @MaxLength(180) advisor_email?: string | null;
   @IsOptional() @IsString() @MaxLength(200) interest_course?: string | null;
@@ -470,6 +471,7 @@ export class CrmEducacionController {
   patchOpportunity(@Param('id') id: string, @Body() body: PatchOpportunityBody, @Req() req: Request) {
     const user = req.user as EducacionAuthUser;
     return this.opportunities.patchCommercial(id, {
+      note: body.note,
       stageSlug: body.stage_slug,
       advisorEmail: body.advisor_email,
       interestCourse: body.interest_course,
@@ -680,10 +682,12 @@ export class CrmEducacionController {
     @Query('q') query?: string,
     @Query('task') task?: string,
     @Query('cycle_state') cycleState?: string,
+    @Query('contact_id') contactId?: string,
+    @Query('wa_contact_id') waContactId?: string,
     @Query('system') system?: string,
     @Req() req?: Request,
   ) {
-    const allowed = ['unassigned', 'all_open', 'all_cycles', 'closed', 'overdue', 'my_pending', 'my_cycles'] as const;
+    const allowed = ['unassigned', 'all_open', 'all_cycles', 'closed', 'overdue', 'my_pending', 'my_cycles', 'portfolio'] as const;
     const selected = (allowed as readonly string[]).includes(String(view ?? ''))
       ? (view as (typeof allowed)[number])
       : 'unassigned';
@@ -693,6 +697,8 @@ export class CrmEducacionController {
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
       view: selected,
+      contactId: selected === 'portfolio' ? contactId : undefined,
+      waContactId: selected === 'portfolio' && waContactId && /^\d+$/.test(waContactId) ? Number(waContactId) : undefined,
       advisorEmail: advisor,
       query,
       task: task === 'registered' || task === 'review' || task === 'overdue' ? task : undefined,

@@ -62,7 +62,7 @@ test('ONE guarda la etapa, reintenta el reflejo y conserva la gestión ante una 
     if (request.pathname === `${root}/custom_attribute_definitions`) {
       return Response.json([{
         attribute_key: PROSPECTIA_STAGE_ATTRIBUTE,
-        attribute_model: 'conversation_attribute', attribute_display_type: 'text',
+        attribute_model: 'conversation_attribute', attribute_display_type: 'list',
       }]);
     }
     if (request.pathname === `${root}/conversations/${conversationId}`) return Response.json(remoteConversation);
@@ -100,20 +100,20 @@ test('ONE guarda la etapa, reintenta el reflejo y conserva la gestión ante una 
     const failed = await prisma.educacionProspectiaStageSync.findUniqueOrThrow({ where: task });
     assert.equal(failed.attempts, 1);
     assert.equal(failed.lastError, 'Prospectia HTTP 503');
-    assert.equal((await prisma.educacionOpportunity.findUniqueOrThrow({ where })).stageSlug, 'promesa_de_pago');
+    assert.equal((await prisma.educacionOpportunity.findUniqueOrThrow({ where })).stageSlug, 'promesa_de_compra');
 
     failWrite = false;
     await prisma.educacionProspectiaStageSync.update({ where: task, data: { nextAttemptAt: new Date(0) } });
     await sync.drain();
     assert.equal(posts, 2);
-    assert.deepEqual(attributes, { ...legacyAttributes, [PROSPECTIA_STAGE_ATTRIBUTE]: 'Promesa de pago' });
+    assert.deepEqual(attributes, { ...legacyAttributes, [PROSPECTIA_STAGE_ATTRIBUTE]: 'Promesa de compra' });
     assert.equal(await prisma.educacionProspectiaStageSync.count({ where: task }), 0);
-    await opportunities.patchCommercial(cycle.id, { stageSlug: 'promesa_de_pago' }, actor);
+    await opportunities.patchCommercial(cycle.id, { stageSlug: 'promesa_de_compra' }, actor);
     assert.equal(await prisma.educacionProspectiaStageSync.count({ where: task }), 0);
 
     assert.equal(await ingest.upsertFromProspectiaContact(contact, { advisorEmail: 'otro@example.test' }), 'updated');
     const unchanged = await prisma.educacionOpportunity.findUniqueOrThrow({ where });
-    assert.equal(unchanged.stageSlug, 'promesa_de_pago');
+    assert.equal(unchanged.stageSlug, 'promesa_de_compra');
     assert.equal(unchanged.advisorEmail, actor.actorEmail);
     assert.equal(unchanged.paymentReviewPending, false);
     assert.equal(unchanged.closedAt, null);

@@ -34,7 +34,7 @@ export class ProspectiaStageSyncService {
       });
       if (!pending.length) return;
       if (!await this.prospectia.hasCommercialStageAttribute()) {
-        this.logger.warn('Falta el campo de conversación Etapa en MALI ONE en Prospectia');
+        this.logger.warn('Falta el atributo de conversación «Estados CRM» (mali_one_stage) en Prospectia');
         return;
       }
       for (let offset = 0; offset < pending.length; offset += 3) {
