@@ -19,6 +19,8 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const prisma = { educacionOpportunity: {
       count: async () => 1,
       findMany: async ({ select }: { select?: unknown }) => select ? [{ waCycleId: 80 }] : [one],
+    }, educacionCrmActivity: {
+      findMany: async () => [{ waCycleId: 81 }],
     } };
     const whatsapp = { read: async () => ({
       status: 'ok', rows: [waCycle(80, '2026-02-01T12:00:00Z'), waCycle(81, '2026-02-01T12:00:00Z')],
@@ -30,8 +32,20 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.equal(first.total, 2);
     assert.deepEqual(first.items.map(item => item.id), ['wa-cycle-81']);
     assert.deepEqual(second.items.map(item => item.id), ['one-80']);
+    // Sistema: solo lo guardado en mali-whatsapp (sin registro en ONE).
     const onlyWa = await service.listQueue({ ...filters, system: 'wa' });
     assert.equal(onlyWa.total, 1);
+    // Canal de origen: Prospectia deja fuera los ciclos de mali-whatsapp; mali-whatsapp los incluye.
+    const prospectia = await service.listQueue({ ...filters, origin: 'prospectia' });
+    assert.equal(prospectia.total, 1);
+    assert.equal(prospectia.whatsapp_status, 'excluded');
+    const viaWhatsapp = await service.listQueue({ ...filters, origin: 'whatsapp' });
+    assert.equal(viaWhatsapp.total, 2);
+    // Canal de interacción: Anura incluye el ciclo de WA con llamadas; Prospectia deja fuera los de WA.
+    const calls = await service.listQueue({ ...filters, interaction: 'anura', limit: 5 });
+    assert.deepEqual(calls.items.filter(item => item.origin === 'wa').map(item => item.id), ['wa-cycle-81']);
+    const chats = await service.listQueue({ ...filters, interaction: 'prospectia' });
+    assert.equal(chats.whatsapp_status, 'excluded');
   });
 
   it('portfolio prioriza mis pendientes, luego cobertura y después el resto', async () => {

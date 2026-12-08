@@ -1081,7 +1081,7 @@ export const api = {
     }>(`/api/crm-educacion/bandeja/${encodeURIComponent(id)}`),
   patchCrmEducationOpportunity: (id: string, body: {
     stage_slug?: string; note?: string; advisor_email?: string | null;
-    interest_course?: string | null; close?: boolean;
+    interest_course?: string | null; close?: boolean; observation?: string;
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
@@ -1093,6 +1093,8 @@ export const api = {
     task?: 'registered' | 'review' | 'overdue';
     cycleState?: 'open' | 'closed';
     system?: 'one' | 'wa';
+    origin?: 'whatsapp' | 'prospectia' | 'web' | 'meta' | 'tiktok' | 'anura' | 'manual';
+    interaction?: 'whatsapp' | 'prospectia' | 'anura' | 'manual';
   }) => {
     const qs = new URLSearchParams();
     if (params?.categoria) qs.set('categoria', params.categoria);
@@ -1106,6 +1108,8 @@ export const api = {
     if (params?.task) qs.set('task', params.task);
     if (params?.cycleState) qs.set('cycle_state', params.cycleState);
     if (params?.system) qs.set('system', params.system);
+    if (params?.origin) qs.set('origin', params.origin);
+    if (params?.interaction) qs.set('interaction', params.interaction);
     return request<{
       items: Array<{
         id: string; wa_contact_id?: number | null; can_open: boolean; stage_slug: string; category: string; channel: string;
@@ -1144,6 +1148,8 @@ export const api = {
       commercial_authority: 'one' | 'wa';
       wa_cycle_id: number | null;
       stage_slug: string; closed_at: string | null; close_reason: string | null;
+      channel?: string;
+      observation?: { text: string; actor: string | null; date: string } | null;
       advisor_email: string | null; next_action_owner_email: string | null;
       next_action_type: string | null; next_action_at: string | null;
       person: { name: string | null; last_name: string | null; phone: string | null };
@@ -1151,7 +1157,7 @@ export const api = {
       interest_course: string | null; interest_sede: string | null;
       sale: { payment_status: string; balance: number } | null;
       attempts: Array<{ id: string; kind: string; platform: string; created_at: string }>;
-      activities: Array<{ id: string; channel: string; result: string; system: string | null; occurred_at: string; notes: string | null }>;
+      activities: Array<{ id: string; channel: string; direction?: string | null; result: string; system: string | null; occurred_at: string; notes: string | null }>;
       captures?: Array<{ id: string; created_at: string; source: string; platform?: string }>;
       ownership: Array<{ to_email: string | null; source: string; created_at: string }>;
     }>(`/api/crm-educacion/cycles/${encodeURIComponent(id)}/detail`),

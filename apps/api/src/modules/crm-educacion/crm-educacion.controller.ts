@@ -27,7 +27,10 @@ import { ProspectiaIngestService } from './prospectia/prospectia-ingest.service'
 import { AnuraIngestService } from './anura/anura-ingest.service';
 import { EducacionBandejaService } from './educacion-bandeja.service';
 import { EducacionIntakeService } from './educacion-intake.service';
-import { EducacionCycleService } from './educacion-cycle.service';
+import {
+  EDUCACION_INTERACTION_CHANNELS, EDUCACION_ORIGIN_CHANNELS, EducacionCycleService,
+  type EducacionInteraction, type EducacionOrigin,
+} from './educacion-cycle.service';
 import { EducacionShiftService } from './educacion-shift.service';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
@@ -124,6 +127,7 @@ class PatchOpportunityBody {
   @IsOptional() @IsString() @MaxLength(180) advisor_email?: string | null;
   @IsOptional() @IsString() @MaxLength(200) interest_course?: string | null;
   @IsOptional() @IsBoolean() close?: boolean;
+  @IsOptional() @IsString() @MaxLength(500) observation?: string;
 }
 
 class CreateOneOpportunityBody {
@@ -476,6 +480,7 @@ export class CrmEducacionController {
       advisorEmail: body.advisor_email,
       interestCourse: body.interest_course,
       close: body.close,
+      observation: body.observation,
     }, {
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
@@ -685,6 +690,8 @@ export class CrmEducacionController {
     @Query('contact_id') contactId?: string,
     @Query('wa_contact_id') waContactId?: string,
     @Query('system') system?: string,
+    @Query('origin') origin?: string,
+    @Query('interaction') interaction?: string,
     @Req() req?: Request,
   ) {
     const allowed = ['unassigned', 'all_open', 'all_cycles', 'closed', 'overdue', 'my_pending', 'my_cycles', 'portfolio'] as const;
@@ -704,6 +711,9 @@ export class CrmEducacionController {
       task: task === 'registered' || task === 'review' || task === 'overdue' ? task : undefined,
       cycleState: cycleState === 'open' || cycleState === 'closed' ? cycleState : undefined,
       system: system === 'one' || system === 'wa' ? system : undefined,
+      origin: origin && Object.hasOwn(EDUCACION_ORIGIN_CHANNELS, origin) ? origin as EducacionOrigin : undefined,
+      interaction: (EDUCACION_INTERACTION_CHANNELS as readonly string[]).includes(interaction ?? '')
+        ? interaction as EducacionInteraction : undefined,
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
     });

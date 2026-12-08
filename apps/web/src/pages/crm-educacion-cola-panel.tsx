@@ -35,16 +35,24 @@ const editableStages = [
   'por_contactar', 'contactado', 'evaluando', 'interesado', 'promesa_de_compra',
   'no_interesado', 'sin_respuesta', 'inactividad',
 ];
-const actions: Record<string, string> = {
-  primer_contacto: 'Primer contacto', reintento: 'Volver a contactar',
-  contacto_acordado: 'Contacto acordado', consultar_pago: 'Consultar por el pago',
-  completar_ficha: 'Completar ficha', por_responder: 'Responder mensaje',
+const callStatuses: Record<string, string> = {
+  reached: 'Contestó', no_answer: 'No contestó', attempted: 'No se completó',
+  left_voicemail: 'Buzón de voz', bounced: 'Rebotó',
 };
-const reviewActions: Record<string, string> = {
-  por_contactar: 'Revisar primer contacto', contactado: 'Revisar próximo contacto',
-  seguimiento: 'Revisar seguimiento', negociacion: 'Revisar negociación',
+const TEAM = '__team__';
+/** Canal de origen (por dónde llegó) según EducacionOpportunity.channel. */
+const originLabels: Record<string, string> = {
+  wa_mirror: 'mali-whatsapp', prospectia: 'Prospectia', widget: 'Formulario web', web: 'Formulario web',
+  meta: 'Meta Lead Ads', tiktok: 'TikTok Lead Ads', anura: 'Anura', manual: 'Registro manual',
 };
-const activityLabels: Record<string, string> = { call: 'Llamada', whatsapp: 'WhatsApp', email: 'Correo' };
+
+/** Trazabilidad: dónde está guardado el ciclo y por dónde llegó. */
+function trace(origin: 'one' | 'wa' | undefined, channel?: string | null) {
+  const stored = origin === 'wa' ? 'mali-whatsapp' : 'MALI ONE';
+  const arrived = origin === 'wa' ? 'mali-whatsapp' : originLabels[channel ?? ''] ?? (channel || 'Sin canal');
+  return { stored, arrived };
+}
+const activityLabels: Record<string, string> = { call: 'Llamada', whatsapp: 'WhatsApp', email: 'Correo', observation: 'Observación' };
 const activityResults: Record<string, string> = {
   attempted: 'Intento registrado', reached: 'Contacto efectivo', no_answer: 'Sin respuesta',
   left_voicemail: 'Buzón de voz', bounced: 'Mensaje rechazado',
@@ -94,10 +102,11 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
   const [view, setView] = useState<View>('cycles');
   const [advisors, setAdvisors] = useState<Advisor[]>();
   const [advisor, setAdvisor] = useState('');
-  const [teamAdvisor, setTeamAdvisor] = useState('all');
   const [advisorError, setAdvisorError] = useState(false);
   const [refreshDirectory, setRefreshDirectory] = useState(0);
   const email = user?.email.toLowerCase() ?? '';
+  const viewAsOptions: [string, string][] = (advisors ?? []).map(item => [item.email, item.name]);
+  if (advisor && !viewAsOptions.some(([id]) => id === advisor)) viewAsOptions.unshift([advisor, advisor]);
 
   useEffect(() => {
     let cancelled = false;
@@ -128,10 +137,15 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <nav className="flex flex-wrap gap-1" aria-label="Vistas del CRM">
-        <Button type="button" variant={mode === 'advisor' ? 'secondary' : 'ghost'} aria-pressed={mode === 'advisor'} onClick={() => { setAdvisor(email); openMode('advisor'); }}>Asesor</Button>
-        <Button type="button" variant={mode === 'team' ? 'secondary' : 'ghost'} aria-pressed={mode === 'team'} onClick={() => openMode('team')}>Coordinador</Button>
-      </nav>
+      <div className="min-w-64">
+        <Picker label="Ver como" value={mode === 'team' ? TEAM : advisor}
+          options={[[TEAM, 'Coordinador · todo el equipo'], ...viewAsOptions]}
+          onChange={value => {
+            if (value === TEAM) return openMode('team');
+            setAdvisor(value);
+            openMode('advisor');
+          }} />
+      </div>
       <CommercialStageLegend />
     </div>
     {advisorError && <AlertBanner variant="error">
@@ -153,10 +167,8 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
         : <TabsContent value={view} className="pt-2">
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
             onAssociatePayment={onAssociatePayment} view={view} advisors={advisors ?? []} actor={email}
-            advisor={view === 'queue' ? teamAdvisor : advisor}
+            advisor={view === 'queue' ? 'all' : advisor}
             ready={view === 'queue' || Boolean(advisors) || advisorError}
-            onTeamAdvisor={setTeamAdvisor}
-            onPreview={() => { setAdvisor(teamAdvisor); openMode('advisor'); }}
             onOwnersChanged={() => setRefreshDirectory(value => value + 1)} />
         </TabsContent>}
     </Tabs>
@@ -243,21 +255,21 @@ function TeamShifts({ advisors }: { advisors: Advisor[] }) {
   </Table></Card>;
 }
 
-function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdvisor, onPreview, onOwnersChanged, onAssociatePayment }: {
+function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged, onAssociatePayment }: {
   categoria: EducationCategoryScope;
   view: Exclude<View, 'shifts' | 'management'>;
   advisors: Advisor[];
   actor: string;
   advisor: string;
   ready: boolean;
-  onTeamAdvisor: (email: string) => void;
-  onPreview: () => void;
   onAssociatePayment: (id: number) => void;
   onOwnersChanged: () => void;
 }) {
   const [filter, setFilter] = useState(filters[view][0][0]);
   const [query, setQuery] = useState('');
   const [system, setSystem] = useState('all');
+  const [origin, setOrigin] = useState('all');
+  const [interaction, setInteraction] = useState('all');
   const [page, setPage] = useState(1);
   const [queue, setQueue] = useState<Queue>();
   const [error, setError] = useState<string>();
@@ -266,7 +278,6 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
   const [revision, setRevision] = useState(0);
   const [relatedRow, setRelatedRow] = useState<QueueItem>();
   const row = relatedRow ?? queue?.items.find(item => item.id === selection);
-  const options: [string, string][] = advisors.map(item => [item.email, item.name]);
 
   useEffect(() => {
     if (!ready) return;
@@ -279,7 +290,9 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
         categoria, view: queueView, limit: pageSize, page,
         advisor: advisor && advisor !== 'all' ? advisor : undefined,
         query,
-        system: system === 'one' || system === 'wa' ? system : undefined,
+        system: system === 'all' ? undefined : system as QueueParams['system'],
+        origin: origin === 'all' ? undefined : origin as QueueParams['origin'],
+        interaction: interaction === 'all' ? undefined : interaction as QueueParams['interaction'],
         task: view === 'cycles' && filter === 'pending' ? 'registered' : undefined,
         cycleState: view === 'cycles' && (filter === 'open' || filter === 'closed') ? filter : undefined,
       }).then(result => {
@@ -289,7 +302,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
       }).finally(() => { if (!cancelled) setLoading(false); });
     }, query ? 250 : 0);
     return () => { cancelled = true; window.clearTimeout(timeout); };
-  }, [advisor, categoria, filter, page, query, ready, revision, system, view]);
+  }, [advisor, categoria, filter, interaction, origin, page, query, ready, revision, system, view]);
 
   function resetList() {
     setPage(1);
@@ -304,15 +317,13 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
           onChange={event => { setQuery(event.target.value); resetList(); }} />
       </div>
       <Picker label="Mostrar" options={filters[view]} value={filter} onChange={value => { setFilter(value); resetList(); }} />
-      <Picker label="Sistema" options={[[ 'all', 'Todos' ], ['one', 'MALI ONE'], ['wa', 'mali-whatsapp']]} value={system}
-        onChange={value => { setSystem(value); resetList(); }} />
-      {view === 'queue' && <>
-        <Picker label="Asesor" options={[[ 'all','Todo el equipo' ], ...options]} value={advisor} onChange={value => {
-          onTeamAdvisor(value);
-          resetList();
-        }} />
-        {advisor !== 'all' && <Button variant="outline" onClick={onPreview}>Ver su bandeja</Button>}
-      </>}
+      <Picker label="Sistema" value={system} onChange={value => { setSystem(value); resetList(); }}
+        options={[[ 'all', 'Todos' ], ['one', 'MALI ONE'], ['wa', 'mali-whatsapp']]} />
+      <Picker label="Canal de origen" value={origin} onChange={value => { setOrigin(value); resetList(); }}
+        options={[[ 'all', 'Todos' ], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['web', 'Formulario web'],
+          ['meta', 'Meta Lead Ads'], ['tiktok', 'TikTok Lead Ads'], ['anura', 'Anura'], ['manual', 'Registro manual']]} />
+      <Picker label="Canal de interacción" value={interaction} onChange={value => { setInteraction(value); resetList(); }}
+        options={[[ 'all', 'Todos' ], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['anura', 'Anura'], ['manual', 'Gestión manual']]} />
     </div>
 
     {!loading && (queue?.whatsapp_status === 'unavailable' || queue?.whatsapp_status === 'stale') && <p role="status" className="text-sm text-muted-foreground">
@@ -336,10 +347,9 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onTeamAdv
                       {view === 'queue' && <ContactBeneficiaries row={item} />}
                     </span>
                     <span>
-                      <span className="block">{item.next_action_type ? actions[item.next_action_type] || 'Seguimiento' : item.requires_review_for_action ? reviewActions[item.stage_slug] || 'Revisar seguimiento' : stageName(item)}</span>
+                      <span className="block">{stageName(item)}</span>
                       <span className="block text-xs font-normal text-muted-foreground">
-                        {item.source_label || item.channel}
-                        {item.origin === 'wa' && item.source_label !== 'mali-whatsapp' ? ' · mali-whatsapp' : ''}
+                        {(({ stored, arrived }) => `${stored} · Origen: ${arrived}${item.source_label && item.source_label !== arrived ? ` (${item.source_label})` : ''}`)(trace(item.origin, item.channel))}
                         {view === 'queue' ? ` · ${advisorName(advisors, item.advisor_email)}` : ''}
                       </span>
                     </span>
@@ -432,7 +442,7 @@ function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAss
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState(row.advisor_email || advisors[0]?.email || '');
   const [stageDraft, setStageDraft] = useState('');
-  const [stageNote, setStageNote] = useState('');
+  const [observationDraft, setObservationDraft] = useState('');
   const [contactResult, setContactResult] = useState('conversation');
   const [channel, setChannel] = useState('whatsapp');
   const [showPayment, setShowPayment] = useState(false);
@@ -488,6 +498,7 @@ function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAss
     ...(detail?.captures ?? []).map(entry => ({ id: entry.id, date: entry.created_at, label: 'Captación de WhatsApp', value: entry.source })),
   ].sort((a, b) => b.date.localeCompare(a.date));
   const stageHistory = detail?.stage_history ?? [];
+  const traceInfo = trace(row.origin, detail?.channel ?? row.channel);
   const whatsappChats = detail?.whatsapp_chats ?? [];
   return <Card className="gap-0 py-0" aria-label="Ficha del ciclo">
     <section className="space-y-4 p-5">
@@ -508,34 +519,46 @@ function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAss
             onChange={setStageDraft} />
           <Button type="button" disabled={busy || !stageDraft || stageDraft === cycle.stage_slug}
             onClick={() => void save(async () => {
-              await api.patchCrmEducationOpportunity(row.id, {
-                stage_slug: stageDraft,
-                note: stageNote.trim() || undefined,
-              });
+              await api.patchCrmEducationOpportunity(row.id, { stage_slug: stageDraft });
               setStageDraft('');
-              setStageNote('');
             }, 'Etapa guardada en ONE.')}>Guardar etapa</Button>
         </div>
-        {stageDraft && stageDraft !== cycle.stage_slug && <Label className="grid gap-1 text-xs text-muted-foreground">
-          Nota (opcional)
-          <Input value={stageNote} onChange={event => setStageNote(event.target.value)} placeholder="Motivo del cambio de etapa" />
-        </Label>}
       </div>}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
         {[
           ...(cycle.beneficiary ? [['Participante de este ciclo', personName(cycle.beneficiary) || 'Sin nombre']] : []), ['Asesor', advisorName(advisors, cycle.advisor_email)],
           ['Curso de interés', cycle.interest_course || 'Por definir'], ['Sede', cycle.interest_sede || 'Por definir'],
+          ['Sistema', traceInfo.stored], ['Canal de origen', traceInfo.arrived],
         ].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd>{value}</dd></div>)}
       </dl>
       {row.contact_beneficiaries?.some(person => person.id !== row.beneficiary?.id) && <ContactBeneficiaries row={row} />}
-      {detail?.conversation_url && <a className="text-sm underline" target="_blank" rel="noreferrer" href={detail.conversation_url}>Abrir conversación</a>}
     </section>
     <section className="space-y-3 border-t p-5">
       <div className="flex items-start justify-between gap-2">
-        <div><h4 className="font-semibold">Próxima acción</h4><p className="text-sm">{cycle.next_action_type ? actions[cycle.next_action_type] || 'Seguimiento' : row.requires_review_for_action ? reviewActions[cycle.stage_slug] || 'Revisar seguimiento' : 'Sin tarea registrada'}</p></div>
-        {cycle.next_action_at ? <Badge variant="outline">{dates.format(new Date(cycle.next_action_at))}</Badge>
-          : row.requires_review_for_action && !cycle.next_action_type ? <Badge variant="outline">Por revisar</Badge> : null}
+        <div><h4 className="font-semibold">Observación</h4>
+          <p className="text-sm">{detail?.observation?.text || 'Sin observación en esta etapa.'}</p>
+          {detail?.observation && <p className="text-xs text-muted-foreground">
+            {advisorName(advisors, detail.observation.actor)} · {dates.format(new Date(detail.observation.date))}
+          </p>}
+        </div>
+        {cycle.next_action_at && <Badge variant="outline">{dates.format(new Date(cycle.next_action_at))}</Badge>}
       </div>
+      {canChangeStage && <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        const text = observationDraft.trim();
+        if (!text) return;
+        void save(async () => {
+          await api.patchCrmEducationOpportunity(row.id, { observation: text });
+          setObservationDraft('');
+        }, 'Observación guardada.');
+      }}>
+        {/* Texto libre por ahora; pasará a una lista cerrada por etapa. */}
+        <Label className="grid flex-1 gap-1 text-xs text-muted-foreground">
+          Nueva observación
+          <Input value={observationDraft} maxLength={500} onChange={event => setObservationDraft(event.target.value)} />
+        </Label>
+        <Button type="submit" variant="outline" disabled={busy || !observationDraft.trim()}>Guardar observación</Button>
+      </form>}
       {canAssign && inOne && detail && !detail.closed_at && advisors.length > 0 && <div className="flex flex-wrap items-end gap-2">
         <Picker label="Asesor" options={advisors.map(item => [item.email, item.name])} value={target} onChange={setTarget} />
         <Button disabled={busy || !target || target === detail.advisor_email} onClick={() => void save(async () => {
@@ -605,7 +628,9 @@ function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAss
             <div>
               <p className="font-medium">Anura</p>
               {anuraCalls.length ? <ul className="divide-y">{anuraCalls.map(entry => <li key={entry.id} className="flex justify-between gap-3 py-2">
-                <span>{entry.notes || activityResults[entry.result] || entry.result || 'Llamada'}</span>
+                <span><strong className="font-medium">{callStatuses[entry.result] || entry.result || 'Llamada'}</strong>
+                  {entry.direction ? ` · ${entry.direction === 'inbound' ? 'Entrante' : 'Saliente'}` : ''}
+                  {entry.notes ? <span className="block text-xs text-muted-foreground">{entry.notes}</span> : null}</span>
                 <time className="text-xs text-muted-foreground">{dates.format(new Date(entry.occurred_at))}</time>
               </li>)}</ul> : <p className="text-muted-foreground">Sin llamadas Anura.</p>}
             </div>

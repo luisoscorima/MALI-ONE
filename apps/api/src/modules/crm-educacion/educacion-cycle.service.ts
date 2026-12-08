@@ -18,6 +18,22 @@ import {
 } from './educacion-stages';
 
 const stagesToReview = ['por_contactar', 'contactado', 'seguimiento', 'negociacion'];
+
+/** Canal de origen → valores de EducacionOpportunity.channel. */
+export const EDUCACION_ORIGIN_CHANNELS = {
+  whatsapp: ['wa_mirror'],
+  prospectia: ['prospectia'],
+  web: ['widget', 'web'],
+  meta: ['meta'],
+  tiktok: ['tiktok'],
+  anura: ['anura'],
+  manual: ['manual'],
+} as const satisfies Record<string, readonly string[]>;
+export type EducacionOrigin = keyof typeof EDUCACION_ORIGIN_CHANNELS;
+
+/** Canales por los que se interactúa con el lead (chats, llamadas, gestiones). */
+export const EDUCACION_INTERACTION_CHANNELS = ['whatsapp', 'prospectia', 'anura', 'manual'] as const;
+export type EducacionInteraction = (typeof EDUCACION_INTERACTION_CHANNELS)[number];
 const historicalReview: Prisma.EducacionOpportunityWhereInput = {
   closedAt: null,
   nextActionType: null,
@@ -572,6 +588,9 @@ export class EducacionCycleService {
     }) : [];
     const activities = [...(row.activities ?? []), ...legacyActivities]
       .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
+    const stageSlug = normalizeEducacionStage(row.stageSlug);
+    const observation = activities.find(item => item.channel === 'observation' && item.payload
+      && typeof item.payload === 'object' && !Array.isArray(item.payload) && item.payload.stage === stageSlug);
     const applied = sale?.applications.reduce(
       (sum, a) => sum + Number(a.amountApplied),
       0,
@@ -579,7 +598,11 @@ export class EducacionCycleService {
     return {
       id: row.id,
       commercial_authority: row.commercialAuthority === 'wa' ? 'wa' : 'one',
-      stage_slug: normalizeEducacionStage(row.stageSlug),
+      stage_slug: stageSlug,
+      /** Última observación escrita en la etapa actual. */
+      observation: observation ? {
+        text: observation.notes ?? '', actor: observation.actorEmail, date: observation.occurredAt.toISOString(),
+      } : null,
       category: row.category,
       channel: row.channel,
       source_label: row.sourceLabel,
@@ -665,6 +688,7 @@ export class EducacionCycleService {
       activities: activities.filter(activity => activity.channel !== 'stage').map(activity => ({
         id: activity.id,
         channel: activity.channel,
+        direction: activity.direction,
         result: activity.result,
         system: activity.externalSystem,
         occurred_at: activity.occurredAt.toISOString(),
@@ -705,7 +729,7 @@ export class EducacionCycleService {
     const waHistory = await this.waQueue?.history(waId);
     const activities = await this.prisma.educacionCrmActivity.findMany({
       where: { waCycleId: waId, channel: { not: 'stage' } }, orderBy: { occurredAt: 'desc' },
-      select: { id: true, channel: true, result: true, externalSystem: true, occurredAt: true, notes: true },
+      select: { id: true, channel: true, direction: true, result: true, externalSystem: true, occurredAt: true, notes: true },
     });
     return {
       ...item,
@@ -729,7 +753,7 @@ export class EducacionCycleService {
       ownership: [],
       captures: [],
       activities: activities.map(activity => ({
-        id: activity.id, channel: activity.channel, result: activity.result,
+        id: activity.id, channel: activity.channel, direction: activity.direction, result: activity.result,
         system: activity.externalSystem, occurred_at: activity.occurredAt.toISOString(), notes: activity.notes,
       })),
     };
@@ -750,7 +774,12 @@ export class EducacionCycleService {
     query?: string;
     task?: 'registered' | 'review' | 'overdue';
     cycleState?: 'open' | 'closed';
+    /** Sistema donde está guardado el ciclo: one = registro en MALI ONE · wa = solo en mali-whatsapp. */
     system?: 'one' | 'wa';
+    /** Canal de origen (por dónde llegó), para trazabilidad. */
+    origin?: EducacionOrigin;
+    /** Canal de interacción: hay chat, llamada o gestión del ciclo por ese canal. */
+    interaction?: EducacionInteraction;
     actorEmail?: string;
     isCoordinator?: boolean;
   }) {
@@ -800,9 +829,22 @@ export class EducacionCycleService {
       if (view === 'overdue') clauses.push(registeredTask, { nextActionAt: { lte: now } });
     }
     if (params.categoria && params.categoria !== 'all') clauses.push({ category: params.categoria });
+    if (params.origin) clauses.push({ channel: { in: [...EDUCACION_ORIGIN_CHANNELS[params.origin]] } });
+    // Llamadas y gestiones manuales pueden estar ligadas solo al ciclo de WA (sin oportunidad en ONE).
+    const activitySystem = params.interaction === 'anura' || params.interaction === 'manual' ? params.interaction : null;
+    const waCyclesWithActivity = activitySystem ? new Set((await this.prisma.educacionCrmActivity.findMany({
+      where: { externalSystem: activitySystem, waCycleId: { not: null } }, select: { waCycleId: true }, distinct: ['waCycleId'],
+    })).map(row => row.waCycleId!)) : null;
+    if (params.interaction === 'whatsapp') clauses.push({ waCycleId: { not: null } });
+    if (params.interaction === 'prospectia') clauses.push({ prospectiaConversationId: { not: null } });
+    if (activitySystem) clauses.push({ OR: [
+      { activities: { some: { externalSystem: activitySystem } } }, { waCycleId: { in: [...waCyclesWithActivity!] } },
+    ] });
     const search = params.query?.trim().slice(0, 120);
     const matchingWa = new Set<number>();
-    const wa = params.system === 'one' ? { rows: [], status: 'excluded' } as const : await this.readStandaloneWa();
+    // Los ciclos que solo existen en mali-whatsapp llegaron e interactúan por mali-whatsapp.
+    const wa = params.system === 'one' || (params.origin && params.origin !== 'whatsapp') || params.interaction === 'prospectia'
+      ? { rows: [], status: 'excluded' } as const : await this.readStandaloneWa();
     if (search) {
       const words = search.toLowerCase().split(/\s+/);
       for (const item of wa.rows) {
@@ -834,6 +876,7 @@ export class EducacionCycleService {
     const where = { AND: clauses };
     const pageOffset = (page - 1) * limit;
     const waItems = wa.rows.filter(cycle => {
+      if (waCyclesWithActivity && !waCyclesWithActivity.has(cycle.id)) return false;
       if (params.categoria && params.categoria !== 'all' && params.categoria !== cycle.category) return false;
       if ((params.contactId || params.waContactId) && (!params.waContactId || cycle.contact_id !== params.waContactId)) return false;
       const owner = waOwner(cycle);

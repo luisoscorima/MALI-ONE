@@ -242,6 +242,8 @@ export class EducacionOpportunityService {
     advisorEmail?: string | null;
     interestCourse?: string | null;
     close?: boolean;
+    /** Observación de la etapa (texto libre por ahora; luego lista cerrada por etapa). */
+    observation?: string;
   }, access: { actorEmail: string; isCoordinator: boolean }) {
     const row = await this.prisma.educacionOpportunity.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
@@ -288,6 +290,13 @@ export class EducacionOpportunityService {
     }
     if (input.interestCourse !== undefined) {
       data.interestCourse = input.interestCourse?.trim() || null;
+    }
+    const observation = input.observation?.trim();
+    if (observation) {
+      data.activities = { create: {
+        waCycleId: row.waCycleId, channel: 'observation', occurredAt: new Date(), actorEmail: actor,
+        result: 'observation', notes: observation, externalSystem: 'mali_one', payload: { stage },
+      } };
     }
     try {
       const updated = await this.prisma.educacionOpportunity.update({
