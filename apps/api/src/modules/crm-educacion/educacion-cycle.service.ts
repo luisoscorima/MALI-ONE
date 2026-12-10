@@ -793,7 +793,8 @@ export class EducacionCycleService {
     const advisor = params.advisorEmail?.trim().toLowerCase();
     const clauses: Prisma.EducacionOpportunityWhereInput[] = [];
     const portfolio = view === 'portfolio';
-    const selectedAdvisor = portfolio && !isCoordinator ? email : advisor || email;
+    // shortcut: «Ver como» abre la cartera de cualquier asesor a todo usuario del CRM; acotar por rol cuando se defina.
+    const selectedAdvisor = advisor || email;
     const advisorIs = { equals: selectedAdvisor, mode: 'insensitive' } as const;
     const owned = { advisorEmail: advisorIs };
     const covered = { closedAt: null, nextActionOwnerEmail: advisorIs, nextActionType: { not: null } };

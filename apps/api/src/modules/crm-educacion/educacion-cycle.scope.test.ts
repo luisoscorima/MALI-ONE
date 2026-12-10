@@ -81,6 +81,22 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.deepEqual(queue.items.map(item => item.id), ['mine-pending', 'cover', 'mine-open']);
   });
 
+  it('«Ver como» muestra la cartera del asesor elegido aunque quien consulta no sea coordinador', async () => {
+    const wheres: unknown[] = [];
+    const prisma = { educacionOpportunity: {
+      count: async ({ where }: { where: unknown }) => { wheres.push(where); return 0; },
+      findMany: async () => [],
+    } };
+    const whatsapp = { read: async () => ({ status: 'ok', rows: [] }) };
+    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
+    await service.listQueue({
+      view: 'portfolio', actorEmail: 'bgalarza@mali.pe', advisorEmail: 'darias@mali.pe', isCoordinator: false,
+    });
+    const filter = JSON.stringify(wheres);
+    assert.match(filter, /darias@mali\.pe/);
+    assert.doesNotMatch(filter, /bgalarza@mali\.pe/);
+  });
+
   it('agrupa beneficiarios por contacto aunque sus ciclos estén fuera de la página', async () => {
     const date = new Date('2026-01-01T12:00:00Z');
     const relation = (personId: string, id: string) => ({
