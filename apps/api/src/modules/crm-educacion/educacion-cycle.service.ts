@@ -83,7 +83,8 @@ function waQueueItem(cycle: WaEducationQueueCycle, email: string, coordinator: b
     commercial_authority: 'wa' as const,
     wa_cycle_id: cycle.id,
     wa_contact_id: cycle.contact_id,
-    can_open: coordinator || owner === email,
+    // shortcut: todo usuario con crm_educacion ve el detalle (solo lectura); acotar por rol cuando se defina.
+    can_open: true,
     stage_slug: stage,
     category: cycle.category,
     channel: cycle.channel || 'wa',
@@ -560,18 +561,6 @@ export class EducacionCycleService {
     });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
 
-    if (access && !access.isCoordinator) {
-      const email = access.actorEmail.trim().toLowerCase();
-      const isOwner = row.advisorEmail?.toLowerCase() === email;
-      const coversTask = row.nextActionOwnerEmail?.toLowerCase() === email;
-      const coveredBefore = row.ownershipChanges.some(
-        (o) => o.source === 'cover_task' && o.actorEmail?.toLowerCase() === email,
-      );
-      if (!isOwner && !coversTask && !coveredBefore) {
-        throw new ForbiddenException('No tienes acceso a este ciclo');
-      }
-    }
-
     const linkedChat = row.waCycleId
       ? (await this.waQueue?.read())?.rows.find(item => item.id === row.waCycleId)?.conversation_id
       : null;
@@ -735,7 +724,6 @@ export class EducacionCycleService {
     const cycle = rows.find(row => row.id === waId);
     if (!cycle) throw new NotFoundException('Ciclo no encontrado');
     const item = waQueueItem(cycle, access?.actorEmail.trim().toLowerCase() ?? '', Boolean(access?.isCoordinator));
-    if (!item.can_open) throw new ForbiddenException('No tienes acceso a este ciclo');
     const waHistory = await this.waQueue?.history(waId);
     const advisorNames = await this.waQueue?.advisorLabels() ?? new Map<string, string>();
     const activities = await this.prisma.educacionCrmActivity.findMany({
@@ -950,7 +938,7 @@ export class EducacionCycleService {
         commercial_authority: row.commercialAuthority === 'wa' ? 'wa' as const : 'one' as const,
         wa_cycle_id: row.waCycleId,
         wa_contact_id: row.person.waContactId ?? row.waContactId,
-        can_open: isCoordinator || row.advisorEmail?.toLowerCase() === email || row.nextActionOwnerEmail?.toLowerCase() === email,
+        can_open: true, // ver waQueueItem
         stage_slug: normalizeEducacionStage(row.stageSlug),
         category: row.category,
         channel: row.channel,

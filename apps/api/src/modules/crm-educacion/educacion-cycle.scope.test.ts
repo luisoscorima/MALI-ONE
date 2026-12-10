@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ForbiddenException } from '@nestjs/common';
 import { EducacionCycleService } from './educacion-cycle.service';
 import type { EducacionWaQueueService } from './educacion-wa-queue.service';
 
@@ -204,7 +203,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.equal(detail.id, 'opp-cover');
   });
 
-  it('asesor recibe 403 en detalle de ciclo ajeno', async () => {
+  it('asesor con acceso al CRM ve el detalle de un ciclo ajeno', async () => {
     const prisma = {
       educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
@@ -239,13 +238,11 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       },
     };
     const service = new EducacionCycleService(prisma as never);
-    await assert.rejects(
-      () => service.getCycleDetail('opp-ajeno', {
-        actorEmail: 'asesor@mali.pe',
-        isCoordinator: false,
-      }),
-      (err: unknown) => err instanceof ForbiddenException,
-    );
+    const detail = await service.getCycleDetail('opp-ajeno', {
+      actorEmail: 'asesor@mali.pe',
+      isCoordinator: false,
+    });
+    assert.equal(detail.id, 'opp-ajeno');
   });
 
   it('coordinador puede ver detalle de cualquier ciclo del equipo', async () => {
