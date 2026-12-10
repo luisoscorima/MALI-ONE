@@ -3,6 +3,10 @@ import { Cron } from '@nestjs/schedule';
 import { BackgroundJobType } from '@prisma/client';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { BackgroundJobsService } from '../../core/background-jobs/background-jobs.service';
 import { isBackgroundProcess, shouldEnqueueBackgroundWork } from '../../core/process-role';
 import { PrismaService } from '../../core/prisma/prisma.service';
@@ -12,6 +16,7 @@ import { sanitizePaymentPayload } from './payment-payload';
 import { listNiubizMerchants } from './niubiz-merchants';
 
 const base = 'https://api.niubiz.pe/api.backoffice.merchant';
+const loginErrorCodes = ['VAULT_AUTH', 'VAULT_UNLOCK', 'VAULT_ITEM', 'NIUBIZ_LOGIN_REQUIRED', 'LOGIN_WORKER_FAILED'];
 /** Vault access + runtime. Item UUID comes from TreasurySource (env fallback only). */
 const vaultRuntime = [
   'FINANCE_VAULT_URL',
@@ -29,6 +34,8 @@ const apiDate = (day: string) => day.split('-').reverse().join('/');
 @Injectable()
 export class NiubizSyncService {
   private readonly logger = new Logger(NiubizSyncService.name);
+  private loginQueue: Promise<void> = Promise.resolve();
+  private pendingLogins = 0;
   constructor(
     private readonly prisma: PrismaService,
     private readonly payments: TreasuryPaymentsService,
@@ -169,12 +176,53 @@ export class NiubizSyncService {
     return { runId };
   }
 
-  private login(vaultItemId: string): Promise<string> {
+  private async login(vaultItemId: string, task: 'sales' | 'paycash', runId: string): Promise<string> {
+    // Both schedules and queued manual runs use this singleton. Allow one
+    // running helper and one waiter (the other feed has its own durable lease).
+    const label = `task=${task} run=${runId}`;
+    if (this.pendingLogins >= 2) {
+      this.logger.warn(`niubiz_login_busy ${label}`);
+      throw new Error('LOGIN_WORKER_FAILED');
+    }
+    this.pendingLogins++;
+    const previous = this.loginQueue;
+    let release!: () => void;
+    this.loginQueue = new Promise<void>(resolve => { release = resolve; });
+    await previous;
+    const started = Date.now();
+    try {
+      this.logger.log(`niubiz_login_start ${label}`);
+      // Own Vault and Playwright temp files outside the helper so even the
+      // last-resort SIGKILL cannot skip their cleanup.
+      const dir = await mkdtemp(join(tmpdir(), 'mali-niubiz-run-'));
+      let token: string;
+      try {
+        token = await this.runLoginHelper(vaultItemId, label, dir);
+      } finally {
+        await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      }
+      this.logger.log(`niubiz_login_end ${label} status=ok ms=${Date.now() - started}`);
+      return token;
+    } catch (error) {
+      // runLoginHelper only passes allowlisted codes across the private pipe.
+      const code = error instanceof Error && loginErrorCodes.includes(error.message) ? error.message : 'LOGIN_WORKER_FAILED';
+      this.logger.warn(`niubiz_login_end ${label} status=failed code=${code} ms=${Date.now() - started}`);
+      throw new Error(code);
+    } finally {
+      this.pendingLogins--;
+      release();
+    }
+  }
+
+  private runLoginHelper(vaultItemId: string, label: string, dir: string): Promise<string> {
     return new Promise((resolve, reject) => {
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
         HOME: process.env.HOME,
+        TMPDIR: dir,
+        TEMP: dir,
+        TMP: dir,
         PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
         FINANCE_VAULT_URL: process.env.FINANCE_VAULT_URL,
         FINANCE_VAULT_CLIENT_ID: process.env.FINANCE_VAULT_CLIENT_ID,
@@ -182,41 +230,40 @@ export class NiubizSyncService {
         FINANCE_VAULT_MASTER_PASSWORD: process.env.FINANCE_VAULT_MASTER_PASSWORD,
         FINANCE_VAULT_NIUBIZ_ITEM_ID: vaultItemId,
       };
-      execFile(
+      const child = execFile(
         process.env.FINANCE_RUNTIME_NODE!,
         [process.env.NIUBIZ_LOGIN_SCRIPT!],
-        { env, timeout: 180000, maxBuffer: 65536, windowsHide: true },
+        { env, timeout: 180000, killSignal: 'SIGKILL', maxBuffer: 65536, windowsHide: true },
         (err, stdout) => {
           try {
             const result = JSON.parse(stdout);
-            if (err || typeof result.token !== 'string' || result.token.length > 16000) {
-              const safe = ['VAULT_AUTH', 'VAULT_UNLOCK', 'VAULT_ITEM', 'NIUBIZ_LOGIN_REQUIRED'];
-              throw new Error(safe.includes(result.error) ? result.error : 'LOGIN_WORKER_FAILED');
+            if (err || !result.token || typeof result.token !== 'string' || result.token.length > 16000) {
+              if (result.reason === 'timeout') this.logger.warn(`niubiz_login_timeout ${label}`);
+              reject(new Error(loginErrorCodes.includes(result.error) ? result.error : 'LOGIN_WORKER_FAILED'));
+              return;
             }
             resolve(result.token.replace(/^Bearer /i, ''));
-          } catch (error) {
-            reject(
-              new Error(
-                error instanceof Error &&
-                ['VAULT_AUTH', 'VAULT_UNLOCK', 'VAULT_ITEM', 'NIUBIZ_LOGIN_REQUIRED'].includes(
-                  error.message,
-                )
-                  ? error.message
-                  : 'LOGIN_WORKER_FAILED',
-              ),
-            );
+          } catch {
+            if (err?.killed) this.logger.warn(`niubiz_login_worker_killed ${label}`);
+            reject(new Error('LOGIN_WORKER_FAILED'));
           }
         },
       );
+      // Never forward raw Playwright/CLI diagnostics or the token on stdout.
+      if (child.stderr) createInterface({ input: child.stderr }).on('line', line => {
+        if (/^browser (?:launch|(?:started|force_close|reaped) \d+)$/.test(line)) {
+          this.logger.log(`niubiz_${line} ${label}`);
+        }
+      });
     });
   }
 
   /** Shares the existing Niubiz Comercio login with its PagoEfectivo section. */
-  async loginForPayCash(): Promise<string> {
+  async loginForPayCash(runId: string): Promise<string> {
     if (!vaultRuntime.every((key) => !!process.env[key])) throw new Error('LOGIN_WORKER_FAILED');
     const vaultItemId = await this.resolveVaultItemId();
     if (!vaultItemId) throw new Error('VAULT_ITEM');
-    return this.login(vaultItemId);
+    return this.login(vaultItemId, 'paycash', runId);
   }
 
   private expiresSoon(token: string) {
@@ -243,7 +290,7 @@ export class NiubizSyncService {
     const deadline = Date.now() + 45 * 60000;
     const login = async () => {
       if (++logins > 3) throw new Error('SESSION_RENEWAL_LIMIT');
-      token = await this.login(vaultItemId);
+      token = await this.login(vaultItemId, 'sales', runId);
     };
     try {
       await login();

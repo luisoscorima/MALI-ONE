@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { isBackgroundProcess } from '../../../core/process-role';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { commercialStagesCatalog, normalizeEducacionStage } from '../educacion-stages';
-import { ProspectiaClientService } from './prospectia-client.service';
+import { ProspectiaClientService, prospectiaOnlyConversationIds } from './prospectia-client.service';
 
 const stageNames = new Map(commercialStagesCatalog().stages.map(stage => [stage.slug, stage.label]));
 
@@ -25,7 +25,8 @@ export class ProspectiaStageSyncService {
           nextAttemptAt: { lte: new Date() },
           opportunity: {
             channel: 'prospectia', commercialAuthority: 'one',
-            prospectiaConversationId: { not: null }, requiresReview: false,
+            prospectiaConversationId: prospectiaOnlyConversationIds() ? { in: prospectiaOnlyConversationIds()! } : { not: null },
+            requiresReview: false,
           },
         },
         orderBy: [{ nextAttemptAt: 'asc' }, { opportunityId: 'asc' }],

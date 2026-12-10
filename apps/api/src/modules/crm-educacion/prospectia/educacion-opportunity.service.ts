@@ -233,7 +233,7 @@ export class EducacionOpportunityService {
   }
 
   /**
-   * Cambia etapa/asesor solo si commercialAuthority=one.
+   * Cambia etapa (cualquier ciclo guardado en ONE) y asesor (solo commercialAuthority=one).
    * prospectiaStatus no se escribe aquí (solo lectura Chatwoot).
    */
   async patchCommercial(id: string, input: {
@@ -247,11 +247,6 @@ export class EducacionOpportunityService {
   }, access: { actorEmail: string; isCoordinator: boolean }) {
     const row = await this.prisma.educacionOpportunity.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
-    if (row.commercialAuthority === 'wa') {
-      throw new BadRequestException(
-        'Esta oportunidad escribe etapa en mali-whatsapp (commercialAuthority=wa). Usá la API/UX de WA.',
-      );
-    }
     const actor = access.actorEmail.trim().toLowerCase();
     if (!access.isCoordinator && (!actor ||
       ![row.advisorEmail?.toLowerCase(), row.nextActionOwnerEmail?.toLowerCase()].includes(actor))) {
@@ -272,7 +267,7 @@ export class EducacionOpportunityService {
         throw new ConflictException('El ciclo tiene un comprobante pendiente de Caja');
       }
       data.stageSlug = stage;
-      data.stageChangeActor = actor;
+      data.stageChangeActor = access.actorEmail.trim();
       data.stageChangeNote = input.note?.trim() || null;
       if (terminal) Object.assign(data, {
         closedAt: new Date(), closeReason: stage, nextActionType: null, nextActionAt: null,
@@ -283,6 +278,8 @@ export class EducacionOpportunityService {
       const advisorEmail = input.advisorEmail?.trim().toLowerCase() || null;
       if (advisorEmail !== (row.advisorEmail?.toLowerCase() ?? null)) {
         if (!access.isCoordinator) throw new ForbiddenException('Solo el coordinador puede reasignar');
+        // La etapa se sincroniza con WA; la asignación de sus ciclos se hace en mali-whatsapp.
+        if (row.commercialAuthority === 'wa') throw new BadRequestException('Reasigna este ciclo en mali-whatsapp');
         if (row.closedAt || data.closedAt) throw new ConflictException('El ciclo está cerrado');
         data.advisorEmail = advisorEmail;
         data.nextActionOwnerEmail = advisorEmail;
@@ -301,7 +298,7 @@ export class EducacionOpportunityService {
     try {
       const updated = await this.prisma.educacionOpportunity.update({
         where: {
-          id, commercialAuthority: 'one', stageSlug: row.stageSlug, closedAt: row.closedAt,
+          id, commercialAuthority: row.commercialAuthority, stageSlug: row.stageSlug, closedAt: row.closedAt,
           advisorEmail: row.advisorEmail, nextActionOwnerEmail: row.nextActionOwnerEmail,
           paymentReviewPending: row.paymentReviewPending,
         },

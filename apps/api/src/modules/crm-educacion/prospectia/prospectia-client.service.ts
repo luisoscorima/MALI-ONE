@@ -48,6 +48,16 @@ export type ProspectiaConversation = {
 
 export const PROSPECTIA_STAGE_ATTRIBUTE = 'mali_one_stage';
 
+/**
+ * Pruebas con el Prospectia real: limita la sincronización de etapas a estas conversaciones
+ * y apaga la importación automática. Vacío = sin límite (producción).
+ */
+export function prospectiaOnlyConversationIds(): number[] | null {
+  const ids = String(process.env.PROSPECTIA_SYNC_ONLY_CONVERSATION_IDS ?? '')
+    .split(',').map(item => Number(item.trim())).filter(id => Number.isSafeInteger(id) && id > 0);
+  return ids.length ? ids : null;
+}
+
 type Conversation = ProspectiaConversation;
 
 type SearchOutcome =
@@ -220,6 +230,11 @@ export class ProspectiaClientService {
     const accountId = process.env.PROSPECTIA_ACCOUNT_ID?.trim() || '21';
     if (!token || !/^\d+$/.test(accountId)) throw new Error('Prospectia sin configuración de API');
     return { token, base: `https://prospectia.attachmedia.com/api/v1/accounts/${accountId}` };
+  }
+
+  getConversation(conversationId: number) {
+    const { base, token } = this.stageApi();
+    return this.get<ProspectiaConversation>(new URL(`${base}/conversations/${conversationId}`), token);
   }
 
   async hasCommercialStageAttribute() {

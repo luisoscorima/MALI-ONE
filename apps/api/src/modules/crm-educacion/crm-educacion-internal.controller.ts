@@ -19,6 +19,7 @@ import { EducacionOpportunityService } from './prospectia/educacion-opportunity.
 import { EducacionChannelEventService } from './educacion-channel-event.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionIntakeService } from './educacion-intake.service';
+import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 
 class InternalAssociateBody {
   @IsInt() @Min(1) waCycleId!: number;
@@ -57,6 +58,7 @@ export class CrmEducacionInternalController {
     private readonly channelEvents: EducacionChannelEventService,
     private readonly channelApply: EducacionChannelApplyService,
     private readonly intake: EducacionIntakeService,
+    private readonly waStageSync: EducacionWaStageSyncService,
     private readonly config: ConfigService,
   ) {}
 
@@ -194,6 +196,18 @@ export class CrmEducacionInternalController {
     // Aplicación best-effort del evento recién recibido (idempotente).
     const applied = await this.channelApply.applyPending(5);
     return { ...ingested, apply: applied };
+  }
+
+  /** Conciliación única de etapas ONE ↔ WA. Sin apply=1 solo devuelve el plan. */
+  @Public()
+  @Post('reconcile/wa-stages')
+  reconcileWaStages(
+    @Query('apply') apply: string | undefined,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    return this.waStageSync.reconcileStages(apply === '1');
   }
 
   @Public()

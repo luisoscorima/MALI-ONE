@@ -635,7 +635,8 @@ export class EducacionCycleService {
         url: whatsappConversationUrl(chat.id),
       })),
       stage_history: [
-        ...activities.filter(item => item.channel === 'stage').flatMap(item => {
+        // Un cambio hecho en WA se muestra con el registro de WA, que trae al asesor real.
+        ...activities.filter(item => item.channel === 'stage' && !(waHistory && item.actorEmail === 'mali-whatsapp')).flatMap(item => {
           const data = item.payload;
           if (!data || typeof data !== 'object' || Array.isArray(data)) return [];
           return [{ id: item.id, date: item.occurredAt.toISOString(), previous: String(data.from), next: String(data.to),

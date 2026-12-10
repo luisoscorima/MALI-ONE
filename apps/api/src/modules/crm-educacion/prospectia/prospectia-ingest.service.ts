@@ -6,6 +6,7 @@ import { isBackgroundProcess, shouldEnqueueBackgroundWork } from '../../../core/
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import {
   ProspectiaClientService,
+  prospectiaOnlyConversationIds,
   type ProspectiaContact,
 } from './prospectia-client.service';
 import {
@@ -64,7 +65,7 @@ export class ProspectiaIngestService {
   @Cron('0 */10 * * * *', { timeZone: 'America/Lima' })
   async cronIngest() {
     if (!isBackgroundProcess()) return;
-    if (!this.prospectia.enabled) return;
+    if (!this.prospectia.enabled || prospectiaOnlyConversationIds()) return;
     await this.run({ mode: 'incremental', maxPages: MAX_PAGES_PER_RUN });
   }
 

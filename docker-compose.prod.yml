@@ -9,9 +9,9 @@ services:
       PROCESS_ROLE: http
 
   api-worker:
-    build:
-      context: .
-      dockerfile: infra/docker/Dockerfile.api
+    init: true
+    image: ${MALI_API_IMAGE:-mali-one-api:latest}
+    pull_policy: never
     restart: unless-stopped
     env_file: .env
     environment:

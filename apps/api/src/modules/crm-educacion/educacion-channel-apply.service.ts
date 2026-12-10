@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { isBackgroundProcess } from '../../core/process-role';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
-import { stageAfterConversation } from './educacion-stages';
+import { EDUCACION_CLOSE_REASONS, normalizeEducacionStage, stageAfterConversation } from './educacion-stages';
 
 /**
  * Aplica hechos comerciales de EducacionChannelEvent de forma idempotente.
@@ -19,9 +21,24 @@ export class EducacionChannelApplyService {
     private readonly shifts: EducacionShiftService,
   ) {}
 
+  private draining = false;
+
+  /** La recepción solo aplica 5 eventos; esta tarea vacía el resto de la cola. */
+  @Cron('*/30 * * * * *')
+  async drain() {
+    if (!isBackgroundProcess() || this.draining) return;
+    this.draining = true;
+    try {
+      await this.applyPending(100);
+    } finally {
+      this.draining = false;
+    }
+  }
+
   async applyPending(limit = 50) {
     const rows = await this.prisma.educacionChannelEvent.findMany({
-      where: { processedAt: null },
+      // Los ambiguos esperan al asesor (linkMessage): no deben ocupar la cabeza de la cola.
+      where: { processedAt: null, eventType: { notIn: ['wa.message.ambiguous', 'message.ambiguous'] } },
       orderBy: [{ occurredAt: 'asc' }],
       take: Math.min(100, Math.max(1, limit)),
     });
@@ -55,6 +72,7 @@ export class EducacionChannelApplyService {
     eventId: string;
     eventType: string;
     payload: unknown;
+    occurredAt?: Date;
   }) {
     const payload = (row.payload && typeof row.payload === 'object'
       ? row.payload
@@ -72,6 +90,9 @@ export class EducacionChannelApplyService {
         return this.applyMessagingAttempt(payload, true);
       case 'wa.campaign.send':
         return this.applyMessagingAttempt(payload, false);
+      case 'education.cycle.insert':
+      case 'education.cycle.update':
+        return this.applyWaCycleStage(payload, row.occurredAt ?? new Date());
       case 'wa.message.ambiguous':
       case 'message.ambiguous':
         // Queda sin processedAt hasta que el asesor decida (linkMessage).
@@ -79,6 +100,52 @@ export class EducacionChannelApplyService {
       default:
         return { skipped: true, reason: `tipo_no_comercial:${row.eventType}` };
     }
+  }
+
+  /**
+   * Etapa escrita en mali-whatsapp → ONE arbitra: gana el último cambio,
+   * salvo una venta confirmada por Caja. Igual valor = sin cambio (corta el eco).
+   */
+  private async applyWaCycleStage(payload: Record<string, unknown>, occurredAt: Date) {
+    const waCycleId = Number(payload.wa_cycle_id);
+    const toSlug = typeof payload.to_stage_slug === 'string' ? payload.to_stage_slug.trim() : '';
+    // Eventos anteriores a la migración de WA no traen el slug.
+    if (!Number.isInteger(waCycleId) || !toSlug) return { skipped: true, reason: 'sin_etapa' };
+    const stage = normalizeEducacionStage(toSlug);
+    const opp = await this.prisma.educacionOpportunity.findFirst({
+      where: { waCycleId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true, stageSlug: true, closedAt: true, closeReason: true, paymentReviewPending: true,
+        activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { occurredAt: true } },
+      },
+    });
+    // Ciclo solo en WA: ONE lo lee en vivo, no hay nada que escribir.
+    if (!opp) return { skipped: true, reason: 'ciclo_solo_en_wa' };
+    if (opp.closedAt && opp.closeReason === 'venta_exitosa') return { skipped: true, reason: 'venta_confirmada' };
+    if (normalizeEducacionStage(opp.stageSlug) === stage) return { skipped: true, reason: 'sin_cambio' };
+    if (opp.paymentReviewPending) return { skipped: true, reason: 'pago_en_revision' };
+    const lastChange = opp.activities[0]?.occurredAt;
+    if (lastChange && lastChange > occurredAt) return { skipped: true, reason: 'cambio_posterior_en_one' };
+    const closes = (EDUCACION_CLOSE_REASONS as readonly string[]).includes(stage);
+    // shortcut: no reabre en ONE un ciclo cerrado; WA abre un ciclo nuevo en vez de reabrir.
+    if (opp.closedAt && !closes) return { skipped: true, reason: 'cerrado_en_one' };
+    const closedAt = typeof payload.closed_at === 'string' ? new Date(payload.closed_at) : occurredAt;
+    await this.prisma.educacionOpportunity.update({
+      where: { id: opp.id },
+      data: {
+        stageSlug: stage,
+        stageChangeActor: 'mali-whatsapp',
+        ...(closes ? {
+          closeReason: stage,
+          ...(opp.closedAt ? {} : {
+            closedAt: Number.isNaN(closedAt.getTime()) ? occurredAt : closedAt,
+            nextActionType: null, nextActionAt: null, nextActionOwnerEmail: null, deadlineStartedAt: null,
+          }),
+        } : {}),
+      },
+    });
+    return { applied: true, opportunity_id: opp.id, stage };
   }
 
   private async applyLeadgen(eventType: string, payload: Record<string, unknown>) {

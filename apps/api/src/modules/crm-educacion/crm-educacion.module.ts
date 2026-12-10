@@ -8,6 +8,8 @@ import { EducacionOpportunityService } from './prospectia/educacion-opportunity.
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import { ProspectiaIngestService } from './prospectia/prospectia-ingest.service';
 import { ProspectiaStageSyncService } from './prospectia/prospectia-stage-sync.service';
+import { ProspectiaStageInboundService } from './prospectia/prospectia-stage-inbound.service';
+import { ProspectiaWebhookController } from './prospectia/prospectia-webhook.controller';
 import { AnuraClientService } from './anura/anura-client.service';
 import { AnuraIngestService } from './anura/anura-ingest.service';
 import { AnuraWebhookController } from './anura/anura-webhook.controller';
@@ -19,9 +21,10 @@ import { EducacionShiftService } from './educacion-shift.service';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
+import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 
 @Module({
-  controllers: [CrmEducacionController, CrmEducacionInternalController, AnuraWebhookController],
+  controllers: [CrmEducacionController, CrmEducacionInternalController, AnuraWebhookController, ProspectiaWebhookController],
   providers: [
     CrmEducacionService,
     EducacionActivityService,
@@ -31,12 +34,14 @@ import { EducacionWaQueueService } from './educacion-wa-queue.service';
     EducacionIntakeService,
     EducacionCycleService,
     EducacionWaQueueService,
+    EducacionWaStageSyncService,
     EducacionShiftService,
     EducacionPaymentFlowService,
     EducacionChannelApplyService,
     ProspectiaClientService,
     ProspectiaIngestService,
     ProspectiaStageSyncService,
+    ProspectiaStageInboundService,
     EducacionOpportunityService,
     AnuraClientService,
     AnuraIngestService,

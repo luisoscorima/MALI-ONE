@@ -887,6 +887,7 @@ model EducacionOpportunity {
   /// Conversación vinculada para reflejar la etapa comercial de ONE.
   prospectiaConversationId Int?
   prospectiaStageSync EducacionProspectiaStageSync?
+  waStageSync       EducacionWaStageSync?
   /// Curso/interés (custom attr conversación o contacto)
   interestCourse    String?
   /// Sede de interés (puede quedar por definir)
@@ -953,6 +954,17 @@ model EducacionOpportunity {
   @@index([nextActionAt])
   @@index([deadlineStartedAt])
   @@index([closeReason])
+}
+
+model EducacionWaStageSync {
+  opportunityId String @id
+  opportunity   EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  revision      Int @default(1)
+  attempts      Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  lastError     String?
+
+  @@index([nextAttemptAt])
 }
 
 model EducacionProspectiaStageSync {

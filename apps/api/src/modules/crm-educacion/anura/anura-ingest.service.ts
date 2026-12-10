@@ -476,6 +476,13 @@ export class AnuraIngestService {
         externalSystem: 'anura',
       },
     });
+    // Llamada atendida = primer contacto: solo avanza desde Por contactar.
+    if (result === 'reached' && match?.opportunityId) {
+      await this.prisma.educacionOpportunity.updateMany({
+        where: { id: match.opportunityId, stageSlug: 'por_contactar', closedAt: null, paymentReviewPending: false },
+        data: { stageSlug: 'contactado', stageChangeActor: 'Anura', stageChangeNote: 'Llamada contestada' },
+      });
+    }
     return {
       stored: true,
       id: created.id,

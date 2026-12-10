@@ -758,6 +758,13 @@ export class WhatsappCrmClientService {
     }>('GET', `/api/crm/education/cycles/${id}/history`);
   }
 
+  setEducationCycleStage(id: number, stageSlug: string, actorEmail?: string | null) {
+    return this.request<{ data: { changed: boolean; reason?: string } }>(
+      'PATCH', `/api/crm/education/cycles/${id}/stage`,
+      { stage_slug: stageSlug, ...(actorEmail ? { actor_email: actorEmail } : {}) },
+    );
+  }
+
   fetchEducationQueueSnapshot(after: number) {
     return this.request<{ items: WaEducationQueueCycle[]; next: number | null }>(
       'GET', `/api/crm/education/queue-snapshot?after=${after}`,

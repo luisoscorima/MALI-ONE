@@ -89,7 +89,7 @@ cp /ruta/a/tu-service-account.json secrets/google-sa.json
 chmod 600 secrets/google-sa.json
 ```
 
-Cada despliegue (incluye `api-worker`; no limitar el `up` a `api` o `web`):
+API y worker ejecutan la misma imagen. `MALI_API_IMAGE` acepta una referencia versionada para ambos servicios y por defecto usa `mali-one-api:latest`. Para construir y recrear el conjunto en un despliegue:
 
 ```bash
 cd ~/MALI-ONE
@@ -344,9 +344,9 @@ En Docker, al arrancar el contenedor `api` solo se aplican migraciones. El seed 
 
 ### QR en Docker (API)
 
-La generación de QR usa `@loskir/styled-qr-code-node` (skia-canvas con binarios precompilados). La imagen API usa **`node:20-bookworm-slim`**. Reconstruir sin caché tras cambios de dependencias nativas:
+La generación de QR usa `@loskir/styled-qr-code-node` (skia-canvas con binarios precompilados). La imagen compartida de API y worker usa **Node 24 sobre Debian Bookworm slim**, fijado por digest en el Dockerfile. Para reconstruir tras cambios de dependencias nativas:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml build --no-cache api
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api web
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api api-worker web
 ```

@@ -30,6 +30,8 @@ services:
       retries: 10
 
   api:
+    init: true
+    image: ${MALI_API_IMAGE:-mali-one-api:latest}
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.api

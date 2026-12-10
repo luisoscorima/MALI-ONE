@@ -137,12 +137,12 @@ export class NiubizPayCashService {
     let errorCode: string | null = null;
     let result = { rowCount: 0, createdCount: 0, updatedCount: 0 };
     try {
-      let token = await this.niubiz.loginForPayCash();
+      let token = await this.niubiz.loginForPayCash(runId);
       const request = async (exportAll: boolean) => {
         try { return await this.request(exportAll, token, merchantCode); }
         catch (error) {
           if (!(error instanceof Error) || error.message !== 'SESSION_EXPIRED') throw error;
-          token = await this.niubiz.loginForPayCash();
+          token = await this.niubiz.loginForPayCash(runId);
           return this.request(exportAll, token, merchantCode);
         }
       };

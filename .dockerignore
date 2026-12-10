@@ -12,4 +12,7 @@ secrets
 .cursor
 .vscode
 **/*.tsbuildinfo
-tmp/outputs/
+tmp/
+.contrato-preview/
+.claude/
+design-plans/

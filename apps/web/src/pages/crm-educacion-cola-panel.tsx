@@ -481,7 +481,9 @@ function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAss
   ].includes(actor));
   const canRegisterFirstContact = canManage
     && (cycle.stage_slug === 'por_contactar' || cycle.stage_slug === 'contactado');
-  const canChangeStage = inOne && detail && !detail.closed_at && (canManage || canAssign);
+  // La etapa se sincroniza con WA y Prospectia: se cambia en cualquier ciclo guardado en ONE.
+  const isOwner = Boolean(actor && [detail?.advisor_email?.toLowerCase(), detail?.next_action_owner_email?.toLowerCase()].includes(actor));
+  const canChangeStage = row.origin === 'one' && detail && !detail.closed_at && (isOwner || canAssign);
   const selectedStage = stageDraft || cycle.stage_slug;
   const anuraCalls = (detail?.activities ?? []).filter(entry => entry.system === 'anura');
   const history = [
@@ -509,7 +511,7 @@ function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAss
         <Badge variant="secondary">{stageName(cycle)}</Badge>
       </div>
       {waCycle != null && <p className="text-xs text-muted-foreground">
-        {inOne ? 'Vinculado a mali-whatsapp' : 'Gestionado en mali-whatsapp'} · Ciclo #{waCycle}
+        {row.origin === 'one' ? 'Vinculado a mali-whatsapp' : 'Gestionado en mali-whatsapp'} · Ciclo #{waCycle}
       </p>}
       {canChangeStage && <div className="space-y-2">
         <div className="flex flex-wrap items-end gap-2">

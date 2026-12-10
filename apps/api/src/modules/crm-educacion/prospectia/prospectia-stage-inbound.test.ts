@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { BadRequestException } from '@nestjs/common';
+import { ProspectiaStageInboundService } from './prospectia-stage-inbound.service';
+
+type Opp = { id: string; externalId: string; stageSlug: string; closedAt: Date | null; closeReason: string | null;
+  prospectiaStageSync: { opportunityId: string } | null };
+
+function setup(opps: Opp[], label: string | undefined, patch: () => Promise<unknown> = async () => null) {
+  const patches: unknown[] = [];
+  const requeued: unknown[] = [];
+  const prisma = {
+    educacionOpportunity: { findMany: async () => opps },
+    educacionProspectiaStageSync: { upsert: async (args: unknown) => { requeued.push(args); } },
+  };
+  const prospectia = { getConversation: async () => ({
+    id: 5, meta: { sender: { id: 99 }, assignee: { email: 'asesor@mali.pe' } },
+    custom_attributes: label ? { mali_one_stage: label } : {},
+  }) };
+  const opportunities = { patchCommercial: async (...args: unknown[]) => { patches.push(args); return patch(); } };
+  const service = new ProspectiaStageInboundService(prisma as never, prospectia as never, opportunities as never);
+  return { service, patches, requeued };
+}
+
+const opp = (over: Partial<Opp> = {}): Opp => ({
+  id: 'opp-1', externalId: '99', stageSlug: 'contactado', closedAt: null, closeReason: null, prospectiaStageSync: null, ...over,
+});
+
+describe('etapa Prospectia → ONE', () => {
+  it('aplica la etapa con las reglas de ONE y el asesor de Prospectia como autor', async () => {
+    const { service, patches } = setup([opp()], 'Interesado');
+    assert.deepEqual(await service.applyConversation(5), { applied: true, stage: 'interesado' });
+    assert.deepEqual(patches, [['opp-1', { stageSlug: 'interesado' }, { actorEmail: 'Prospectia (asesor asignado: asesor@mali.pe)', isCoordinator: true }]]);
+  });
+
+  it('si ONE rechaza la etapa, reenvía la suya a Prospectia', async () => {
+    const { service, requeued } = setup([opp()], 'Venta exitosa', async () => {
+      throw new BadRequestException('Caja debe confirmar el pago para cerrar la venta');
+    });
+    const outcome = await service.applyConversation(5);
+    assert.equal(outcome.reason, 'rechazada');
+    assert.equal(requeued.length, 1);
+  });
+
+  it('no escribe: misma etapa, envío pendiente, vínculo no único, otro contacto, sin etapa', async () => {
+    const cases: Array<[Opp[], string | undefined, string]> = [
+      [[opp({ closedAt: new Date(), closeReason: 'no_contesta' })], 'Sin respuesta', 'sin_cambio'],
+      [[opp({ prospectiaStageSync: { opportunityId: 'opp-1' } })], 'Interesado', 'envio_pendiente'],
+      [[opp(), opp({ id: 'opp-2' })], 'Interesado', 'vinculo_no_unico'],
+      [[opp({ externalId: '7' })], 'Interesado', 'contacto_distinto'],
+      [[opp()], undefined, 'sin_etapa'],
+    ];
+    for (const [opps, label, reason] of cases) {
+      const { service, patches } = setup(opps, label);
+      assert.equal((await service.applyConversation(5)).reason, reason);
+      assert.equal(patches.length, 0, reason);
+    }
+  });
+});
