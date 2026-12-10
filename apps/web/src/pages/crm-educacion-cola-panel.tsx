@@ -20,6 +20,15 @@ type View = 'cycles' | 'queue' | 'shifts' | 'management';
 type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
 const pageSize = 25;
 const weekdays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const stageSystems: Record<string, string> = {
+  mali_one: 'ONE', mali_whatsapp: 'MALI Whatsapp', prospectia: 'Prospectia', anura: 'Anura',
+};
+/** «Primer nombre Primer apellido - Sistema» (o el correo si no se conoce el nombre); sin persona, solo el sistema. */
+function stageAuthor(entry: { actor?: string | null; actor_name?: string | null; system?: string }) {
+  const label = stageSystems[entry.system ?? 'mali_one'] ?? entry.system;
+  const who = entry.actor_name || (entry.actor?.includes('@') ? entry.actor : null);
+  return who ? `${who} - ${label}` : label;
+}
 const dates = new Intl.DateTimeFormat('es-PE', {
   timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short',
 });
@@ -662,7 +671,7 @@ function CycleDetail({ onRelated, portfolioAdvisor, row, advisors, actor, canAss
             <span>{stages[entry.previous] || entry.previous} → {stages[entry.next] || entry.next}</span>
             <time className="text-xs text-muted-foreground">{dates.format(new Date(entry.date))}</time>
           </div>
-          <p className="text-xs text-muted-foreground">{entry.actor || 'sistema'}{entry.note ? ` · ${entry.note}` : ''}</p>
+          <p className="text-xs text-muted-foreground">{stageAuthor(entry)}{entry.note ? ` · ${entry.note}` : ''}</p>
         </li>)}</ul> : <p className="text-sm text-muted-foreground">Aún no hay cambios de etapa registrados.</p>}
     </section>}
     <section className="space-y-2 border-t p-5">

@@ -157,6 +157,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
 
   it('asesor ve tarea que cubre (cover_task) en detalle', async () => {
     const prisma = {
+      educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
         findUnique: async () => ({
           id: 'opp-cover',
@@ -205,6 +206,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
 
   it('asesor recibe 403 en detalle de ciclo ajeno', async () => {
     const prisma = {
+      educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
         findUnique: async () => ({
           id: 'opp-ajeno',
@@ -248,6 +250,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
 
   it('coordinador puede ver detalle de cualquier ciclo del equipo', async () => {
     const prisma = {
+      educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
         findUnique: async () => ({
           id: 'opp-equipo',

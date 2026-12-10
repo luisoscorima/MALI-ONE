@@ -586,10 +586,17 @@ export class EducacionCycleService {
       where: { waCycleId: row.waCycleId, opportunityId: null },
       orderBy: { occurredAt: 'desc' },
     }) : [];
-    const activities = [...(row.activities ?? []), ...legacyActivities]
+    // El CRM muestra todo el historial de la persona, también el de sus otros ciclos.
+    const personActivities = await this.prisma.educacionCrmActivity.findMany({
+      where: { opportunity: { personId: row.personId }, opportunityId: { not: row.id } },
+      orderBy: { occurredAt: 'desc' },
+    });
+    const activities = [...(row.activities ?? []), ...legacyActivities, ...personActivities]
       .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
+    const advisorNames = await this.waQueue?.advisorLabels() ?? new Map<string, string>();
     const stageSlug = normalizeEducacionStage(row.stageSlug);
-    const observation = activities.find(item => item.channel === 'observation' && item.payload
+    // La observación es de este ciclo y su etapa actual.
+    const observation = (row.activities ?? []).find(item => item.channel === 'observation' && item.payload
       && typeof item.payload === 'object' && !Array.isArray(item.payload) && item.payload.stage === stageSlug);
     const applied = sale?.applications.reduce(
       (sum, a) => sum + Number(a.amountApplied),
@@ -636,18 +643,20 @@ export class EducacionCycleService {
       })),
       stage_history: [
         // Un cambio hecho en WA se muestra con el registro de WA, que trae al asesor real.
-        ...activities.filter(item => item.channel === 'stage' && !(waHistory && item.actorEmail === 'mali-whatsapp')).flatMap(item => {
+        ...activities.filter(item => item.channel === 'stage' && !(waHistory && item.externalSystem === 'mali_whatsapp')).flatMap(item => {
           const data = item.payload;
           if (!data || typeof data !== 'object' || Array.isArray(data)) return [];
           return [{ id: item.id, date: item.occurredAt.toISOString(), previous: String(data.from), next: String(data.to),
-            actor: item.actorEmail || 'MALI ONE', note: item.notes }];
+            actor: item.actorEmail || 'MALI ONE', system: item.externalSystem || 'mali_one', note: item.notes }];
         }),
         ...(waHistory?.stages ?? []).map(item => ({
           ...item,
+          system: 'mali_whatsapp',
           date: asIso(item.date) ?? String(item.date),
           note: item.note ?? null,
         })),
-      ].sort((a, b) => b.date.localeCompare(a.date)),
+      ].sort((a, b) => b.date.localeCompare(a.date))
+        .map(item => ({ ...item, actor_name: advisorNames.get(item.actor?.toLowerCase()) ?? null })),
       wa_cycle_id: row.waCycleId,
       person: {
         id: row.person.id,
@@ -728,6 +737,7 @@ export class EducacionCycleService {
     const item = waQueueItem(cycle, access?.actorEmail.trim().toLowerCase() ?? '', Boolean(access?.isCoordinator));
     if (!item.can_open) throw new ForbiddenException('No tienes acceso a este ciclo');
     const waHistory = await this.waQueue?.history(waId);
+    const advisorNames = await this.waQueue?.advisorLabels() ?? new Map<string, string>();
     const activities = await this.prisma.educacionCrmActivity.findMany({
       where: { waCycleId: waId, channel: { not: 'stage' } }, orderBy: { occurredAt: 'desc' },
       select: { id: true, channel: true, direction: true, result: true, externalSystem: true, occurredAt: true, notes: true },
@@ -745,6 +755,8 @@ export class EducacionCycleService {
       })),
       stage_history: (waHistory?.stages ?? []).map(item => ({
         ...item,
+        actor_name: advisorNames.get(item.actor?.toLowerCase()) ?? null,
+        system: 'mali_whatsapp',
         date: asIso(item.date) ?? String(item.date),
         note: item.note ?? null,
       })),

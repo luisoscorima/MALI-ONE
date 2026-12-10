@@ -13,6 +13,16 @@ export class EducacionWaQueueService {
 
   constructor(private readonly client: WhatsappCrmClientService) {}
 
+  /** correo → «Primer nombre Primer apellido» (catálogo de asesores de WA). */
+  async advisorLabels() {
+    try {
+      return new Map((await this.client.educationAdvisorDirectory())
+        .flatMap(advisor => advisor.email ? [[advisor.email.toLowerCase(), advisor.label] as const] : []));
+    } catch {
+      return new Map<string, string>();
+    }
+  }
+
   async history(id: number) {
     try {
       return await this.client.fetchEducationCycleHistory(id);

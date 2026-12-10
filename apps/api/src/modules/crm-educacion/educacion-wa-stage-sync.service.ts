@@ -5,6 +5,8 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { WhatsappCrmClientService, type WaEducationQueueCycle } from '../crm/whatsapp-crm-client.service';
 import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, normalizeEducacionStage } from './educacion-stages';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
+import { adoptAdvisor } from './educacion-advisor';
+import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 
 /** Etapa que ONE envía a WA: el motivo de cierre si es una etapa de cierre, si no la etapa actual. */
 export function waStageFor(cycle: { stageSlug: string; closedAt: Date | null; closeReason: string | null }) {
@@ -85,12 +87,15 @@ export type WaLinkReason = 'correo' | 'telefono_varios' | 'username_varios';
 export class EducacionWaStageSyncService {
   private readonly logger = new Logger(EducacionWaStageSyncService.name);
   private running = false;
+  /** Llegó un aviso mientras se enviaba: se vuelve a revisar al terminar. */
+  private again = false;
   private linking = false;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly wa: WhatsappCrmClientService,
     private readonly waQueue: EducacionWaQueueService,
+    private readonly prospectia: ProspectiaClientService,
   ) {}
 
   /** Vincula los leads nuevos que aparecen en ONE y en WA (pares claros) y concilia su etapa. */
@@ -167,18 +172,20 @@ export class EducacionWaStageSyncService {
       && one.advisorEmail.toLowerCase() !== wa.advisor_email.toLowerCase()).length;
     const stageDiffers = plan.links.filter(({ one, wa }) => reconcileWinner(one.stageSlug, wa.stage_slug)).length;
     let stages: Awaited<ReturnType<EducacionWaStageSyncService['reconcileStages']>> | null = null;
+    let advisors: Awaited<ReturnType<EducacionWaStageSyncService['reconcileAdvisors']>> | null = null;
     if (apply && plan.links.length) {
       const done: string[] = [];
       for (const { one, wa } of plan.links) {
         if (await this.attach(one.id, wa)) done.push(one.id);
       }
       stages = await this.reconcileStages(true, done);
+      advisors = await this.reconcileAdvisors(true, done);
     }
     const count = (method: string) => plan.links.filter(pair => pair.method === method).length;
     return {
       applied: apply, links: plan.links.length, by_phone: count('telefono'), by_username: count('username'),
       stage_differs: stageDiffers, advisor_mismatch: advisorMismatch, different_category: plan.differentCategory,
-      review_total: plan.review.length, stages,
+      review_total: plan.review.length, stages, advisors,
     };
   }
 
@@ -206,7 +213,10 @@ export class EducacionWaStageSyncService {
     }
     if (!await this.attach(opportunityId, cycle)) throw new ConflictException('El ciclo de ONE ya está vinculado o cerrado');
     await this.recordReview(opportunityId, waCycleId, 'linked', actorEmail);
-    return { linked: true, stages: await this.reconcileStages(true, [opportunityId]) };
+    return {
+      linked: true, stages: await this.reconcileStages(true, [opportunityId]),
+      advisors: await this.reconcileAdvisors(true, [opportunityId]),
+    };
   }
 
   async dismissLink(opportunityId: string, waCycleId: number, actorEmail: string) {
@@ -255,15 +265,11 @@ export class EducacionWaStageSyncService {
     if (apply) {
       for (const change of changes) {
         if (change.winner === 'one') {
-          await this.prisma.educacionWaStageSync.upsert({
-            where: { opportunityId: change.id },
-            create: { opportunityId: change.id },
-            update: { revision: { increment: 1 }, attempts: 0, nextAttemptAt: new Date(), lastError: null },
-          });
+          await this.requeueWa(change.id);
         } else {
           await this.prisma.educacionOpportunity.updateMany({
             where: { id: change.id, closedAt: null },
-            data: { stageSlug: change.stage, stageChangeActor: 'mali-whatsapp', stageChangeNote: 'Conciliación inicial ONE ↔ WA' },
+            data: { stageSlug: change.stage, stageChangeActor: 'mali-whatsapp', stageChangeSource: 'mali_whatsapp', stageChangeNote: 'Conciliación inicial ONE ↔ WA' },
           });
         }
       }
@@ -279,11 +285,87 @@ export class EducacionWaStageSyncService {
     };
   }
 
+  private requeueWa(opportunityId: string) {
+    return this.prisma.educacionWaStageSync.upsert({
+      where: { opportunityId },
+      create: { opportunityId },
+      update: { revision: { increment: 1 }, attempts: 0, nextAttemptAt: new Date(), lastError: null },
+    });
+  }
+
+  /**
+   * Asesor de los leads vinculados ONE ↔ WA. Lado vacío: se completa con el del otro sistema.
+   * Asesores distintos: gana quien escribió el último mensaje al lead, en WA o en Prospectia;
+   * sin mensajes de ninguno, no se toca. Sin apply solo devuelve el plan.
+   */
+  async reconcileAdvisors(apply: boolean, onlyIds?: string[]) {
+    const snapshot = await this.waQueue.read();
+    if (snapshot.status !== 'ok') throw new Error('No se pudo leer los ciclos de mali-whatsapp');
+    const waCycles = new Map(snapshot.rows.map(row => [row.id, row]));
+    const opps = await this.prisma.educacionOpportunity.findMany({
+      where: { waCycleId: { not: null }, closedAt: null, ...(onlyIds ? { id: { in: onlyIds } } : {}) },
+      select: { id: true, waCycleId: true, advisorEmail: true, prospectiaConversationId: true },
+    });
+    const counts = { same: 0, to_wa: 0, to_one: 0, conflict_wa_advisor: 0, conflict_one_advisor: 0, conflict_other_advisor: 0, conflict_without_messages: 0 };
+    const toWa: string[] = [];
+    const toOne: Array<{ id: string; from: string | null; to: string; source: 'mali_whatsapp' | 'conciliacion'; reason?: string }> = [];
+    const conflicts: Array<{ id: string; waCycleId: number; one: string; wa: string; conversationId: number | null }> = [];
+    for (const opp of opps) {
+      const cycle = waCycles.get(opp.waCycleId!);
+      if (!cycle || cycle.closed_at) continue;
+      const one = opp.advisorEmail?.trim().toLowerCase() || null;
+      const wa = cycle.advisor_email?.trim().toLowerCase() || null;
+      if (one === wa) counts.same += 1;
+      else if (!wa) { counts.to_wa += 1; toWa.push(opp.id); }
+      else if (!one) { counts.to_one += 1; toOne.push({ id: opp.id, from: null, to: wa, source: 'mali_whatsapp' }); }
+      else conflicts.push({ id: opp.id, waCycleId: cycle.id, one, wa, conversationId: opp.prospectiaConversationId });
+    }
+    const lastWa = new Map<number, { email: string; at: Date }>();
+    for (let offset = 0; offset < conflicts.length; offset += 500) {
+      const ids = conflicts.slice(offset, offset + 500).map(item => item.waCycleId);
+      for (const row of await this.wa.fetchEducationCycleLastReplies(ids)) {
+        lastWa.set(row.cycle_id, { email: row.email.toLowerCase(), at: new Date(row.at) });
+      }
+    }
+    const lastProspectia = new Map<string, { email: string; at: Date } | null>();
+    const withConversation = conflicts.filter(item => item.conversationId);
+    for (let offset = 0; offset < withConversation.length; offset += 5) {
+      await Promise.all(withConversation.slice(offset, offset + 5).map(async item => {
+        lastProspectia.set(item.id, await this.prospectia.lastAgentMessage(item.conversationId!).catch(() => null));
+      }));
+    }
+    for (const item of conflicts) {
+      const candidates = [
+        lastWa.get(item.waCycleId) && { ...lastWa.get(item.waCycleId)!, where: 'mali-whatsapp' },
+        lastProspectia.get(item.id) && { ...lastProspectia.get(item.id)!, where: 'Prospectia' },
+      ].filter((value): value is { email: string; at: Date; where: string } => Boolean(value));
+      const winner = candidates.sort((a, b) => b.at.getTime() - a.at.getTime())[0];
+      if (!winner) { counts.conflict_without_messages += 1; continue; }
+      if (winner.email === item.one) { counts.conflict_one_advisor += 1; toWa.push(item.id); continue; }
+      if (winner.email === item.wa) counts.conflict_wa_advisor += 1;
+      else counts.conflict_other_advisor += 1;
+      toOne.push({ id: item.id, from: item.one, to: winner.email, source: 'conciliacion',
+        reason: `Último mensaje del asesor en ${winner.where}` });
+    }
+    if (apply) {
+      for (const id of toWa) await this.requeueWa(id);
+      for (const change of toOne) {
+        await adoptAdvisor(this.prisma, {
+          opportunityId: change.id, currentEmail: change.from, closed: false, email: change.to,
+          source: change.source, reason: change.reason,
+        });
+      }
+    }
+    return { applied: apply, compared: opps.length, ...counts };
+  }
+
   @Cron('*/30 * * * * *')
   async drain() {
     if (!isBackgroundProcess() || process.env.WA_STAGE_SYNC_ENABLED !== '1'
-      || !this.wa.configured || this.running) return;
+      || !this.wa.configured) return;
+    if (this.running) { this.again = true; return; }
     this.running = true;
+    this.again = false;
     try {
       const pending = await this.prisma.educacionWaStageSync.findMany({
         where: { nextAttemptAt: { lte: new Date() } },
@@ -298,6 +380,7 @@ export class EducacionWaStageSyncService {
       this.logger.warn(`No se pudo procesar la cola de etapas WA: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.running = false;
+      if (this.again) void this.drain();
     }
   }
 
@@ -309,7 +392,7 @@ export class EducacionWaStageSyncService {
       const task = await tx.educacionWaStageSync.findUnique({
         where: { opportunityId },
         include: { opportunity: { select: {
-          waCycleId: true, stageSlug: true, closeReason: true, closedAt: true,
+          waCycleId: true, stageSlug: true, closeReason: true, closedAt: true, advisorEmail: true,
           activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { actorEmail: true } },
         } } },
       });
@@ -322,6 +405,8 @@ export class EducacionWaStageSyncService {
       }
       try {
         await this.wa.setEducationCycleStage(cycle.waCycleId, waStageFor(cycle), cycle.activities[0]?.actorEmail);
+        // El asesor viaja con la etapa; WA lo empareja por correo y responde «sin cambio» si ya es el mismo.
+        if (cycle.advisorEmail && !cycle.closedAt) await this.wa.setEducationCycleAssignee(cycle.waCycleId, cycle.advisorEmail);
         // Un cambio más reciente conserva su propia revisión para la siguiente ejecución.
         await tx.educacionWaStageSync.deleteMany({ where: current });
       } catch (error) {

@@ -4,6 +4,7 @@ import { isBackgroundProcess } from '../../../core/process-role';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { EDUCACION_OPEN_STAGES, educacionStageFromLabel, normalizeEducacionStage } from '../educacion-stages';
 import { EducacionOpportunityService } from './educacion-opportunity.service';
+import { adoptAdvisor, validEmail } from '../educacion-advisor';
 import { PROSPECTIA_STAGE_ATTRIBUTE, ProspectiaClientService, prospectiaOnlyConversationIds } from './prospectia-client.service';
 
 /**
@@ -30,13 +31,19 @@ export class ProspectiaStageInboundService {
    * highestWins (revisión periódica): ante etapas distintas gana la de mayor rango; si Prospectia
    * va por debajo, ONE le reenvía la suya. El webhook (cambio deliberado) aplica aunque baje.
    */
-  async applyConversation(conversationId: number, opts: { highestWins?: boolean } = {}) {
+  /**
+   * assigneeChanged: el aviso dice que cambió el asesor de la conversación; solo entonces ONE adopta
+   * el asesor de Prospectia (hay asesores de ONE que no existen en Prospectia y no deben pisarse).
+   */
+  async applyConversation(conversationId: number, opts: { highestWins?: boolean; assigneeChanged?: boolean } = {}): Promise<{
+    applied?: boolean; stage?: string; skipped?: boolean; reason?: string; message?: string; advisor?: string;
+  }> {
     const only = prospectiaOnlyConversationIds();
     if (only && !only.includes(conversationId)) return { skipped: true, reason: 'fuera_de_prueba' };
     const bound = await this.prisma.educacionOpportunity.findMany({
       where: { prospectiaConversationId: conversationId },
       select: {
-        id: true, externalId: true, stageSlug: true, closedAt: true, closeReason: true,
+        id: true, externalId: true, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true,
         prospectiaStageSync: { select: { opportunityId: true } },
       },
       take: 2,
@@ -48,6 +55,20 @@ export class ProspectiaStageInboundService {
     // Se lee la conversación en la API: el webhook solo avisa, no se confía en su contenido.
     const conversation = await this.prospectia.getConversation(conversationId);
     if (conversation.meta?.sender?.id !== Number(opp.externalId)) return { skipped: true, reason: 'contacto_distinto' };
+    const assigneeEmail = validEmail(conversation.meta?.assignee?.email);
+    const advisor = opts.assigneeChanged && assigneeEmail ? await adoptAdvisor(this.prisma, {
+      opportunityId: opp.id, currentEmail: opp.advisorEmail, closed: Boolean(opp.closedAt),
+      email: assigneeEmail, source: 'prospectia',
+    }) : undefined;
+    const stage = await this.applyStage(opp, conversation, assigneeEmail, opts);
+    return advisor ? { ...stage, advisor } : stage;
+  }
+
+  private async applyStage(
+    opp: { id: string; stageSlug: string; closedAt: Date | null; closeReason: string | null },
+    conversation: { custom_attributes?: Record<string, unknown> | null },
+    assigneeEmail: string | null, opts: { highestWins?: boolean },
+  ) {
     const stage = educacionStageFromLabel(conversation.custom_attributes?.[PROSPECTIA_STAGE_ATTRIBUTE]);
     if (!stage) return { skipped: true, reason: 'sin_etapa' };
     const current = normalizeEducacionStage((opp.closedAt && opp.closeReason) || opp.stageSlug);
@@ -60,9 +81,7 @@ export class ProspectiaStageInboundService {
     try {
       await this.opportunities.patchCommercial(opp.id, { stageSlug: stage }, {
         // Prospectia no informa quién editó el atributo: se muestra el asesor asignado.
-        actorEmail: conversation.meta?.assignee?.email
-          ? `Prospectia (asesor asignado: ${conversation.meta.assignee.email})` : 'Prospectia',
-        isCoordinator: true,
+        actorEmail: assigneeEmail ?? 'Prospectia', isCoordinator: true, source: 'prospectia',
       });
       return { applied: true, stage };
     } catch (error) {

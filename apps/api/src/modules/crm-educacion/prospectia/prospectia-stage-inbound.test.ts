@@ -4,14 +4,17 @@ import { BadRequestException } from '@nestjs/common';
 import { ProspectiaStageInboundService } from './prospectia-stage-inbound.service';
 
 type Opp = { id: string; externalId: string; stageSlug: string; closedAt: Date | null; closeReason: string | null;
-  prospectiaStageSync: { opportunityId: string } | null };
+  prospectiaStageSync: { opportunityId: string } | null; advisorEmail?: string | null };
 
 function setup(opps: Opp[], label: string | undefined, patch: () => Promise<unknown> = async () => null) {
   const patches: unknown[] = [];
   const requeued: unknown[] = [];
+  const owners: Array<Record<string, unknown>> = [];
   const prisma = {
-    educacionOpportunity: { findMany: async () => opps },
+    educacionOpportunity: { findMany: async () => opps, update: async () => null },
     educacionProspectiaStageSync: { upsert: async (args: unknown) => { requeued.push(args); } },
+    educacionOwnershipChange: { create: async ({ data }: { data: Record<string, unknown> }) => { owners.push(data); } },
+    $transaction: (ops: Promise<unknown>[]) => Promise.all(ops),
   };
   const prospectia = { getConversation: async () => ({
     id: 5, meta: { sender: { id: 99 }, assignee: { email: 'asesor@mali.pe' } },
@@ -19,7 +22,7 @@ function setup(opps: Opp[], label: string | undefined, patch: () => Promise<unkn
   }) };
   const opportunities = { patchCommercial: async (...args: unknown[]) => { patches.push(args); return patch(); } };
   const service = new ProspectiaStageInboundService(prisma as never, prospectia as never, opportunities as never);
-  return { service, patches, requeued };
+  return { service, patches, requeued, owners };
 }
 
 const opp = (over: Partial<Opp> = {}): Opp => ({
@@ -30,7 +33,16 @@ describe('etapa Prospectia → ONE', () => {
   it('aplica la etapa con las reglas de ONE y el asesor de Prospectia como autor', async () => {
     const { service, patches } = setup([opp()], 'Interesado');
     assert.deepEqual(await service.applyConversation(5), { applied: true, stage: 'interesado' });
-    assert.deepEqual(patches, [['opp-1', { stageSlug: 'interesado' }, { actorEmail: 'Prospectia (asesor asignado: asesor@mali.pe)', isCoordinator: true }]]);
+    assert.deepEqual(patches, [['opp-1', { stageSlug: 'interesado' }, { actorEmail: 'asesor@mali.pe', isCoordinator: true, source: 'prospectia' }]]);
+  });
+
+  it('adopta el asesor de Prospectia solo cuando el aviso dice que cambió', async () => {
+    const quiet = setup([opp({ advisorEmail: 'otro@mali.pe' })], 'Contactado');
+    assert.equal((await quiet.service.applyConversation(5)).advisor, undefined);
+    assert.equal(quiet.owners.length, 0);
+    const changed = setup([opp({ advisorEmail: 'otro@mali.pe' })], 'Contactado');
+    assert.equal((await changed.service.applyConversation(5, { assigneeChanged: true })).advisor, 'aplicado');
+    assert.deepEqual(changed.owners.map(row => [row.toEmail, row.source]), [['asesor@mali.pe', 'prospectia']]);
   });
 
   it('revisión periódica: gana el mayor rango; el webhook aplica aunque baje', async () => {

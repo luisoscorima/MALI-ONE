@@ -11,6 +11,7 @@ apps/api/prisma/*.db
 secrets/
 google-sa.json
 outputs/
+docs/crm-educacion/handoff-sincronizacion-etapas.md
 
 # UI/UX Pro Max (heavy CSV/scripts) — install locally:
 # npx ui-ux-pro-max-cli@latest init --ai cursor

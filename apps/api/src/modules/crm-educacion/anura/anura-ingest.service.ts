@@ -340,6 +340,18 @@ export class AnuraIngestService {
     private readonly wa: WhatsappCrmClientService,
   ) {}
 
+  /** Correo del asesor que atendió la llamada (Anura da «Karol-108»; se empareja con los asesores de WA). */
+  private async agentEmail(cdr: AnuraCdr): Promise<string | null> {
+    if (!this.wa.configured) return null;
+    try {
+      const advisors = await this.wa.educationAdvisorDirectory();
+      const hit = matchCrmAdvisor(agentHintsFromCdr(cdr), advisors.map(advisor => ({ id: advisor.id, label: advisor.label })));
+      return advisors.find(advisor => advisor.id === hit?.id)?.email ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   status() {
     return {
       enabled: this.anura.enabled,
@@ -480,7 +492,10 @@ export class AnuraIngestService {
     if (result === 'reached' && match?.opportunityId) {
       await this.prisma.educacionOpportunity.updateMany({
         where: { id: match.opportunityId, stageSlug: 'por_contactar', closedAt: null, paymentReviewPending: false },
-        data: { stageSlug: 'contactado', stageChangeActor: 'Anura', stageChangeNote: 'Llamada contestada' },
+        data: {
+          stageSlug: 'contactado', stageChangeActor: await this.agentEmail(cdr) ?? 'Anura',
+          stageChangeSource: 'anura', stageChangeNote: 'Llamada contestada',
+        },
       });
     }
     return {

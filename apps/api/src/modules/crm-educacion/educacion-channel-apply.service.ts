@@ -6,6 +6,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
 import { EDUCACION_CLOSE_REASONS, normalizeEducacionStage, stageAfterConversation } from './educacion-stages';
+import { adoptAdvisor, validEmail } from './educacion-advisor';
 
 /**
  * Aplica hechos comerciales de EducacionChannelEvent de forma idempotente.
@@ -109,19 +110,35 @@ export class EducacionChannelApplyService {
   private async applyWaCycleStage(payload: Record<string, unknown>, occurredAt: Date) {
     const waCycleId = Number(payload.wa_cycle_id);
     const toSlug = typeof payload.to_stage_slug === 'string' ? payload.to_stage_slug.trim() : '';
+    // WA no permite quitar el asesor: un ciclo sin asesor no borra el de ONE.
+    const advisorEmail = validEmail(payload.to_assigned_email);
     // Eventos anteriores a la migración de WA no traen el slug.
-    if (!Number.isInteger(waCycleId) || !toSlug) return { skipped: true, reason: 'sin_etapa' };
-    const stage = normalizeEducacionStage(toSlug);
+    if (!Number.isInteger(waCycleId) || (!toSlug && !advisorEmail)) return { skipped: true, reason: 'sin_etapa' };
     const opp = await this.prisma.educacionOpportunity.findFirst({
       where: { waCycleId },
       orderBy: { createdAt: 'desc' },
       select: {
-        id: true, stageSlug: true, closedAt: true, closeReason: true, paymentReviewPending: true,
+        id: true, stageSlug: true, closedAt: true, closeReason: true, paymentReviewPending: true, advisorEmail: true,
         activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { occurredAt: true } },
+        ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
       },
     });
     // Ciclo solo en WA: ONE lo lee en vivo, no hay nada que escribir.
     if (!opp) return { skipped: true, reason: 'ciclo_solo_en_wa' };
+    const advisor = advisorEmail ? await adoptAdvisor(this.prisma, {
+      opportunityId: opp.id, currentEmail: opp.advisorEmail, closed: Boolean(opp.closedAt), email: advisorEmail,
+      source: 'mali_whatsapp', occurredAt, lastOwnershipChangeAt: opp.ownershipChanges?.[0]?.createdAt,
+    }) : undefined;
+    const stage = toSlug
+      ? await this.applyWaStage(opp, normalizeEducacionStage(toSlug), payload, occurredAt, advisorEmail)
+      : { skipped: true, reason: 'sin_etapa' };
+    return advisor ? { ...stage, advisor } : stage;
+  }
+
+  private async applyWaStage(opp: {
+    id: string; stageSlug: string; closedAt: Date | null; closeReason: string | null;
+    paymentReviewPending: boolean; activities: Array<{ occurredAt: Date }>;
+  }, stage: string, payload: Record<string, unknown>, occurredAt: Date, advisorEmail: string | null) {
     if (opp.closedAt && opp.closeReason === 'venta_exitosa') return { skipped: true, reason: 'venta_confirmada' };
     if (normalizeEducacionStage(opp.stageSlug) === stage) return { skipped: true, reason: 'sin_cambio' };
     if (opp.paymentReviewPending) return { skipped: true, reason: 'pago_en_revision' };
@@ -135,7 +152,9 @@ export class EducacionChannelApplyService {
       where: { id: opp.id },
       data: {
         stageSlug: stage,
-        stageChangeActor: 'mali-whatsapp',
+        // El evento de WA no trae quién cambió la etapa: se muestra el asesor del ciclo, como con Prospectia.
+        stageChangeActor: advisorEmail ?? 'mali-whatsapp',
+        stageChangeSource: 'mali_whatsapp',
         ...(closes ? {
           closeReason: stage,
           ...(opp.closedAt ? {} : {
@@ -246,6 +265,7 @@ export class EducacionChannelApplyService {
       data: {
         stageSlug: stageAfterConversation(before?.stageSlug),
         stageChangeActor: 'mali-whatsapp',
+        stageChangeSource: 'mali_whatsapp',
         cameWithInbound: true,
         lastInteractionAt: new Date(),
         inactivitySide: 'team',

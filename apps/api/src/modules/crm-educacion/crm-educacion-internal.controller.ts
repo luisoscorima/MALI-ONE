@@ -210,6 +210,18 @@ export class CrmEducacionInternalController {
     return this.waStageSync.linkWaCycles(apply === '1');
   }
 
+  /** Conciliación de asesores ONE ↔ WA (gana el último mensaje del asesor). Sin apply=1 solo devuelve el plan. */
+  @Public()
+  @Post('reconcile/wa-advisors')
+  reconcileWaAdvisors(
+    @Query('apply') apply: string | undefined,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    return this.waStageSync.reconcileAdvisors(apply === '1');
+  }
+
   /** Conciliación única de etapas ONE ↔ WA. Sin apply=1 solo devuelve el plan. */
   @Public()
   @Post('reconcile/wa-stages')

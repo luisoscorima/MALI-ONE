@@ -244,7 +244,7 @@ export class EducacionOpportunityService {
     close?: boolean;
     /** Observación de la etapa (texto libre por ahora; luego lista cerrada por etapa). */
     observation?: string;
-  }, access: { actorEmail: string; isCoordinator: boolean }) {
+  }, access: { actorEmail: string; isCoordinator: boolean; source?: 'prospectia' }) {
     const row = await this.prisma.educacionOpportunity.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
     const actor = access.actorEmail.trim().toLowerCase();
@@ -269,6 +269,7 @@ export class EducacionOpportunityService {
       data.stageSlug = stage;
       data.stageChangeActor = access.actorEmail.trim();
       data.stageChangeNote = input.note?.trim() || null;
+      if (access.source) data.stageChangeSource = access.source;
       if (terminal) Object.assign(data, {
         closedAt: new Date(), closeReason: stage, nextActionType: null, nextActionAt: null,
         nextActionOwnerEmail: null, deadlineStartedAt: null,

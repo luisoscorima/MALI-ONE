@@ -11,14 +11,18 @@ const stageNames = new Map(commercialStagesCatalog().stages.map(stage => [stage.
 export class ProspectiaStageSyncService {
   private readonly logger = new Logger(ProspectiaStageSyncService.name);
   private running = false;
+  /** Llegó un aviso mientras se enviaba: se vuelve a revisar al terminar. */
+  private again = false;
 
   constructor(private readonly prisma: PrismaService, private readonly prospectia: ProspectiaClientService) {}
 
   @Cron('*/30 * * * * *')
   async drain() {
     if (!isBackgroundProcess() || process.env.PROSPECTIA_STAGE_SYNC_ENABLED !== '1'
-      || !this.prospectia.enabled || this.running) return;
+      || !this.prospectia.enabled) return;
+    if (this.running) { this.again = true; return; }
     this.running = true;
+    this.again = false;
     try {
       const pending = await this.prisma.educacionProspectiaStageSync.findMany({
         where: {
@@ -45,6 +49,7 @@ export class ProspectiaStageSyncService {
       this.logger.warn(`No se pudo procesar la cola de etapas Prospectia: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.running = false;
+      if (this.again) void this.drain();
     }
   }
 
@@ -57,7 +62,7 @@ export class ProspectiaStageSyncService {
         where: { opportunityId },
         include: { opportunity: { select: {
           channel: true, commercialAuthority: true, stageSlug: true, closeReason: true,
-          closedAt: true, prospectiaConversationId: true, externalId: true, requiresReview: true,
+          closedAt: true, prospectiaConversationId: true, externalId: true, requiresReview: true, advisorEmail: true,
         } } },
       });
       if (!task || task.nextAttemptAt > new Date()) return;
@@ -77,6 +82,8 @@ export class ProspectiaStageSyncService {
           throw new Error('Revisa la etapa y el vínculo único de la conversación en ONE');
         }
         await this.prospectia.setCommercialStage(conversationId, contactId, stage);
+        // El asesor viaja con la etapa; si no existe en Prospectia se deja el que tenga allá.
+        if (cycle.advisorEmail && !cycle.closedAt) await this.prospectia.assignConversation(conversationId, cycle.advisorEmail);
         // Un cambio comercial más reciente conserva su propia revisión para la siguiente ejecución.
         await tx.educacionProspectiaStageSync.deleteMany({ where: current });
       } catch (error) {

@@ -20,14 +20,14 @@ export class ProspectiaWebhookController {
       throw new UnauthorizedException('Token de webhook inválido');
     }
     if (body?.event !== 'conversation_updated' || !this.inbound.enabled) return { ok: true, ignored: true };
-    const changed = body.changed_attributes;
-    if (Array.isArray(changed) && !changed.some(item => item && typeof item === 'object' && 'custom_attributes' in item)) {
-      return { ok: true, ignored: true };
-    }
+    const changed = Array.isArray(body.changed_attributes) ? body.changed_attributes : null;
+    const has = (key: string) => Boolean(changed?.some(item => item && typeof item === 'object' && key in item));
+    const assigneeChanged = has('assignee_id');
+    if (changed && !has('custom_attributes') && !assigneeChanged) return { ok: true, ignored: true };
     const id = Number(body.id);
     if (!Number.isSafeInteger(id) || id <= 0) return { ok: true, ignored: true };
-    // Se responde de inmediato; si se pierde, la revisión periódica lo recoge.
-    void this.inbound.applyConversation(id).catch(error =>
+    // Se responde de inmediato; si se pierde, la revisión periódica lo recoge (solo la etapa).
+    void this.inbound.applyConversation(id, { assigneeChanged }).catch(error =>
       this.logger.warn(`Webhook Prospectia ${id}: ${error instanceof Error ? error.message : String(error)}`));
     return { ok: true };
   }

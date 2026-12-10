@@ -879,6 +879,8 @@ model EducacionOpportunity {
   /// Contexto transitorio consumido por el trigger al registrar un cambio de etapa.
   stageChangeActor String?
   stageChangeNote  String?
+  /// Sistema del cambio: mali_one | mali_whatsapp | prospectia | anura (va a externalSystem del historial).
+  stageChangeSource String?
   /// Quién escribe etapa/ciclo: one | wa (un solo escritor; sin dual-write)
   commercialAuthority String @default("one")
   advisorEmail      String?

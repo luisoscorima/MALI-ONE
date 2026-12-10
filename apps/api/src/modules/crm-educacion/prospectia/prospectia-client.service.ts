@@ -278,6 +278,52 @@ export class ProspectiaClientService {
     }
   }
 
+  private agentCache?: { at: number; idByEmail: Map<string, number>; emailById: Map<number, string> };
+
+  /** Asesores de Prospectia; se emparejan con ONE y WA por correo. */
+  private async agents() {
+    if (this.agentCache && Date.now() - this.agentCache.at < 10 * 60_000) return this.agentCache;
+    const { base, token } = this.stageApi();
+    const list = await this.get<Array<{ id: number; email?: string | null }>>(new URL(`${base}/agents`), token);
+    const pairs = list.flatMap(agent => agent.email ? [[agent.email.trim().toLowerCase(), agent.id] as const] : []);
+    this.agentCache = {
+      at: Date.now(), idByEmail: new Map(pairs), emailById: new Map(pairs.map(([email, id]) => [id, email])),
+    };
+    return this.agentCache;
+  }
+
+  /** Asigna la conversación al asesor que decide ONE. Igual valor = sin cambio (corta el eco del webhook). */
+  async assignConversation(conversationId: number, email: string): Promise<'asignado' | 'sin_cambio' | 'asesor_no_existe_en_prospectia'> {
+    const agentId = (await this.agents()).idByEmail.get(email.trim().toLowerCase());
+    if (!agentId) return 'asesor_no_existe_en_prospectia';
+    const conversation = await this.getConversation(conversationId);
+    if (conversation.meta?.assignee?.id === agentId) return 'sin_cambio';
+    const { base, token } = this.stageApi();
+    const response = await fetch(`${base}/conversations/${conversationId}/assignments`, {
+      method: 'POST',
+      headers: { api_access_token: token, Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assignee_id: agentId }),
+      signal: AbortSignal.timeout(8000),
+      redirect: 'error',
+    });
+    if (!response.ok) throw new Error(`Prospectia HTTP ${response.status}`);
+    return 'asignado';
+  }
+
+  /** Último mensaje enviado por un asesor (no notas privadas ni bots) en la conversación. */
+  async lastAgentMessage(conversationId: number): Promise<{ email: string; at: Date } | null> {
+    const { base, token } = this.stageApi();
+    const { emailById } = await this.agents();
+    const page = await this.get<{ payload?: Array<{
+      message_type?: number; private?: boolean; created_at?: number; sender?: { id?: number; type?: string } | null;
+    }> }>(new URL(`${base}/conversations/${conversationId}/messages`), token);
+    // shortcut: la API trae los ~20 mensajes más recientes; si el asesor no escribió en ellos, no cuenta.
+    const last = (page.payload ?? []).filter(message => message.message_type === 1 && !message.private
+      && message.sender?.type === 'user' && message.sender.id && emailById.has(message.sender.id) && message.created_at)
+      .sort((a, b) => b.created_at! - a.created_at!)[0];
+    return last ? { email: emailById.get(last.sender!.id!)!, at: new Date(last.created_at! * 1000) } : null;
+  }
+
   async advisorEmailFor(contactId: number): Promise<string | null> {
     const conversation = await this.primaryConversation(contactId);
     const email = conversation?.meta?.assignee?.email?.trim().toLowerCase();

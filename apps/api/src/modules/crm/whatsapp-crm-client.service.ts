@@ -751,6 +751,19 @@ export class WhatsappCrmClientService {
     return this.request('GET', `/api/crm/education/cycles?${qs}`);
   }
 
+  setEducationCycleAssignee(id: number, advisorEmail: string) {
+    return this.request<{ changed: boolean; reason?: string }>(
+      'PATCH', `/api/crm/education/cycles/${id}/assignee`, { advisor_email: advisorEmail },
+    );
+  }
+
+  /** Último mensaje escrito por un asesor en los chats de cada ciclo (máx. 500 ciclos). */
+  fetchEducationCycleLastReplies(ids: number[]) {
+    return this.request<Array<{ cycle_id: number; email: string; at: string }>>(
+      'POST', '/api/crm/education/cycles/last-replies', { ids },
+    );
+  }
+
   fetchEducationCycleHistory(id: number) {
     return this.request<{
       stages: Array<{ id: string; date: string; previous: string; next: string; actor: string; note: string | null }>;
@@ -798,9 +811,19 @@ export class WhatsappCrmClientService {
     }>('GET', `/api/crm/education/sla?${qs}`);
   }
 
+  private advisorCache?: { at: number; rows: Array<{ id: number; label: string; email?: string; areas: string[] }> };
+
+  /** Asesores de WA (etiqueta «Primer nombre Primer apellido» y correo), guardados 10 min. */
+  async educationAdvisorDirectory() {
+    if (!this.advisorCache || Date.now() - this.advisorCache.at > 10 * 60_000) {
+      this.advisorCache = { at: Date.now(), rows: (await this.fetchEducationManagementCatalogs()).advisors ?? [] };
+    }
+    return this.advisorCache.rows;
+  }
+
   fetchEducationManagementCatalogs() {
     return this.request<{
-      advisors: Array<{ id: number; label: string; areas: string[] }>;
+      advisors: Array<{ id: number; label: string; email?: string; areas: string[] }>;
       statuses: Array<{ id: number; area: string; slug: string; label: string; is_default: boolean }>;
     }>('GET', '/api/crm/education/management-catalogs');
   }

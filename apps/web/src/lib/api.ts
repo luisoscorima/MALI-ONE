@@ -1157,7 +1157,7 @@ export const api = {
       whatsapp_url?: string | null; prospectia_url?: string | null; prospectia_last_at?: string | null;
       whatsapp_history_unavailable?: boolean;
       whatsapp_chats?: Array<{ id: number; date: string; count: number; url: string | null }>;
-      stage_history?: Array<{ id: string; date: string; previous: string; next: string; actor: string; note: string | null }>;
+      stage_history?: Array<{ id: string; date: string; previous: string; next: string; actor: string; actor_name?: string | null; system?: string; note: string | null }>;
       id: string;
       commercial_authority: 'one' | 'wa';
       wa_cycle_id: number | null;
