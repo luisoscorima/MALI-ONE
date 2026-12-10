@@ -125,9 +125,33 @@ function DueLabel({ due }: { due: Due }) {
   return <span className={`inline-flex items-center gap-1 text-xs font-medium ${tone}`}><Icon className="size-3.5" aria-hidden="true" />{due.label}</span>;
 }
 
+/** Color por etapa: avance de frío a cálido, venta en verde; cierres sin venta apagados. [fondo y texto, punto] */
+const stageTones: Record<string, [string, string]> = {
+  por_contactar: ['bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200', 'bg-slate-500'],
+  contactado: ['bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200', 'bg-sky-500'],
+  evaluando: ['bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200', 'bg-indigo-500'],
+  interesado: ['bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200', 'bg-violet-500'],
+  promesa_de_compra: ['bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200', 'bg-amber-500'],
+  pago_reportado: ['bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-200', 'bg-orange-500'],
+  venta_exitosa: ['bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200', 'bg-emerald-500'],
+  no_interesado: ['bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200', 'bg-rose-500'],
+  sin_respuesta: ['bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300', 'bg-zinc-400'],
+  inactividad: ['bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300', 'bg-zinc-400'],
+};
+stageTones.seguimiento = stageTones.evaluando;
+stageTones.negociacion = stageTones.promesa_de_compra;
+const neutralTone: [string, string] = ['bg-muted text-muted-foreground', 'bg-muted-foreground'];
+
+function stageTone(cycle: { stage_slug: string; closed_at: string | null; close_reason: string | null }) {
+  // Venta histórica sin confirmar: no se pinta como venta.
+  if (cycle.stage_slug === 'venta_exitosa' && !cycle.closed_at) return neutralTone;
+  return stageTones[cycle.close_reason || cycle.stage_slug] ?? neutralTone;
+}
+
 function StageBadge({ cycle }: { cycle: { stage_slug: string; closed_at: string | null; close_reason: string | null } }) {
-  return <Badge variant={cycle.closed_at ? 'outline' : 'secondary'} className="gap-1.5">
-    <span className={`size-1.5 rounded-full ${cycle.closed_at ? 'bg-muted-foreground' : 'bg-primary'}`} aria-hidden="true" />{stageName(cycle)}
+  const [badge, dot] = stageTone(cycle);
+  return <Badge variant="outline" className={`gap-1.5 border-transparent ${badge}`}>
+    <span className={`size-1.5 rounded-full ${dot}`} aria-hidden="true" />{stageName(cycle)}
   </Badge>;
 }
 
@@ -663,16 +687,17 @@ function StageStepper({ cycle }: { cycle: { stage_slug: string; closed_at: strin
   if (current < 0) return <p className="text-sm text-muted-foreground">
     {cycle.closed_at ? `Ciclo cerrado: ${stageName(cycle)}.` : `Etapa actual: ${stageName(cycle)}.`}
   </p>;
+  const [, dot] = stageTone(cycle);
   return <ol className="-mx-1 flex overflow-x-auto px-1 pb-1" aria-label="Avance de etapas">
     {mainStages.map((slug, index) => {
       const done = index < current;
       const active = index === current;
       return <li key={slug} aria-current={active ? 'step' : undefined} className="relative flex min-w-[4.75rem] flex-1 flex-col items-center gap-1.5 text-center">
-        {index > 0 && <span className={`absolute right-1/2 top-2.5 h-px w-full ${index <= current ? 'bg-primary' : 'bg-border'}`} aria-hidden="true" />}
-        <span className={`relative grid size-5 place-items-center rounded-full border-2 bg-card ${done ? 'border-primary bg-primary text-primary-foreground' : active ? 'border-primary' : 'border-border'}`}>
-          {done ? <Check className="size-3" aria-hidden="true" /> : active ? <span className="size-2 rounded-full bg-primary" /> : null}
+        {index > 0 && <span className={`absolute right-1/2 top-2.5 h-px w-full ${index <= current ? dot : 'bg-border'}`} aria-hidden="true" />}
+        <span className={`relative grid size-5 place-items-center rounded-full border-2 ${done ? `border-transparent text-white ${stageTones[slug][1]}` : active ? `border-transparent ${dot}` : 'border-border bg-card'}`}>
+          {done ? <Check className="size-3" aria-hidden="true" /> : active ? <span className="size-2 rounded-full bg-white" /> : null}
         </span>
-        <span className={`text-[11px] leading-tight ${active ? 'font-semibold text-primary' : 'text-muted-foreground'}`}>{stages[slug]}</span>
+        <span className={`text-[11px] leading-tight ${active ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>{stages[slug]}</span>
       </li>;
     })}
   </ol>;
