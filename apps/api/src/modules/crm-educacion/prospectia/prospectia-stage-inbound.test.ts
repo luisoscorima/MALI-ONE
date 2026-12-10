@@ -33,6 +33,17 @@ describe('etapa Prospectia → ONE', () => {
     assert.deepEqual(patches, [['opp-1', { stageSlug: 'interesado' }, { actorEmail: 'Prospectia (asesor asignado: asesor@mali.pe)', isCoordinator: true }]]);
   });
 
+  it('revisión periódica: gana el mayor rango; el webhook aplica aunque baje', async () => {
+    const periodic = setup([opp({ stageSlug: 'interesado' })], 'Contactado');
+    assert.equal((await periodic.service.applyConversation(5, { highestWins: true })).reason, 'menor_rango');
+    assert.equal(periodic.patches.length, 0);
+    assert.equal(periodic.requeued.length, 1);
+    const live = setup([opp({ stageSlug: 'interesado' })], 'Contactado');
+    assert.equal((await live.service.applyConversation(5)).applied, true);
+    const higher = setup([opp({ stageSlug: 'contactado' })], 'Interesado');
+    assert.equal((await higher.service.applyConversation(5, { highestWins: true })).applied, true);
+  });
+
   it('si ONE rechaza la etapa, reenvía la suya a Prospectia', async () => {
     const { service, requeued } = setup([opp()], 'Venta exitosa', async () => {
       throw new BadRequestException('Caja debe confirmar el pago para cerrar la venta');

@@ -198,6 +198,18 @@ export class CrmEducacionInternalController {
     return { ...ingested, apply: applied };
   }
 
+  /** Vincula el mismo lead en ONE y WA (pares claros) y concilia su etapa. Sin apply=1 solo devuelve el plan. */
+  @Public()
+  @Post('reconcile/wa-links')
+  linkWaCycles(
+    @Query('apply') apply: string | undefined,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    return this.waStageSync.linkWaCycles(apply === '1');
+  }
+
   /** Conciliación única de etapas ONE ↔ WA. Sin apply=1 solo devuelve el plan. */
   @Public()
   @Post('reconcile/wa-stages')

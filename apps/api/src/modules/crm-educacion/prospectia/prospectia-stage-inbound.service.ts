@@ -2,7 +2,7 @@ import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { isBackgroundProcess } from '../../../core/process-role';
 import { PrismaService } from '../../../core/prisma/prisma.service';
-import { educacionStageFromLabel, normalizeEducacionStage } from '../educacion-stages';
+import { EDUCACION_OPEN_STAGES, educacionStageFromLabel, normalizeEducacionStage } from '../educacion-stages';
 import { EducacionOpportunityService } from './educacion-opportunity.service';
 import { PROSPECTIA_STAGE_ATTRIBUTE, ProspectiaClientService, prospectiaOnlyConversationIds } from './prospectia-client.service';
 
@@ -26,7 +26,11 @@ export class ProspectiaStageInboundService {
     return process.env.PROSPECTIA_STAGE_SYNC_ENABLED === '1' && this.prospectia.enabled;
   }
 
-  async applyConversation(conversationId: number) {
+  /**
+   * highestWins (revisión periódica): ante etapas distintas gana la de mayor rango; si Prospectia
+   * va por debajo, ONE le reenvía la suya. El webhook (cambio deliberado) aplica aunque baje.
+   */
+  async applyConversation(conversationId: number, opts: { highestWins?: boolean } = {}) {
     const only = prospectiaOnlyConversationIds();
     if (only && !only.includes(conversationId)) return { skipped: true, reason: 'fuera_de_prueba' };
     const bound = await this.prisma.educacionOpportunity.findMany({
@@ -46,8 +50,12 @@ export class ProspectiaStageInboundService {
     if (conversation.meta?.sender?.id !== Number(opp.externalId)) return { skipped: true, reason: 'contacto_distinto' };
     const stage = educacionStageFromLabel(conversation.custom_attributes?.[PROSPECTIA_STAGE_ATTRIBUTE]);
     if (!stage) return { skipped: true, reason: 'sin_etapa' };
-    if (stage === normalizeEducacionStage((opp.closedAt && opp.closeReason) || opp.stageSlug)) {
-      return { skipped: true, reason: 'sin_cambio' };
+    const current = normalizeEducacionStage((opp.closedAt && opp.closeReason) || opp.stageSlug);
+    if (stage === current) return { skipped: true, reason: 'sin_cambio' };
+    const order = EDUCACION_OPEN_STAGES as readonly string[];
+    if (opts.highestWins && order.includes(stage) && order.includes(current) && order.indexOf(stage) < order.indexOf(current)) {
+      await this.requeue(opp.id);
+      return { skipped: true, reason: 'menor_rango' };
     }
     try {
       await this.opportunities.patchCommercial(opp.id, { stageSlug: stage }, {
@@ -59,13 +67,18 @@ export class ProspectiaStageInboundService {
       return { applied: true, stage };
     } catch (error) {
       if (!(error instanceof HttpException)) throw error;
-      await this.prisma.educacionProspectiaStageSync.upsert({
-        where: { opportunityId: opp.id },
-        create: { opportunityId: opp.id },
-        update: { revision: { increment: 1 }, attempts: 0, nextAttemptAt: new Date(), lastError: null },
-      });
+      await this.requeue(opp.id);
       return { skipped: true, reason: 'rechazada', message: error.message };
     }
+  }
+
+  /** ONE reenvía su etapa a Prospectia. */
+  private requeue(opportunityId: string) {
+    return this.prisma.educacionProspectiaStageSync.upsert({
+      where: { opportunityId },
+      create: { opportunityId },
+      update: { revision: { increment: 1 }, attempts: 0, nextAttemptAt: new Date(), lastError: null },
+    });
   }
 
   /** Respaldo del webhook: recorre por tandas los ciclos abiertos vinculados. */
@@ -86,7 +99,7 @@ export class ProspectiaStageInboundService {
       });
       this.cursor = rows.length < 25 ? '' : rows[rows.length - 1].id;
       for (const row of rows) {
-        await this.applyConversation(row.prospectiaConversationId!).catch(error =>
+        await this.applyConversation(row.prospectiaConversationId!, { highestWins: true }).catch(error =>
           this.logger.warn(`Etapa Prospectia → ONE (${row.id}): ${error instanceof Error ? error.message : String(error)}`));
       }
     } finally {

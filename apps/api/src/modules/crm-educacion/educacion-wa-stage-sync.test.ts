@@ -1,8 +1,45 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EducacionWaStageSyncService, reconcileWinner, waStageFor } from './educacion-wa-stage-sync.service';
+import { EducacionWaStageSyncService, WA_LINK_KEYS, planWaLinks, reconcileWinner, waStageFor } from './educacion-wa-stage-sync.service';
 
 describe('sincronización de etapa ONE → mali-whatsapp', () => {
+  it('vincula solo pares claros: mismo teléfono, uno en cada lado y misma categoría', () => {
+    const plan = planWaLinks(
+      [
+        { id: 'a', phone: '+51 951 653 205', category: 'ep' },
+        { id: 'b', phone: '999111222', category: 'ca' },
+        { id: 'c', phone: '988777666', category: 'ca' },
+        { id: 'd', phone: '988777666', category: 'ca' },
+        { id: 'e', phone: null, category: 'ca' },
+      ],
+      [
+        { id: 1, phone: '951653205', category: 'ep' },
+        { id: 2, phone: '51999111222', category: 'ep' },
+        { id: 3, phone: '988777666', category: 'ca' },
+        { id: 4, phone: '900000000', category: 'ca' },
+      ],
+      WA_LINK_KEYS.telefono,
+    );
+    assert.deepEqual(plan.links.map(({ one, wa }) => [one.id, wa.id]), [['a', 1]]);
+    assert.equal(plan.differentCategory, 1);
+    assert.deepEqual(plan.ambiguous.map(group => [group.one.map(r => r.id), group.wa.map(r => r.id)]), [[['c', 'd'], [3]]]);
+  });
+
+  it('@username y correo se normalizan; un username inválido no vincula', () => {
+    const byUser = planWaLinks(
+      [{ id: 'a', username: '@Ana.Arte', category: 'ca' }, { id: 'b', username: 'x', category: 'ca' }],
+      [{ id: 1, username: 'ana.arte', category: 'ca' }, { id: 2, username: 'x', category: 'ca' }],
+      WA_LINK_KEYS.username,
+    );
+    assert.deepEqual(byUser.links.map(({ one, wa }) => [one.id, wa.id]), [['a', 1]]);
+    const byEmail = planWaLinks(
+      [{ id: 'a', email: ' Ana@Mail.com ', category: 'ep' }],
+      [{ id: 1, email: 'ana@mail.com', category: 'ep' }],
+      WA_LINK_KEYS.correo,
+    );
+    assert.equal(byEmail.links.length, 1);
+  });
+
   it('conciliación: gana la etapa más avanzada; Pago reportado nunca se toma de WA', () => {
     assert.equal(reconcileWinner('evaluando', 'por_contactar'), 'one');
     assert.equal(reconcileWinner('por_contactar', 'interesado'), 'wa');

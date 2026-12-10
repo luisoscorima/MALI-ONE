@@ -986,6 +986,9 @@ export interface WaEducationQueueCycle {
   advisor_name: string | null;
   name: string | null;
   last_name: string | null;
+  phone?: string | null;
+  wa_username?: string | null;
+  email?: string | null;
   stage_slug: string;
   source_label: string | null;
   channel: string | null;

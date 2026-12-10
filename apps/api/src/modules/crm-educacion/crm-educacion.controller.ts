@@ -34,6 +34,7 @@ import {
 import { EducacionShiftService } from './educacion-shift.service';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
+import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { commercialStagesCatalog } from './educacion-stages';
 import {
   educacionActorEmail,
@@ -41,6 +42,11 @@ import {
   isEducacionCoordinator,
   type EducacionAuthUser,
 } from './educacion-access';
+
+class WaLinkBody {
+  @IsString() @MaxLength(64) opportunity_id!: string;
+  @Type(() => Number) @IsInt() @Min(1) wa_cycle_id!: number;
+}
 
 class ListContactsQuery {
   @IsOptional() @IsIn([...EDUCATION_CATEGORY_SCOPES]) categoria?: string;
@@ -353,7 +359,32 @@ export class CrmEducacionController {
     private readonly shifts: EducacionShiftService,
     private readonly paymentFlow: EducacionPaymentFlowService,
     private readonly channelApply: EducacionChannelApplyService,
+    private readonly waStageSync: EducacionWaStageSyncService,
   ) {}
+
+  // ─── Vinculación ONE ↔ mali-whatsapp que requiere confirmación (coordinador) ───
+
+  private coordinatorEmail(req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!isEducacionCoordinator(user)) throw new ForbiddenException('Solo coordinación revisa vínculos');
+    return educacionActorEmail(user);
+  }
+
+  @Get('wa-links/review')
+  waLinkReview(@Req() req: Request) {
+    this.coordinatorEmail(req);
+    return this.waStageSync.linkReview();
+  }
+
+  @Post('wa-links')
+  confirmWaLink(@Body() body: WaLinkBody, @Req() req: Request) {
+    return this.waStageSync.confirmLink(body.opportunity_id, body.wa_cycle_id, this.coordinatorEmail(req));
+  }
+
+  @Post('wa-links/dismiss')
+  dismissWaLink(@Body() body: WaLinkBody, @Req() req: Request) {
+    return this.waStageSync.dismissLink(body.opportunity_id, body.wa_cycle_id, this.coordinatorEmail(req));
+  }
 
   @Get('contacts')
   contacts(@Query() query: ListContactsQuery) {

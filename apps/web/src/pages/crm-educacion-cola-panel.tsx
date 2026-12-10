@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
@@ -24,7 +24,7 @@ const dates = new Intl.DateTimeFormat('es-PE', {
   timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short',
 });
 
-const stages: Record<string, string> = {
+export const stages: Record<string, string> = {
   por_contactar: 'Por contactar', contactado: 'Contactado', evaluando: 'Evaluando',
   interesado: 'Interesado', promesa_de_compra: 'Promesa de compra', pago_reportado: 'Pago reportado',
   venta_exitosa: 'Venta exitosa', no_interesado: 'No interesado', sin_respuesta: 'Sin respuesta',
@@ -105,6 +105,8 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
   const [advisorError, setAdvisorError] = useState(false);
   const [refreshDirectory, setRefreshDirectory] = useState(0);
   const email = user?.email.toLowerCase() ?? '';
+  const viewAsKey = `crm-educacion:ver-como:${email}`;
+  const restoredViewAs = useRef(false);
   const viewAsOptions: [string, string][] = (advisors ?? []).map(item => [item.email, item.name]);
   if (advisor && !viewAsOptions.some(([id]) => id === advisor)) viewAsOptions.unshift([advisor, advisor]);
 
@@ -113,17 +115,30 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
     void api.listCrmEducationAdvisors().then(data => {
       if (!cancelled) {
         setAdvisors(data);
-        setAdvisor(current => current || email);
+        restoreViewAs();
         setAdvisorError(false);
       }
     }).catch(() => {
       if (!cancelled) {
         setAdvisorError(true);
-        setAdvisor(current => current || email);
+        restoreViewAs();
       }
     });
     return () => { cancelled = true; };
   }, [email, refreshDirectory]);
+
+  // «Ver como» se conserva por usuario en este navegador.
+  function restoreViewAs() {
+    if (restoredViewAs.current || !email) return setAdvisor(current => current || email);
+    restoredViewAs.current = true;
+    const saved = localStorage.getItem(viewAsKey);
+    if (saved === TEAM) {
+      setAdvisor(current => current || email);
+      openMode('team');
+    } else {
+      setAdvisor(current => current || saved || email);
+    }
+  }
 
   function openMode(next: Mode) {
     setMode(next);
@@ -141,6 +156,7 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
         <Picker label="Ver como" value={mode === 'team' ? TEAM : advisor}
           options={[[TEAM, 'Coordinador · todo el equipo'], ...viewAsOptions]}
           onChange={value => {
+            localStorage.setItem(viewAsKey, value);
             if (value === TEAM) return openMode('team');
             setAdvisor(value);
             openMode('advisor');

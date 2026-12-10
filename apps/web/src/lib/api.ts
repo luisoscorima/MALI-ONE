@@ -398,6 +398,12 @@ type EducacionDistritoDto = {
   sedes: number;
 };
 
+/** Un lado (ONE o mali-whatsapp) de un posible vínculo del mismo lead. */
+export type WaLinkSide = {
+  name: string | null; phone: string | null; email: string | null; username: string | null;
+  category: string; stage: string; advisor_email: string | null;
+};
+
 export const api = {
   getMalichimpStats: (signal?: AbortSignal) =>
     request<import('@mali-one/shared').MalichimpStatsDto>('/api/malichimp/stats', { signal }),
@@ -1085,6 +1091,14 @@ export const api = {
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
+  listCrmEducationWaLinkReview: () => request<Array<{
+    reason: 'correo' | 'telefono_varios' | 'username_varios';
+    one: WaLinkSide & { id: string }; wa: WaLinkSide & { id: number };
+  }>>('/api/crm-educacion/wa-links/review'),
+  confirmCrmEducationWaLink: (body: { opportunity_id: string; wa_cycle_id: number }) =>
+    request('/api/crm-educacion/wa-links', { method: 'POST', body: JSON.stringify(body) }),
+  dismissCrmEducationWaLink: (body: { opportunity_id: string; wa_cycle_id: number }) =>
+    request('/api/crm-educacion/wa-links/dismiss', { method: 'POST', body: JSON.stringify(body) }),
   listCrmEducationQueue: (params?: {
     categoria?: string; page?: number; limit?: number;
     view?: 'unassigned' | 'all_open' | 'all_cycles' | 'closed' | 'overdue' | 'my_pending' | 'my_cycles' | 'portfolio';
