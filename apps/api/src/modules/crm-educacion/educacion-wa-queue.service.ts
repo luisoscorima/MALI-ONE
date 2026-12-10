@@ -31,6 +31,12 @@ export class EducacionWaQueueService {
     }
   }
 
+  /** Un ciclo de WA cambió: la próxima lectura vuelve a pedir la cola (las lecturas simultáneas se agrupan). */
+  invalidate() {
+    this.expiresAt = 0;
+    this.retryAt = 0;
+  }
+
   read(): Promise<Snapshot> {
     if (this.last && Date.now() < this.expiresAt) return Promise.resolve({ rows: this.last, status: 'ok' });
     if (!this.client.configured || Date.now() < this.retryAt) return Promise.resolve(this.fallback());

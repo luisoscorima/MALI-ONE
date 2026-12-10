@@ -23,6 +23,7 @@ import { EducacionChannelApplyService } from './educacion-channel-apply.service'
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { EducacionSyncListenerService } from './educacion-sync-listener.service';
+import { EducacionLiveService } from './educacion-live.service';
 
 @Module({
   controllers: [CrmEducacionController, CrmEducacionInternalController, AnuraWebhookController, ProspectiaWebhookController],
@@ -37,6 +38,7 @@ import { EducacionSyncListenerService } from './educacion-sync-listener.service'
     EducacionWaQueueService,
     EducacionWaStageSyncService,
     EducacionSyncListenerService,
+    EducacionLiveService,
     EducacionShiftService,
     EducacionPaymentFlowService,
     EducacionChannelApplyService,

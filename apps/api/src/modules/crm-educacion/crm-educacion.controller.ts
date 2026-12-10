@@ -10,9 +10,14 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  Sse,
+  type MessageEvent,
 } from '@nestjs/common';
+import { interval, map, merge, type Observable } from 'rxjs';
 import { AppModule, type User } from '@prisma/client';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
+import { EducacionLiveService } from './educacion-live.service';
 import {
   IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested,
 } from 'class-validator';
@@ -360,7 +365,18 @@ export class CrmEducacionController {
     private readonly paymentFlow: EducacionPaymentFlowService,
     private readonly channelApply: EducacionChannelApplyService,
     private readonly waStageSync: EducacionWaStageSyncService,
+    private readonly live: EducacionLiveService,
   ) {}
+
+  /** Avisos en vivo para las pantallas abiertas: «one» o «wa» cuando algo cambió; «ping» mantiene viva la conexión. */
+  @Sse('events')
+  events(@Res({ passthrough: true }) res: Response): Observable<MessageEvent> {
+    res.setHeader('X-Accel-Buffering', 'no'); // nginx entrega cada aviso sin acumularlo
+    return merge(
+      this.live.changes.pipe(map(source => ({ data: source }))),
+      interval(25_000).pipe(map(() => ({ type: 'ping', data: '' }))),
+    );
+  }
 
   // ─── Vinculación ONE ↔ mali-whatsapp que requiere confirmación (coordinador) ───
 

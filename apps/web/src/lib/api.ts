@@ -1169,7 +1169,10 @@ export const api = {
       person: { name: string | null; last_name: string | null; phone: string | null };
       beneficiary: { name: string | null; last_name: string | null } | null;
       interest_course: string | null; interest_sede: string | null;
-      sale: { payment_status: string; balance: number } | null;
+      sale: {
+        payment_status: string; balance: number; status?: string; amount_agreed?: number;
+        amount_applied?: number; reported_txn_code?: string | null;
+      } | null;
       attempts: Array<{ id: string; kind: string; platform: string; created_at: string }>;
       activities: Array<{ id: string; channel: string; direction?: string | null; result: string; system: string | null; occurred_at: string; notes: string | null }>;
       captures?: Array<{ id: string; created_at: string; source: string; platform?: string }>;
@@ -1187,6 +1190,10 @@ export const api = {
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/first-contact`, {
     method: 'POST', body: JSON.stringify(body),
   }),
+  scheduleCrmEducationNextAction: (id: string, body: { next_action_type: string; next_action_at: string }) =>
+    request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/schedule-next-action`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
   reportCrmEducationPayment: (id: string, body: {
     transaction_code: string;
     amount_agreed?: number;
