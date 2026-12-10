@@ -13,6 +13,7 @@ import {
   type EducationLead, type EducationManagementCatalog, type EducationPaymentLink,
   type EducationSlaReport,
 } from '@/lib/api';
+import { ANURA_DISPOSITION_LABELS, label } from '@/lib/crm-educacion-labels';
 import {
   Badge, Button, DataTable, Dialog, DialogContent, DialogDescription, DialogFooter,
   DialogHeader, DialogTitle, DropdownMenu, DropdownMenuCheckboxItem,
@@ -2026,6 +2027,13 @@ function AnuraPhoneCell({
   );
 }
 
+/** Webhooks guardan { ...cdr } o { cdr: {...} } (ver fieldsFromPayload en la API). */
+function anuraDisposition(payload: unknown): string | null {
+  const raw = payload as { status?: unknown; disposition?: unknown; cdr?: { status?: unknown; disposition?: unknown } } | null;
+  const value = raw?.cdr?.status ?? raw?.cdr?.disposition ?? raw?.status ?? raw?.disposition;
+  return value == null ? null : String(value);
+}
+
 function AnuraCallDetail({ row }: { row: AnuraActivityRow }) {
   const payloadText = row.payload == null
     ? null
@@ -2064,6 +2072,10 @@ function AnuraCallDetail({ row }: { row: AnuraActivityRow }) {
         <div>
           <div className="text-xs font-medium text-muted-foreground">CDR / externalRef</div>
           <div className="mt-0.5 break-all font-mono text-xs">{row.externalRef || '—'}</div>
+        </div>
+        <div>
+          <div className="text-xs font-medium text-muted-foreground">Estado Anura</div>
+          <div className="mt-0.5">{label(ANURA_DISPOSITION_LABELS, anuraDisposition(row.payload)) || '—'}</div>
         </div>
         <div>
           <div className="text-xs font-medium text-muted-foreground">Notas</div>
@@ -2354,7 +2366,7 @@ function ActivityPanel() {
           <Select value={result} onValueChange={setResult}>
             <SelectTrigger><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="attempted">Intentado</SelectItem>
+              <SelectItem value="attempted">Intento sin contacto</SelectItem>
               <SelectItem value="reached">Contacto efectivo</SelectItem>
               <SelectItem value="no_answer">No contesta</SelectItem>
               <SelectItem value="left_voicemail">Buzón</SelectItem>

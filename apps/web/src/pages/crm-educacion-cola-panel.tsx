@@ -1,12 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import {
-  Activity, ArrowLeft, ArrowRight, CalendarClock, Check, ChevronRight, CircleAlert, ClipboardList, ExternalLink,
-  Layers3, ListChecks, MessageCircle, Phone, Search, SlidersHorizontal, UserRound, UserRoundPlus, Wallet,
+  Activity, ArrowLeft, ArrowRight, Check, ChevronRight, ClipboardList, ExternalLink,
+  Layers3, MessageCircle, Phone, Search, SlidersHorizontal, UserRound, UserRoundPlus, Wallet,
 } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
 import { api, type EducationCategoryScope } from '@/lib/api';
+import { CALL_RESULT_LABELS } from '@/lib/crm-educacion-labels';
 import {
   Badge, Button, Card, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, DialogTrigger, Input, Label, Pagination, Popover, PopoverContent, PopoverTrigger,
@@ -48,10 +49,7 @@ const editableStages = [
   'por_contactar', 'contactado', 'evaluando', 'interesado', 'promesa_de_compra',
   'no_interesado', 'sin_respuesta', 'inactividad',
 ];
-const callStatuses: Record<string, string> = {
-  reached: 'Contestó', no_answer: 'No contestó', attempted: 'No se completó',
-  left_voicemail: 'Buzón de voz', bounced: 'Rebotó',
-};
+const callStatuses = CALL_RESULT_LABELS;
 const TEAM = '__team__';
 /** Canal de origen (por dónde llegó) según EducacionOpportunity.channel. */
 const originLabels: Record<string, string> = {
@@ -68,63 +66,36 @@ function trace(origin: 'one' | 'wa' | undefined, channel?: string | null) {
 const activityLabels: Record<string, string> = { call: 'Llamada', whatsapp: 'WhatsApp', email: 'Correo', observation: 'Observación' };
 const activityResults: Record<string, string> = {
   attempted: 'Intento registrado', reached: 'Contacto efectivo', no_answer: 'Sin respuesta',
-  left_voicemail: 'Buzón de voz', bounced: 'Mensaje rechazado',
+  left_voicemail: 'Buzón de voz', bounced: 'Mensaje rechazado', other: 'Otro',
 };
 type ListTab = {
   id: string; label: string; params: QueueParams;
   kpi?: { label: string; note: string; icon: typeof Layers3; tone: string };
 };
 const kpiTones = {
-  open: 'bg-primary/10 text-primary', late: 'bg-destructive/10 text-destructive', other: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+  open: 'bg-primary/10 text-primary', done: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400', other: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
 };
 /** Pestañas por prioridad sobre las vistas que ya ofrece la cola. */
 const listTabs: Record<Exclude<View, 'shifts' | 'management'>, ListTab[]> = {
   cycles: [
     { id: 'open', label: 'Activos', params: { view: 'portfolio', cycleState: 'open' },
       kpi: { label: 'Mis ciclos abiertos', note: 'En seguimiento', icon: Layers3, tone: kpiTones.open } },
-    { id: 'overdue', label: 'Vencidos', params: { view: 'my_pending', task: 'overdue' },
-      kpi: { label: 'Acciones vencidas', note: 'Requieren atención', icon: CircleAlert, tone: kpiTones.late } },
-    { id: 'pending', label: 'Con tarea', params: { view: 'portfolio', task: 'registered' },
-      kpi: { label: 'Con próxima acción', note: 'Tareas programadas', icon: ListChecks, tone: kpiTones.other } },
-    { id: 'closed', label: 'Cerrados', params: { view: 'portfolio', cycleState: 'closed' } },
+    { id: 'closed', label: 'Cerrados', params: { view: 'portfolio', cycleState: 'closed' },
+      kpi: { label: 'Cerrados', note: 'Venta o cierre', icon: Check, tone: kpiTones.done } },
     { id: 'all', label: 'Todos', params: { view: 'portfolio' } },
   ],
   queue: [
     { id: 'all_open', label: 'Activos', params: { view: 'all_open' },
       kpi: { label: 'Ciclos abiertos', note: 'En seguimiento', icon: Layers3, tone: kpiTones.open } },
-    { id: 'overdue', label: 'Vencidos', params: { view: 'overdue' },
-      kpi: { label: 'Acciones vencidas', note: 'Requieren atención', icon: CircleAlert, tone: kpiTones.late } },
     { id: 'unassigned', label: 'Sin asignar', params: { view: 'unassigned' },
       kpi: { label: 'Sin asignar', note: 'Pendientes de repartir', icon: UserRoundPlus, tone: kpiTones.other } },
-    { id: 'closed', label: 'Cerrados', params: { view: 'closed' } },
+    { id: 'closed', label: 'Cerrados', params: { view: 'closed' },
+      kpi: { label: 'Cerrados', note: 'Venta o cierre', icon: Check, tone: kpiTones.done } },
     { id: 'all_cycles', label: 'Todos', params: { view: 'all_cycles' } },
   ],
 };
 /** Recorrido principal del ciclo, para la barra de avance. */
 const mainStages = ['por_contactar', 'contactado', 'evaluando', 'interesado', 'promesa_de_compra', 'pago_reportado', 'venta_exitosa'];
-const nextActionLabels: Record<string, string> = {
-  primer_contacto: 'Primer contacto', reintento: 'Reintento', contacto_acordado: 'Contacto acordado',
-  consultar_pago: 'Consultar por el pago prometido', completar_ficha: 'Completar ficha para facturación', otro: 'Otro',
-};
-const limaDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' });
-const limaTime = new Intl.DateTimeFormat('es-PE', { timeZone: 'America/Lima', timeStyle: 'short' });
-type Due = { label: string; tone: 'late' | 'today' | 'muted' };
-
-function dueState(item: { next_action_at: string | null; closed_at: string | null }): Due {
-  if (item.closed_at) return { label: 'Cerrado', tone: 'muted' };
-  if (!item.next_action_at) return { label: 'Sin programar', tone: 'muted' };
-  const at = new Date(item.next_action_at);
-  if (at.getTime() <= Date.now()) return { label: 'Vencida', tone: 'late' };
-  if (limaDay.format(at) === limaDay.format(new Date())) return { label: `Hoy, ${limaTime.format(at)}`, tone: 'today' };
-  return { label: dates.format(at), tone: 'muted' };
-}
-
-function DueLabel({ due }: { due: Due }) {
-  const tone = due.tone === 'late' ? 'text-destructive' : due.tone === 'today' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground';
-  const Icon = due.tone === 'late' ? CircleAlert : CalendarClock;
-  return <span className={`inline-flex items-center gap-1 text-xs font-medium ${tone}`}><Icon className="size-3.5" aria-hidden="true" />{due.label}</span>;
-}
-
 /** Color por etapa: avance de frío a cálido, venta en verde; cierres sin venta apagados. [fondo y texto, punto] */
 const stageTones: Record<string, [string, string]> = {
   por_contactar: ['bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200', 'bg-slate-500'],
@@ -334,9 +305,6 @@ function CommercialStageLegend() {
             </dl>
           </section>)}
         </div>
-        <section className="grid gap-2 border-t pt-3">
-          <p className="text-muted-foreground">{catalog.next_action_note}</p>
-        </section>
       </>}
       <DialogFooter>
         <DialogClose asChild><Button type="button" variant="outline">Cerrar</Button></DialogClose>
@@ -490,7 +458,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     resetList();
   }
   return <div className="space-y-4">
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(12rem,1fr))]">
       {tabs.filter(item => item.kpi).map(item => {
         const Icon = item.kpi!.icon;
         return <button key={item.id} type="button" onClick={() => openTab(item.id)} aria-pressed={tab === item.id}
@@ -555,7 +523,6 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
           : loading ? <div className="p-4"><TableShellSkeleton rows={5} cols={2} density="compact" /></div>
             : queue?.items.length ? <ul className="divide-y">
               {queue.items.map(item => {
-                const due = dueState(item);
                 const selected = selection === item.id && !relatedRow;
                 return <li key={item.id}>
                   <button type="button" aria-current={selected ? 'true' : undefined}
@@ -569,10 +536,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
                       {view === 'queue' && <span className="block truncate text-xs text-muted-foreground">{advisorName(advisors, item.advisor_email)}</span>}
                       {view === 'cycles' && item.next_action_type && item.advisor_email?.toLowerCase() !== advisor && <Badge variant="outline" className="mt-1">En cobertura</Badge>}
                     </span>
-                    <span className="flex shrink-0 flex-col items-end gap-1">
-                      <StageBadge cycle={item} />
-                      <DueLabel due={due} />
-                    </span>
+                    <StageBadge cycle={item} />
                     <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   </button>
                 </li>;
@@ -719,7 +683,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const toast = useToast();
   const [tab, setTab] = useState('resumen');
   const [activityFilter, setActivityFilter] = useState<TimelineKind | 'todo'>('todo');
-  const [dialog, setDialog] = useState<'assign' | 'contact' | 'schedule' | null>(null);
+  const [dialog, setDialog] = useState<'assign' | 'contact' | null>(null);
   const [contactOpen, setContactOpen] = useState(false);
   const [detail, setDetail] = useState<Detail>();
   const [error, setError] = useState<string>();
@@ -730,8 +694,6 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const [observationDraft, setObservationDraft] = useState('');
   const [contactResult, setContactResult] = useState('conversation');
   const [channel, setChannel] = useState('whatsapp');
-  const [actionType, setActionType] = useState('reintento');
-  const [actionAt, setActionAt] = useState('');
   const [showPayment, setShowPayment] = useState(false);
   const [code, setCode] = useState('');
   const [amount, setAmount] = useState('');
@@ -814,8 +776,6 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
     }] : []),
   ].sort((a, b) => b.date.localeCompare(a.date));
   const traceInfo = trace(row.origin, detail?.channel ?? row.channel);
-  const due = dueState(cycle);
-  const actionOwner = detail?.next_action_owner_email || cycle.advisor_email;
 
   return <Card className="gap-0 py-0" aria-label={`Ficha de ${personName(cycle.person) || 'contacto sin nombre'}`}>
     <header className="space-y-4 border-b p-5">
@@ -880,35 +840,21 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             </div>}
           </section>
 
-          <section className="rounded-xl border border-primary/20 bg-primary/5 p-4" aria-label="Próxima acción">
+          <section className="space-y-3 rounded-xl border border-primary/20 bg-primary/5 p-4" aria-label="Observación">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 gap-3">
-                <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-card"><CalendarClock className="size-5 text-primary" aria-hidden="true" /></span>
+                <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-card"><ClipboardList className="size-5 text-primary" aria-hidden="true" /></span>
                 <div className="min-w-0">
-                  <p className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">Próxima acción <DueLabel due={due} /></p>
-                  <p className="font-semibold">{cycle.closed_at ? 'Ciclo cerrado'
-                    : cycle.next_action_type ? nextActionLabels[cycle.next_action_type] ?? cycle.next_action_type
-                      : 'Sin próxima acción programada'}</p>
-                  {!cycle.closed_at && <p className="text-sm text-muted-foreground">
-                    {[cycle.next_action_at && dates.format(new Date(cycle.next_action_at)), advisorName(advisors, actionOwner)].filter(Boolean).join(' · ')}
+                  <p className="text-xs font-medium text-muted-foreground">Observación</p>
+                  <p className={detail?.observation ? 'font-medium' : 'text-sm text-muted-foreground'}>{detail?.observation?.text || 'Sin observación en esta etapa.'}</p>
+                  {detail?.observation && <p className="text-xs text-muted-foreground">
+                    {advisorName(advisors, detail.observation.actor)} · {dates.format(new Date(detail.observation.date))}
                   </p>}
                 </div>
               </div>
-              {(canManage || canRegisterFirstContact) && <div className="flex flex-wrap gap-2">
-                {canRegisterFirstContact && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
-                  <Phone aria-hidden="true" /> Registrar contacto</Button>}
-                {canManage && <Button type="button" size="sm" onClick={() => setDialog('schedule')}>
-                  <CalendarClock aria-hidden="true" /> Programar seguimiento</Button>}
-              </div>}
+              {canRegisterFirstContact && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
+                <Phone aria-hidden="true" /> Registrar contacto</Button>}
             </div>
-          </section>
-
-          <section className="space-y-2">
-            <h4 className="font-semibold">Observación</h4>
-            <p className="text-sm">{detail?.observation?.text || 'Sin observación en esta etapa.'}</p>
-            {detail?.observation && <p className="text-xs text-muted-foreground">
-              {advisorName(advisors, detail.observation.actor)} · {dates.format(new Date(detail.observation.date))}
-            </p>}
             {canChangeStage && <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
               event.preventDefault();
               const text = observationDraft.trim();
@@ -921,9 +867,10 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
               {/* Texto libre por ahora; pasará a una lista cerrada por etapa. */}
               <Label className="grid flex-1 gap-1 text-xs text-muted-foreground">
                 Nueva observación
-                <Input value={observationDraft} maxLength={500} onChange={event => setObservationDraft(event.target.value)} />
+                <Input className="bg-card" value={observationDraft} maxLength={500} placeholder="Qué pasó o en qué quedó"
+                  onChange={event => setObservationDraft(event.target.value)} />
               </Label>
-              <Button type="submit" variant="outline" disabled={busy || !observationDraft.trim()}>Guardar observación</Button>
+              <Button type="submit" disabled={busy || !observationDraft.trim()}>Guardar</Button>
             </form>}
           </section>
 
@@ -1029,24 +976,6 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             )}>Registrar</Button>
           </DialogFooter>
         </>}
-        {dialog === 'schedule' && <form className="grid gap-4" onSubmit={event => {
-          event.preventDefault();
-          if (!actionAt) return;
-          void save(() => api.scheduleCrmEducationNextAction(row.id, {
-            next_action_type: actionType, next_action_at: new Date(actionAt).toISOString(),
-          }), 'Seguimiento programado.');
-        }}>
-          <DialogHeader><DialogTitle>Programar seguimiento</DialogTitle>
-            <DialogDescription>Qué hacer y cuándo. Queda a cargo del asesor del ciclo.</DialogDescription></DialogHeader>
-          <Picker label="Acción" options={Object.entries(nextActionLabels)} value={actionType} onChange={setActionType} />
-          <Label className="grid gap-1.5 text-xs text-muted-foreground">Fecha y hora
-            <Input type="datetime-local" required value={actionAt} onChange={event => setActionAt(event.target.value)} />
-          </Label>
-          <DialogFooter>
-            <DialogClose asChild><Button type="button" variant="outline">Cancelar</Button></DialogClose>
-            <Button type="submit" disabled={busy || !actionAt}>Programar</Button>
-          </DialogFooter>
-        </form>}
       </DialogContent>
     </Dialog>
   </Card>;

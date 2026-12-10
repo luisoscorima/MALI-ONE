@@ -4,6 +4,7 @@ import { CopyableValue } from '@/components/copyable-value';
 import { EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import { api, type EducationCategoryScope } from '@/lib/api';
+import { ACTIVITY_CHANNEL_LABELS, CALL_RESULT_LABELS, DIRECTION_LABELS, label } from '@/lib/crm-educacion-labels';
 import {
   Badge, Button, DataTable, Input, Label, Pagination, Select, SelectContent,
   SelectItem, SelectTrigger, SelectValue,
@@ -434,9 +435,9 @@ export function CrmEducacionBandejaPanel({
                           {ficha.timeline?.map((item) => (
                             <li key={item.id} className="rounded border border-border px-3 py-2 text-xs">
                               <div className="flex flex-wrap gap-2">
-                                <Badge variant="outline">{item.external_system || item.channel}</Badge>
-                                <span>{item.direction}</span>
-                                <span>{item.result}</span>
+                                <Badge variant="outline">{label(ACTIVITY_CHANNEL_LABELS, item.external_system || item.channel)}</Badge>
+                                <span>{label(DIRECTION_LABELS, item.direction)}</span>
+                                <span>{label(CALL_RESULT_LABELS, item.result)}</span>
                                 <span className="text-muted-foreground">{formatWhen(item.occurred_at)}</span>
                               </div>
                               {item.notes ? <p className="mt-1 text-muted-foreground">{item.notes}</p> : null}

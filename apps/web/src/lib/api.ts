@@ -1190,10 +1190,6 @@ export const api = {
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/first-contact`, {
     method: 'POST', body: JSON.stringify(body),
   }),
-  scheduleCrmEducationNextAction: (id: string, body: { next_action_type: string; next_action_at: string }) =>
-    request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/schedule-next-action`, {
-      method: 'POST', body: JSON.stringify(body),
-    }),
   reportCrmEducationPayment: (id: string, body: {
     transaction_code: string;
     amount_agreed?: number;

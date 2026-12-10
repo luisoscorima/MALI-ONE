@@ -306,7 +306,7 @@ function resultPhrase(result: string): string {
   if (result === 'attempted') return 'no se completó';
   if (result === 'left_voicemail') return 'dejó buzón';
   if (result === 'bounced') return 'rebotó';
-  return result;
+  return 'otro resultado';
 }
 
 /** Ej.: "Juanita llamó a Pepito (+5193…) · contestó · 44 s" */

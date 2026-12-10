@@ -2,6 +2,9 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { isBackgroundProcess } from '../../core/process-role';
+import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
+import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import {
   limaDayKey,
   limaHm,
@@ -10,7 +13,8 @@ import {
 
 const PRESENCE_TTL_MS = 5 * 60_000;
 const SHIFT_RESERVE_MS = 15 * 60_000;
-const REASSIGN_ATTENTION_DAYS = 3;
+/** Días sin gestión (en ONE, mali-whatsapp o Prospectia) antes de reasignar el ciclo. */
+const REASSIGN_IDLE_DAYS = 3;
 const MAX_ATTEMPTS = 8;
 const EIGHTH_WAIT_MS = 24 * 60 * 60_000;
 const INACTIVITY_DAYS: Record<string, number> = { ca: 30, ep: 60 };
@@ -24,7 +28,11 @@ function parseHm(hm: string): number {
 export class EducacionShiftService {
   private readonly logger = new Logger(EducacionShiftService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly wa: WhatsappCrmClientService,
+    private readonly prospectia: ProspectiaClientService,
+  ) {}
 
   async upsertShift(input: {
     advisorEmail: string;
@@ -435,6 +443,7 @@ export class EducacionShiftService {
 
   @Cron('*/10 * * * *')
   async cronAutomations() {
+    if (!isBackgroundProcess()) return;
     try {
       await this.distributeShiftQueue();
       await this.applyReassignments();
@@ -446,7 +455,7 @@ export class EducacionShiftService {
 
   /**
    * Elige asesor para reasignación: turno + conectado + disponible,
-   * excluye titular actual. Prioridad: menos tareas vencidas; desempate rotación.
+   * excluye titular actual. Prioridad: menos ciclos abiertos; desempate rotación.
    * Sin elegibles → null (queda visible al coordinador).
    */
   async pickReassignmentCandidate(
@@ -460,17 +469,13 @@ export class EducacionShiftService {
     if (!candidates.length) return null;
 
     const now = at;
-    const overdueRows = await this.prisma.educacionOpportunity.groupBy({
+    const loadRows = await this.prisma.educacionOpportunity.groupBy({
       by: ['advisorEmail'],
-      where: {
-        closedAt: null,
-        advisorEmail: { in: candidates },
-        nextActionAt: { lte: now },
-      },
+      where: { closedAt: null, advisorEmail: { in: candidates } },
       _count: { _all: true },
     });
-    const overdueMap = new Map(
-      overdueRows.map((r) => [String(r.advisorEmail).toLowerCase(), r._count._all]),
+    const loadMap = new Map(
+      loadRows.map((r) => [String(r.advisorEmail).toLowerCase(), r._count._all]),
     );
 
     const recent = await this.prisma.educacionOwnershipChange.findMany({
@@ -492,8 +497,8 @@ export class EducacionShiftService {
     }
 
     const ranked = [...candidates].sort((a, b) => {
-      const overdueDiff = (overdueMap.get(a) ?? 0) - (overdueMap.get(b) ?? 0);
-      if (overdueDiff !== 0) return overdueDiff;
+      const loadDiff = (loadMap.get(a) ?? 0) - (loadMap.get(b) ?? 0);
+      if (loadDiff !== 0) return loadDiff;
       const rotDiff = (rotationMap.get(a) ?? 0) - (rotationMap.get(b) ?? 0);
       if (rotDiff !== 0) return rotDiff;
       return a.localeCompare(b);
@@ -539,23 +544,75 @@ export class EducacionShiftService {
     return onShift.length > 0;
   }
 
-  /** 3 días de atención con tarea vencida → reasignar. */
-  async applyReassignments(actorEmail = 'system@mali') {
-    const now = new Date();
-    const cutoff = new Date(now.getTime() - REASSIGN_ATTENTION_DAYS * 24 * 60 * 60_000);
-    const overdue = await this.prisma.educacionOpportunity.findMany({
+  /**
+   * 3 días sin gestión → reasignar. Gestión = cualquier actividad del ciclo en ONE salvo mensajes del cliente
+   * (incluye cambios de etapa desde WA, Prospectia y Anura), un cambio de asesor, o una respuesta del asesor
+   * en mali-whatsapp o Prospectia. `deadlineStartedAt` guarda la última gestión conocida (o una fecha pactada).
+   */
+  async applyReassignments(actorEmail = 'system@mali', now = new Date()) {
+    // Sin nadie de turno no se consulta a WA ni a Prospectia: no habría a quién pasar el ciclo.
+    if (!(await this.connectedOnShift(now)).length) return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
+    const cutoff = new Date(now.getTime() - REASSIGN_IDLE_DAYS * 24 * 60 * 60_000);
+    const stale = await this.prisma.educacionOpportunity.findMany({
       where: {
         closedAt: null,
-        nextActionAt: { lte: cutoff },
-        deadlineStartedAt: { lte: cutoff },
         advisorEmail: { not: null },
         commercialAuthority: 'one',
+        OR: [{ deadlineStartedAt: { lte: cutoff } }, { deadlineStartedAt: null, createdAt: { lte: cutoff } }],
       },
+      orderBy: [{ deadlineStartedAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }],
       take: 100,
+      select: {
+        id: true, advisorEmail: true, createdAt: true, deadlineStartedAt: true,
+        waCycleId: true, prospectiaConversationId: true,
+        activities: {
+          where: { NOT: { channel: 'whatsapp', direction: 'inbound' } },
+          orderBy: { occurredAt: 'desc' }, take: 1, select: { occurredAt: true },
+        },
+        ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
+      },
     });
+    if (!stale.length) return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
+
+    const waReplies = new Map<number, Date>();
+    const waIds = stale.flatMap(opp => opp.waCycleId != null ? [opp.waCycleId] : []);
+    if (waIds.length) {
+      if (!this.wa.configured) return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
+      try {
+        for (const row of await this.wa.fetchEducationCycleLastReplies(waIds)) waReplies.set(row.cycle_id, new Date(row.at));
+      } catch (err) {
+        this.logger.warn(`Reasignación en pausa, mali-whatsapp no respondió: ${err instanceof Error ? err.message : err}`);
+        return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
+      }
+    }
+    // undefined = Prospectia no respondió: ese ciclo no se toca en esta vuelta.
+    const prospectiaReplies = new Map<string, Date | null | undefined>();
+    const withConversation = stale.filter(opp => opp.prospectiaConversationId != null);
+    for (let offset = 0; offset < withConversation.length; offset += 5) {
+      await Promise.all(withConversation.slice(offset, offset + 5).map(async opp => {
+        const last = await this.prospectia.lastAgentMessage(opp.prospectiaConversationId!).catch(() => undefined);
+        prospectiaReplies.set(opp.id, last === undefined ? undefined : last?.at ?? null);
+      }));
+    }
+
     let reassigned = 0;
     let awaitingCoordinator = 0;
-    for (const opp of overdue) {
+    let refreshed = 0;
+    for (const opp of stale) {
+      if (opp.prospectiaConversationId != null && prospectiaReplies.get(opp.id) === undefined) continue;
+      const lastManaged = new Date(Math.max(...[
+        opp.deadlineStartedAt ?? opp.createdAt,
+        opp.activities[0]?.occurredAt,
+        opp.ownershipChanges[0]?.createdAt,
+        opp.waCycleId != null ? waReplies.get(opp.waCycleId) : undefined,
+        prospectiaReplies.get(opp.id),
+      ].flatMap(date => date ? [date.getTime()] : [])));
+      if (lastManaged > cutoff) {
+        // Hubo gestión: se guarda para no volver a consultarla hasta que pasen otros 3 días.
+        await this.prisma.educacionOpportunity.update({ where: { id: opp.id }, data: { deadlineStartedAt: lastManaged } });
+        refreshed += 1;
+        continue;
+      }
       const next = await this.pickReassignmentCandidate(opp.advisorEmail, now);
       if (!next) {
         // Sin elegibles: ciclo visible al coordinador; no forzar titular inválido.
@@ -579,13 +636,13 @@ export class EducacionShiftService {
             toEmail: next,
             actorEmail,
             source: 'reassign_sla',
-            reason: '3 días de atención con tarea vencida',
+            reason: `${REASSIGN_IDLE_DAYS} días sin gestión`,
           },
         });
       });
       reassigned += 1;
     }
-    return { reassigned, awaiting_coordinator: awaitingCoordinator };
+    return { reassigned, awaiting_coordinator: awaitingCoordinator, refreshed };
   }
 
   /**
