@@ -19,7 +19,16 @@ export class ProspectiaWebhookController {
     if (!expected.length || expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
       throw new UnauthorizedException('Token de webhook inválido');
     }
-    if (body?.event !== 'conversation_updated' || !this.inbound.enabled) return { ok: true, ignored: true };
+    if (!this.inbound.enabled) return { ok: true, ignored: true };
+    if (body?.event === 'message_created') {
+      const conversationId = Number((body.conversation as { id?: unknown } | undefined)?.id);
+      const messageId = Number(body.id);
+      if (!Number.isSafeInteger(conversationId) || !Number.isSafeInteger(messageId)) return { ok: true, ignored: true };
+      void this.inbound.applyMessage(conversationId, messageId).catch(error =>
+        this.logger.warn(`Mensaje Prospectia ${conversationId}/${messageId}: ${error instanceof Error ? error.message : String(error)}`));
+      return { ok: true };
+    }
+    if (body?.event !== 'conversation_updated') return { ok: true, ignored: true };
     const changed = Array.isArray(body.changed_attributes) ? body.changed_attributes : null;
     const has = (key: string) => Boolean(changed?.some(item => item && typeof item === 'object' && key in item));
     const assigneeChanged = has('assignee_id');

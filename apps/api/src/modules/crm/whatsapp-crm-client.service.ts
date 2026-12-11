@@ -1022,4 +1022,9 @@ export interface WaEducationQueueCycle {
   close_reason: string | null;
   promise_at: string | null;
   requires_review: boolean;
+  /** Versiones anteriores de mali-whatsapp no los envían. */
+  last_interaction_at?: string | null;
+  unread?: boolean;
+  /** Asignación vigente del asesor. */
+  assigned_at?: string | null;
 }

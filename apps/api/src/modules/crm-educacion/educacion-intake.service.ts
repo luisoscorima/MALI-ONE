@@ -128,6 +128,10 @@ export class EducacionIntakeService {
               ...(input.interestCourse
                 ? { interestCourse: input.interestCourse.trim() }
                 : {}),
+              // Otro participante para el mismo curso = otro ciclo del mismo lead.
+              ...(beneficiaryPersonId
+                ? { OR: [{ beneficiaryPersonId }, { beneficiaryPersonId: null }] }
+                : {}),
             },
             orderBy: { createdAt: 'desc' },
             include: { person: true, beneficiary: true },

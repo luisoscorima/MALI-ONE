@@ -18,8 +18,9 @@ import { interval, map, merge, type Observable } from 'rxjs';
 import { AppModule, type User } from '@prisma/client';
 import type { Request, Response } from 'express';
 import { EducacionLiveService } from './educacion-live.service';
+import { EducacionLeadEntryService } from './educacion-lead-entry.service';
 import {
-  IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested,
+  ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { RequireModule } from '../../core/guards/module.decorator';
@@ -139,6 +140,7 @@ class PatchOpportunityBody {
   @IsOptional() @IsString() @MaxLength(200) interest_course?: string | null;
   @IsOptional() @IsBoolean() close?: boolean;
   @IsOptional() @IsString() @MaxLength(500) observation?: string;
+  @IsOptional() @IsDateString() observation_at?: string;
 }
 
 class CreateOneOpportunityBody {
@@ -152,6 +154,31 @@ class CreateOneOpportunityBody {
   @IsOptional() @IsEmail() advisor_email?: string;
   @IsOptional() @IsString() @MaxLength(120) source_label?: string;
   @IsOptional() @IsString() @MaxLength(64) stage_slug?: string;
+}
+
+class AddLeadBody {
+  @IsString() @MaxLength(32) phone!: string;
+  @IsOptional() @IsString() @MaxLength(150) name?: string;
+  @IsOptional() @IsString() @MaxLength(150) last_name?: string;
+  @IsOptional() @IsEmail() @MaxLength(255) email?: string;
+  @IsIn(['ca', 'ep', 'general']) category!: 'ca' | 'ep' | 'general';
+  @IsOptional() @IsString() @MaxLength(200) course?: string;
+  @IsOptional() @IsString() @MaxLength(200) sede?: string;
+  @IsIn(['llamada', 'mali_whatsapp', 'prospectia', 'manual']) channel!: 'llamada' | 'mali_whatsapp' | 'prospectia' | 'manual';
+}
+
+class ImportLeadRow {
+  @IsOptional() @IsString() @MaxLength(32) phone?: string;
+  @IsOptional() @IsString() @MaxLength(150) name?: string;
+  @IsOptional() @IsString() @MaxLength(150) last_name?: string;
+  @IsOptional() @IsString() @MaxLength(255) email?: string;
+  @IsOptional() @IsString() @MaxLength(20) category?: string;
+  @IsOptional() @IsString() @MaxLength(200) course?: string;
+  @IsOptional() @IsString() @MaxLength(200) sede?: string;
+}
+
+class ImportLeadsBody {
+  @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => ImportLeadRow) rows!: ImportLeadRow[];
 }
 
 class ManualLeadBody {
@@ -366,7 +393,30 @@ export class CrmEducacionController {
     private readonly channelApply: EducacionChannelApplyService,
     private readonly waStageSync: EducacionWaStageSyncService,
     private readonly live: EducacionLiveService,
+    private readonly leadEntry: EducacionLeadEntryService,
   ) {}
+
+  /** ¿El número ya existe en ONE? Devuelve la persona y sus ciclos abiertos. */
+  @Get('leads/lookup')
+  lookupLead(@Query('phone') phone = '') {
+    return this.leadEntry.lookup(phone.slice(0, 32));
+  }
+
+  /** Asesor añade un lead: si existe, registra el toque; si no, lo crea a su nombre. */
+  @Post('leads/add')
+  addLead(@Body() body: AddLeadBody, @Req() req: Request) {
+    return this.leadEntry.add({
+      phone: body.phone, name: body.name, lastName: body.last_name, email: body.email, category: body.category,
+      course: body.course, sede: body.sede, channel: body.channel,
+    }, educacionActorEmail(req.user as EducacionAuthUser));
+  }
+
+  /** Coordinador importa una plantilla: los números que ya existen se ignoran; los nuevos quedan para repartir. */
+  @Post('leads/import')
+  importLeads(@Body() body: ImportLeadsBody, @Req() req: Request) {
+    if (!isEducacionCoordinator(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación importa leads');
+    return this.leadEntry.import(body.rows);
+  }
 
   /** Avisos en vivo para las pantallas abiertas: «one» o «wa» cuando algo cambió; «ping» mantiene viva la conexión. */
   @Sse('events')
@@ -528,6 +578,7 @@ export class CrmEducacionController {
       interestCourse: body.interest_course,
       close: body.close,
       observation: body.observation,
+      observationAt: body.observation_at ? new Date(body.observation_at) : undefined,
     }, {
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
@@ -739,9 +790,21 @@ export class CrmEducacionController {
     @Query('system') system?: string,
     @Query('origin') origin?: string,
     @Query('interaction') interaction?: string,
+    @Query('bucket') bucket?: string,
+    @Query('stage') stage?: string,
+    @Query('course') course?: string,
+    @Query('sede') sede?: string,
+    @Query('sort') sort?: string,
+    @Query('order') order?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
     @Req() req?: Request,
   ) {
-    const allowed = ['unassigned', 'all_open', 'all_cycles', 'closed', 'overdue', 'my_pending', 'my_cycles', 'portfolio'] as const;
+    const date = (value?: string) => {
+      const parsed = value ? new Date(value) : null;
+      return parsed && !Number.isNaN(parsed.getTime()) ? parsed : undefined;
+    };
+    const allowed = ['unassigned', 'all_open', 'all_cycles', 'closed', 'overdue', 'to_reassign', 'my_pending', 'my_cycles', 'portfolio'] as const;
     const selected = (allowed as readonly string[]).includes(String(view ?? ''))
       ? (view as (typeof allowed)[number])
       : 'unassigned';
@@ -763,7 +826,21 @@ export class CrmEducacionController {
         ? interaction as EducacionInteraction : undefined,
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
+      bucket: bucket === 'pending' || bucket === 'active' || bucket === 'closed' ? bucket : undefined,
+      stage: stage?.trim().slice(0, 64) || undefined,
+      course: course?.trim().slice(0, 200) || undefined,
+      sede: sede?.trim().slice(0, 200) || undefined,
+      sort: sort === 'created' ? 'created' : 'last_contact',
+      order: order === 'asc' ? 'asc' : 'desc',
+      from: date(from),
+      to: date(to),
     });
+  }
+
+  /** Valores para los filtros de curso y sede (los que existen en los ciclos). */
+  @Get('queue/filter-options')
+  queueFilterOptions() {
+    return this.cycleService.queueFilterOptions();
   }
 
   @Get('queue/advisors')
@@ -1021,8 +1098,7 @@ export class CrmEducacionController {
   @Post('automations/run')
   runAutomations() {
     return Promise.all([
-      this.shifts.applyReassignments(),
       this.shifts.applyAutoCloses(),
-    ]).then(([reassign, closes]) => ({ reassign, closes }));
+    ]).then(([closes]) => ({ closes }));
   }
 }

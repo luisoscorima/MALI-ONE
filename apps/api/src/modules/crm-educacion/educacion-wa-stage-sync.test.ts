@@ -79,7 +79,7 @@ describe('sincronización de etapa ONE → mali-whatsapp', () => {
       },
       setEducationCycleAssignee: async (...args: unknown[]) => { calls.push(['asesor', ...args]); },
     };
-    const service = new EducacionWaStageSyncService(prisma as never, wa as never, {} as never, {} as never);
+    const service = new EducacionWaStageSyncService(prisma as never, wa as never, {} as never);
     await service.publish('opp-1');
     assert.deepEqual(calls, [[7, 'interesado', 'asesor@mali.pe'], ['asesor', 7, 'titular@mali.pe']]);
     assert.deepEqual(writes, [['delete', { where: { opportunityId: 'opp-1', revision: 2 } }]]);
@@ -89,26 +89,17 @@ describe('sincronización de etapa ONE → mali-whatsapp', () => {
     assert.equal(writes[0][0], 'retry');
   });
 
-  it('asesores: completa el lado vacío y en conflicto gana el último mensaje (WA o Prospectia)', async () => {
+  it('asesores: completa el lado vacío y en conflicto conserva el de ONE (solo el coordinador transfiere)', async () => {
     const opps = [
-      { id: 'vacio-wa', waCycleId: 1, advisorEmail: 'a@mali.pe', prospectiaConversationId: null },
-      { id: 'vacio-one', waCycleId: 2, advisorEmail: null, prospectiaConversationId: null },
-      { id: 'gana-wa', waCycleId: 3, advisorEmail: 'a@mali.pe', prospectiaConversationId: 30 },
-      { id: 'gana-prospectia', waCycleId: 4, advisorEmail: 'a@mali.pe', prospectiaConversationId: 40 },
-      { id: 'sin-mensajes', waCycleId: 5, advisorEmail: 'a@mali.pe', prospectiaConversationId: null },
-      { id: 'igual', waCycleId: 6, advisorEmail: 'A@mali.pe', prospectiaConversationId: null },
+      { id: 'vacio-wa', waCycleId: 1, advisorEmail: 'a@mali.pe' },
+      { id: 'vacio-one', waCycleId: 2, advisorEmail: null },
+      { id: 'conflicto', waCycleId: 3, advisorEmail: 'a@mali.pe' },
+      { id: 'igual', waCycleId: 6, advisorEmail: 'A@mali.pe' },
     ];
     const cycle = (id: number, advisor: string | null) => ({ id, advisor_email: advisor, closed_at: null });
     const waQueue = { read: async () => ({ status: 'ok', rows: [
-      cycle(1, null), cycle(2, 'b@mali.pe'), cycle(3, 'b@mali.pe'), cycle(4, 'b@mali.pe'), cycle(5, 'b@mali.pe'), cycle(6, 'a@mali.pe'),
+      cycle(1, null), cycle(2, 'b@mali.pe'), cycle(3, 'b@mali.pe'), cycle(6, 'a@mali.pe'),
     ] }) };
-    const wa = { fetchEducationCycleLastReplies: async () => [
-      { cycle_id: 3, email: 'b@mali.pe', at: '2026-12-10T12:00:00Z' },
-      { cycle_id: 4, email: 'b@mali.pe', at: '2026-12-10T12:00:00Z' },
-    ] };
-    const prospectia = { lastAgentMessage: async (id: number) => id === 30
-      ? { email: 'a@mali.pe', at: new Date('2026-12-10T11:00:00Z') }
-      : { email: 'c@mali.pe', at: new Date('2026-12-10T13:00:00Z') } };
     const requeued: string[] = [];
     const owners: Array<Record<string, unknown>> = [];
     const prisma = {
@@ -117,19 +108,12 @@ describe('sincronización de etapa ONE → mali-whatsapp', () => {
       educacionOwnershipChange: { create: async ({ data }: { data: Record<string, unknown> }) => { owners.push(data); } },
       $transaction: (ops: Promise<unknown>[]) => Promise.all(ops),
     };
-    const service = new EducacionWaStageSyncService(prisma as never, wa as never, waQueue as never, prospectia as never);
+    const service = new EducacionWaStageSyncService(prisma as never, {} as never, waQueue as never);
     const plan = await service.reconcileAdvisors(false);
-    assert.deepEqual(plan, {
-      applied: false, compared: 6, same: 1, to_wa: 1, to_one: 1,
-      conflict_wa_advisor: 1, conflict_one_advisor: 0, conflict_other_advisor: 1, conflict_without_messages: 1,
-    });
+    assert.deepEqual(plan, { applied: false, compared: 4, same: 1, to_wa: 1, to_one: 1, conflict_kept_one: 1 });
     assert.equal(requeued.length + owners.length, 0);
     await service.reconcileAdvisors(true);
-    assert.deepEqual(requeued, ['vacio-wa']);
-    assert.deepEqual(owners.map(row => [row.opportunityId, row.toEmail, row.source]), [
-      ['vacio-one', 'b@mali.pe', 'mali_whatsapp'],
-      ['gana-wa', 'b@mali.pe', 'conciliacion'],
-      ['gana-prospectia', 'c@mali.pe', 'conciliacion'],
-    ]);
+    assert.deepEqual(requeued, ['vacio-wa', 'conflicto']);
+    assert.deepEqual(owners.map(row => [row.opportunityId, row.toEmail, row.source]), [['vacio-one', 'b@mali.pe', 'mali_whatsapp']]);
   });
 });

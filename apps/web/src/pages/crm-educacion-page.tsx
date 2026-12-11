@@ -1335,7 +1335,7 @@ export function CrmEducacionPage() {
         />
       </TabsContent>
       <TabsContent value="cola" className="space-y-4">
-        <CrmEducacionColaPanel categoria={categoria} onAssociatePayment={setPaymentDialogCycle}
+        <CrmEducacionColaPanel categoria={categoria} onAssociatePayment={setPaymentDialogCycle} onOpenLinks={() => setTab('links')}
           onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-4">
             <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
             {slaSummary}

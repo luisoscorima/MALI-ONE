@@ -10,17 +10,63 @@ guarda implementación, APIs y transición. Sus anexos de diseño y los [permiso
 propuestos](../crm-educacion-roles.md#permisos-propuestos-por-acción) son
 propuestas pendientes: no sustituyen ni adelantan esta ruta.
 
-**Estado:** funcionamiento objetivo a ratificar. La regla de lead nuevo proviene
-del usuario; X, definición de cliente e intereses simultáneos siguen abiertos.
+**Estado:** funcionamiento objetivo a ratificar. X, definición de cliente e
+intereses simultáneos quedaron cerrados el 11 de diciembre (ver abajo).
 No describe todo como implementado ni autoriza migraciones por sí solo.
+
+**Vocabulario.** El **lead** es la persona que nos consulta y agrupa todo lo
+suyo. Cada interés (un curso para un participante) es un **ciclo**, con su propia
+etapa. Un lead tiene un solo asesor para todos sus ciclos. En el resto de esta
+guía, «etapa» y «cierre» se refieren siempre al ciclo.
+
+**Decisiones del usuario (10 y 11 de diciembre de 2026):** ONE arbitra la etapa
+y el asesor que escriben las tres herramientas (§5); «Pago reportado» es el
+acuerdo de compra y «Venta exitosa» es la confirmación de Caja (§1, §4); solo
+el coordinador transfiere o reasigna un lead y cubrir un chat no lo transfiere
+(§4); la Observación reemplaza a la próxima gestión visible (§3).
+
+**Decisiones del 11 de diciembre de 2026 (segunda ronda):**
+
+- Nadie (Mali WhatsApp, Prospectia ni ONE) marca «Venta exitosa» a mano. Solo
+  llega después de «Pago reportado», que exige datos de los participantes y un
+  ID asociado, y la confirma Caja.
+- Etapas automáticas del ciclo:
+  - **Por contactar:** todavía no hubo ningún intento de nuestra parte.
+  - **Contactado:** el primer intento nuestro por cualquier canal (Mali WhatsApp,
+    Prospectia, Anura o un mensaje masivo). Una llamada no contestada también
+    cuenta. Que el cliente responda no lo pasa a Evaluando; eso es manual.
+  - **Sin respuesta:** 24 horas después del 8.º toque sin que el cliente responda.
+  - **Inactividad:** X días sin ningún mensaje ni gestión de ninguno de los dos
+    lados. X = 30 días en CA, 60 en EP y 30 en las demás líneas (por ejemplo, General).
+- **Toque:** un día con al menos un intento nuestro en un canal. Se cuenta uno
+  por canal y por día: 13 mensajes de Mali WhatsApp, 14 de Prospectia, 11
+  llamadas y 5 masivos en un mismo día son 4 toques. Los toques vuelven a cero
+  cuando el cliente responde.
+- **3 días en Por contactar:** si el asesor no intenta contacto en 3 días desde
+  que se le asignó, el ciclo pasa a «Para reasignar» del coordinador. El plazo se
+  reinicia con cada reasignación. Sin asesor, el ciclo espera en «Para repartir».
+- ONE es la unión de las tres herramientas, no su intersección: un ciclo que
+  vive solo en Mali WhatsApp o solo en Prospectia también aparece en sus vistas
+  (Pendientes, no leídos, Para reasignar). Antes de cerrar por Inactividad, ONE
+  mira la última actividad en Mali WhatsApp y Prospectia.
+- «Pago reportado» no se cierra por tiempo: espera la validación de Caja.
+- El reparto automático por turnos queda apagado: los ciclos sin asesor esperan
+  en «Para repartir» hasta la pasada de repartos.
+- Cuenta como cliente quien pagó solo una parte.
+- Dos intereses a la vez (otro curso u otro participante) son ciclos distintos
+  del mismo lead. Una consulta nueva después de cerrar abre otro ciclo en el mismo lead.
+- Se puede añadir un lead por teléfono: si ya existe, se registra un toque;
+  si no, se crea. El coordinador puede importar una plantilla: los teléfonos
+  que ya existen se ignoran y los nuevos quedan en «Para repartir».
 
 ## 1. La historia que el sistema debe poder contar
 
 Una persona expresa interés. Registramos la consulta y reconocemos a la persona.
 Abrimos o continuamos un lead. Un asesor lo atiende por los medios que
-convengan y registra lo ocurrido. Si hay acuerdo de compra, cerramos el lead
-como venta exitosa y creamos la venta. El comprador reporta su pago; Caja lo contrasta
-con Treasury y aplica el importe a esa venta. Después se completan matrícula y
+convengan y registra lo ocurrido. Si hay acuerdo de compra, el comprador reporta
+su pago y el lead pasa a **Pago reportado**. Caja lo contrasta con Treasury y
+aplica el importe a la venta; con esa confirmación el lead cierra como
+**Venta exitosa**. Después se completan matrícula y
 boleteo según sus requisitos, conservando cada confirmación por separado.
 
 Si no hay acuerdo, el lead termina sin venta y con motivo. La persona y
@@ -94,11 +140,13 @@ interés expresado, fuente/campaña, herramienta receptora y lead asociado.
 Conserva por qué llegó alguien. Varias captaciones pueden pertenecer a la misma
 lead. Un webhook repetido no es una nueva captación.
 
-**Lead.** ID, persona, interés, categoría, asesor comercial, etapa,
-apertura, última interacción efectiva, próxima gestión, cierre/motivo y referencia
-al anterior cuando corresponda. Al principio el interés puede ser texto o una
-categoría; antes de vender debe concretarse la oferta. El estado y el asesor
-pertenecen a este lead, no a toda la persona.
+**Ciclo** (antes llamado lead en esta guía). ID, persona, interés, categoría, asesor comercial, etapa,
+apertura, última interacción efectiva, observación vigente, cierre/motivo y
+referencia al anterior cuando corresponda. La observación es la nota visible del
+asesor; la próxima gestión programada sigue en el sistema, pero no se muestra. Al principio el interés puede ser texto o una
+categoría; antes de vender debe concretarse la oferta. La etapa pertenece al
+ciclo; el asesor es el mismo para todos los ciclos abiertos del lead. Una
+observación puede llevar fecha: ese día el ciclo aparece en «Pendientes».
 
 **Actividad.** ID, lead, fecha, canal, dirección, herramienta, actor,
 resultado, nota y referencia al mensaje/llamada. Una llamada atendida y una no
@@ -133,24 +181,29 @@ o de facturación completos dentro del CRM.
 1. **Recibir interés.** La herramienta entrega la captación. ONE identifica o deja
    provisional a la persona y decide abrir/continuar un lead. La falta de
    asesor no debe impedir conservarla. Se preservan la primera fuente y las posteriores.
-2. **Asignar y atender.** El sistema aplica una regla acordada o el jefe asigna.
-   Un asesor puede reclamar un lead libre y elegible. Las gestiones por
+2. **Asignar y atender.** El sistema aplica una regla acordada o el coordinador
+   asigna. Un asesor puede reclamar un lead libre y elegible. Las gestiones por
    WhatsApp, Prospectia, Anura o correo se conectan al mismo recorrido.
 3. **Resolver preventa.** El asesor propietario registra acuerdo explícito, oferta,
-   importe y condiciones: ONE cierra el lead como venta exitosa y crea una sola venta. Sin acuerdo,
-   continúa la gestión o cierra con motivo. Un reintento no duplica la venta.
-4. **Reportar pago.** El asesor adjunta evidencia y propone la operación de Treasury
-   que corresponde. Se muestra «reportado», sin cambiar precio, propietario ni
-   declarar el saldo pagado. Una coincidencia ambigua exige selección/revisión.
+   importe y condiciones (etapa «Promesa de compra»). Sin acuerdo, continúa la
+   gestión o cierra con motivo. Un reintento no duplica la venta.
+4. **Reportar pago (acuerdo de compra).** El asesor adjunta evidencia y propone la
+   operación de Treasury que corresponde. El lead pasa a «Pago reportado», sin
+   cambiar precio ni propietario ni declarar el saldo pagado. Una coincidencia ambigua exige selección/revisión.
 5. **Validar y aplicar.** Caja comprueba operación, estado, moneda, importe y saldo.
    El sistema aplica el importe sin duplicarlo. Se refleja pago parcial/total u
-   observación. La actualización del proveedor puede exigir una revisión posterior.
+   observación. La confirmación de Caja cierra el lead como «Venta exitosa». La actualización del proveedor puede exigir una revisión posterior.
 6. **Completar postventa.** Caja gestiona el documento; administración académica
    registra matrícula. Se habilitan según los requisitos de pago/datos aprobados.
    Boleteo no implica matrícula y matrícula no confirma por sí sola el cobro.
 
-El jefe resuelve reasignaciones, conflictos y correcciones comerciales. Caja decide
-las validaciones financieras. Cubrir un chat no transfiere propiedad ni comisión.
+Solo el coordinador transfiere o reasigna un lead, y resuelve conflictos y
+correcciones comerciales. Caja decide las validaciones financieras. Cubrir un
+chat no transfiere el lead, la propiedad ni la comisión, aunque quien cubre sea
+el último en escribir. Un ciclo con 3 días en «Por contactar» desde que se
+asignó el asesor aparece en «Para reasignar» del coordinador; el sistema no lo
+reasigna solo. Si ONE y Mali WhatsApp tienen asesores distintos al vincular, se
+conserva el de ONE.
 Los permisos se comprueban en servidor; ser administrador técnico no sustituye una
 autorización de negocio. Detalle: [roles](../crm-educacion-roles.md#permisos-propuestos-por-acción).
 
@@ -158,18 +211,21 @@ autorización de negocio. Detalle: [roles](../crm-educacion-roles.md#permisos-pr
 
 - Una persona puede tener varios leads a lo largo del tiempo.
 - Un lead puede recibir varias captaciones y usar varios canales.
-- Según la regla aportada, un lead distinto nace por X tiempo o por nuevo
-  interés después de cerrar el anterior, aunque no haya transcurrido X.
-- X está pendiente. Se propone medir inactividad efectiva si está abierto y tiempo
-  desde cierre si está cerrado. El tiempo solo no crea un lead vacío.
+- Un ciclo nuevo nace por un interés nuevo (otro curso u otro participante) o
+  por una consulta después de cerrar el anterior, siempre dentro del mismo lead.
+- X = 30 días en CA, 60 en EP y 30 en las demás líneas, sin interacción de
+  ningún lado. El tiempo solo no crea un ciclo vacío.
 - Soporte, voucher o matrícula de una compra existente pertenecen a postventa,
   aunque el cliente escriba por otro número o haya transcurrido X.
-- Un interés distinto mientras el anterior sigue abierto requiere aclarar si es
-  alternativa de la misma compra o compra independiente; por ahora, revisión humana.
-- La venta ganada expresa acuerdo comercial. Pago validado expresa respaldo
-  financiero. Matrícula y boleteo expresan trámites diferentes.
-- Destino: un escritor comercial en ONE. La sincronización distribuye hechos o
-  refleja decisiones; no permite que cada herramienta decida una etapa diferente.
+- Un interés distinto mientras el anterior sigue abierto abre otro ciclo del
+  mismo lead, con el mismo asesor.
+- Pago reportado expresa acuerdo comercial. Venta exitosa expresa pago
+  validado por Caja. Matrícula y boleteo expresan trámites diferentes.
+- ONE es el árbitro comercial. Mali WhatsApp, Prospectia y ONE pueden cambiar la
+  etapa (salvo Pago reportado y Venta exitosa); el asesor solo lo cambia el coordinador; ONE guarda el cambio y lo reenvía a las demás, de modo que
+  todas muestran lo mismo. Un cambio deliberado se aplica aunque baje la etapa.
+  En conciliaciones automáticas se conserva la etapa más avanzada; «Pago
+  reportado» no se toma de WA y una venta confirmada por Caja siempre gana.
 - Una falla entre aplicaciones deja trabajo pendiente y visible. No se muestra
   confirmación de una acción que el dueño del dato todavía no aceptó.
 - Se conservan historia e identificadores; las correcciones se registran, no se
@@ -181,10 +237,10 @@ Ana consulta por fotografía desde un anuncio que entra a Prospectia. Se registr
 Ana y un lead, con esa captación como origen. El asesor la llama por Anura
 y después continúa por Mali WhatsApp. Son actividades del mismo lead.
 
-Ana acepta una oferta concreta por S/500. El lead se cierra como venta exitosa y nace una venta de
-S/500 pendiente de pago. Ana envía un comprobante de S/100; el asesor lo reporta.
-Caja encuentra la operación correcta en Treasury y aplica S/100. Quedan S/400
-pendientes. Según la definición propuesta, Ana ya es cliente con pago validado;
+Ana acepta una oferta concreta por S/500 y envía un comprobante de S/100; el
+asesor lo reporta y el lead pasa a Pago reportado. Caja encuentra la operación
+correcta en Treasury y aplica S/100: el lead cierra como Venta exitosa y quedan
+S/400 pendientes. Según la definición propuesta, Ana ya es cliente con pago validado;
 eso no permite afirmar que pagó todo ni que ya está matriculada.
 
 Cuando se cumplen las condiciones aprobadas se registran matrícula y documento,
@@ -201,9 +257,9 @@ mantenerse mientras se aclara su correspondencia con este modelo.
 
 Hoy el motor comercial global todavía está en WA y hay leads nativos ONE.
 Los vínculos y eventos shadow no garantizan aún un lead único entre todos
-los medios. La política vigente de WA mantiene `venta_exitosa` abierta hasta pago
-o cierre justificado. Separar cierre comercial de cobranza, como propone esta guía,
-necesita implementación y transición explícitas; no cambiar ciclos históricos a ciegas.
+los medios. El orden de etapas vigente (Promesa de compra → Pago reportado →
+Venta exitosa confirmada por Caja) coincide con esta guía; no cambiar ciclos
+históricos a ciegas.
 
 Checklist as-is / to-be y gráfico del modelo ideal:
 [checklist-ratificacion.md](./checklist-ratificacion.md).

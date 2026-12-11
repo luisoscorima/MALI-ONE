@@ -1,92 +1,71 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EducacionShiftService } from './educacion-shift.service';
+import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 
-const now = new Date('2026-12-10T15:00:00Z');
-const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60_000);
+type Log = { opportunityId: string; kind: string; platform: string; dayKey: string; countsTowardLimit: boolean };
 
-function opp(id: string, extra: Record<string, unknown> = {}) {
-  return {
-    id, advisorEmail: 'titular@mali.pe', createdAt: daysAgo(10), deadlineStartedAt: daysAgo(5),
-    waCycleId: null, prospectiaConversationId: null, activities: [], ownershipChanges: [], ...extra,
+/** Transacción en memoria con lo que usan recordTouch y recordReply. */
+function fakeTx(stageSlug = 'por_contactar') {
+  const opp: Record<string, unknown> = {
+    id: 'opp', closedAt: null, commercialAuthority: 'one', stageSlug, lastInteractionAt: null,
+    totalCallAttempts: 0, totalMessageAttempts: 0, eighthAttemptAt: null,
   };
-}
-
-function setup(rows: ReturnType<typeof opp>[], opts: {
-  onShift?: string[]; waReplies?: Array<{ cycle_id: number; at: string }>; waFails?: boolean;
-  prospectia?: (id: number) => Promise<{ email: string; at: Date } | null>;
-} = {}) {
-  const updates: Array<{ id: string; data: Record<string, unknown> }> = [];
-  const changes: unknown[] = [];
-  let findCalls = 0;
-  const prisma = {
+  const logs: Log[] = [];
+  const tx = {
+    $executeRaw: async () => 1,
     educacionOpportunity: {
-      findMany: async () => { findCalls += 1; return rows; },
-      update: async (q: { where: { id: string }; data: Record<string, unknown> }) => { updates.push({ id: q.where.id, data: q.data }); },
+      findUnique: async () => ({ ...opp }),
+      update: async ({ data }: { data: Record<string, unknown> }) => Object.assign(opp, data),
     },
-    educacionOwnershipChange: { create: async (q: { data: unknown }) => { changes.push(q.data); } },
-    $transaction: async (fn: (tx: unknown) => Promise<void>) => fn(prisma),
-  };
-  const wa = {
-    configured: true,
-    fetchEducationCycleLastReplies: async () => {
-      if (opts.waFails) throw new Error('caído');
-      return (opts.waReplies ?? []).map(row => ({ ...row, email: 'x@mali.pe' }));
+    educacionAttemptLog: {
+      count: async ({ where }: { where: Partial<Log> }) => logs.filter(log =>
+        Object.entries(where).every(([key, value]) => log[key as keyof Log] === value)).length,
+      create: async ({ data }: { data: Log }) => logs.push(data),
+      updateMany: async ({ data }: { data: Partial<Log> }) => logs.forEach(log => Object.assign(log, data)),
     },
   };
-  const prospectia = { lastAgentMessage: opts.prospectia ?? (async () => null) };
-  const service = new EducacionShiftService(prisma as never, wa as never, prospectia as never);
-  const onShift = opts.onShift ?? ['otro@mali.pe'];
-  Object.assign(service, {
-    connectedOnShift: async () => onShift,
-    pickReassignmentCandidate: async () => onShift.find(email => email !== 'titular@mali.pe') ?? null,
-  });
-  return { service, updates, changes, findCalls: () => findCalls };
+  const touch = (channel: TouchChannel, at: string) =>
+    recordTouch(tx as never, { opportunityId: 'opp', channel, platform: channel === 'llamada' ? 'anura' : undefined, at: new Date(at) });
+  return { opp, logs, tx, touch };
 }
 
-describe('reasignación por días sin gestión', () => {
-  it('sin nadie de turno no consulta ciclos', async () => {
-    const { service, findCalls } = setup([opp('a')], { onShift: [] });
-    assert.deepEqual(await service.applyReassignments('sys', now), { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 });
-    assert.equal(findCalls(), 0);
+describe('toques: un intento por canal y por día', () => {
+  it('cuenta un toque por canal al día y pasa Por contactar → Contactado', async () => {
+    const { opp, logs, touch } = fakeTx();
+    // Mismo día en Lima: 3 mensajes por WA + 2 llamadas + 1 masivo + 1 por Prospectia = 4 toques.
+    for (const channel of ['mali_whatsapp', 'mali_whatsapp', 'mali_whatsapp', 'llamada', 'llamada', 'masivo', 'prospectia'] as const) {
+      await touch(channel, '2026-12-11T15:00:00Z');
+    }
+    assert.equal(logs.length, 7);
+    assert.equal(Number(opp.totalCallAttempts) + Number(opp.totalMessageAttempts), 4);
+    assert.equal(opp.stageSlug, 'contactado');
+    assert.equal(opp.stageChangeSource, 'mali_whatsapp');
+    // Al día siguiente (Lima) vuelve a contar.
+    await touch('mali_whatsapp', '2026-12-12T15:00:00Z');
+    assert.equal(Number(opp.totalCallAttempts) + Number(opp.totalMessageAttempts), 5);
   });
 
-  it('reasigna solo si no hubo gestión en 3 días en ningún sistema', async () => {
-    const { service, updates, changes } = setup([
-      opp('sin-gestion'),
-      opp('actividad-one', { activities: [{ occurredAt: daysAgo(1) }] }),
-      opp('responde-en-wa', { waCycleId: 7 }),
-      opp('responde-en-prospectia', { prospectiaConversationId: 9 }),
-    ], {
-      waReplies: [{ cycle_id: 7, at: daysAgo(2).toISOString() }],
-      prospectia: async () => ({ email: 'titular@mali.pe', at: daysAgo(0.5) }),
-    });
-    const result = await service.applyReassignments('sys', now);
-    assert.deepEqual(result, { reassigned: 1, awaiting_coordinator: 0, refreshed: 3 });
-    assert.deepEqual(updates.find(u => u.id === 'sin-gestion')?.data, {
-      advisorEmail: 'otro@mali.pe', nextActionOwnerEmail: 'otro@mali.pe', deadlineStartedAt: now,
-    });
-    assert.deepEqual(updates.find(u => u.id === 'actividad-one')?.data, { deadlineStartedAt: daysAgo(1) });
-    assert.equal((changes[0] as { reason: string }).reason, '3 días sin gestión');
+  it('el 8.º toque marca la espera de 24 h; la respuesta del cliente reinicia sin cambiar la etapa', async () => {
+    const { opp, tx, touch } = fakeTx('evaluando');
+    for (let day = 1; day <= 4; day += 1) {
+      await touch('mali_whatsapp', `2026-12-0${day}T15:00:00Z`);
+      await touch('llamada', `2026-12-0${day}T16:00:00Z`);
+    }
+    assert.deepEqual(opp.eighthAttemptAt, new Date('2026-12-04T16:00:00Z'));
+    assert.equal(opp.stageSlug, 'evaluando');
+    await recordReply(tx as never, 'opp', new Date('2026-12-04T17:00:00Z'));
+    assert.equal(opp.eighthAttemptAt, null);
+    assert.equal(Number(opp.totalCallAttempts) + Number(opp.totalMessageAttempts), 0);
+    assert.equal(opp.stageSlug, 'evaluando');
+    // Tras la respuesta, el mismo día vuelve a contar como toque nuevo.
+    await touch('mali_whatsapp', '2026-12-04T18:00:00Z');
+    assert.equal(opp.totalMessageAttempts, 1);
   });
 
-  it('si mali-whatsapp no responde no reasigna nada', async () => {
-    const { service, updates } = setup([opp('a', { waCycleId: 7 }), opp('b')], { waFails: true });
-    assert.equal((await service.applyReassignments('sys', now)).reassigned, 0);
-    assert.equal(updates.length, 0);
-  });
-
-  it('si Prospectia no responde, ese ciclo espera a la próxima vuelta', async () => {
-    const { service, updates } = setup([opp('a', { prospectiaConversationId: 9 })], {
-      prospectia: async () => { throw new Error('caído'); },
-    });
-    assert.equal((await service.applyReassignments('sys', now)).reassigned, 0);
-    assert.equal(updates.length, 0);
-  });
-
-  it('sin otro asesor elegible queda para coordinación', async () => {
-    const { service, updates } = setup([opp('a')], { onShift: ['titular@mali.pe'] });
-    assert.equal((await service.applyReassignments('sys', now)).awaiting_coordinator, 1);
-    assert.equal(updates.length, 0);
+  it('un ciclo cerrado no suma toques', async () => {
+    const { opp, logs, touch } = fakeTx();
+    opp.closedAt = new Date();
+    assert.equal((await touch('llamada', '2026-12-11T15:00:00Z')).recorded, false);
+    assert.equal(logs.length, 0);
   });
 });

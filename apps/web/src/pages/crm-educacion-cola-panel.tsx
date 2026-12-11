@@ -1,18 +1,22 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import {
-  Activity, ArrowLeft, ArrowRight, Check, ChevronRight, ClipboardList, ExternalLink,
-  Layers3, MessageCircle, Phone, Search, SlidersHorizontal, UserRound, UserRoundPlus, Wallet,
+  DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
+} from '@dnd-kit/core';
+import { CSS } from '@dnd-kit/utilities';
+import {
+  Activity, ArrowDownUp, ArrowLeft, ArrowRight, Check, ChevronRight, ClipboardList, Clock, Columns3, Download, ExternalLink,
+  GripVertical, Inbox, Layers3, List, MessageCircle, Phone, Search, SlidersHorizontal, Upload, UserRound, UserRoundPlus, Wallet,
 } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
 import { api, type EducationCategoryScope } from '@/lib/api';
 import { CALL_RESULT_LABELS } from '@/lib/crm-educacion-labels';
+import { downloadLeadsTemplate, readLeadsFile } from '@/lib/crm-educacion-leads-import';
 import {
   Badge, Button, Card, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, DialogTrigger, Input, Label, Pagination, Popover, PopoverContent, PopoverTrigger,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui';
 
@@ -21,10 +25,9 @@ type Queue = Awaited<ReturnType<typeof api.listCrmEducationQueue>>;
 type QueueItem = Queue['items'][number];
 type Detail = Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
 type Mode = 'advisor' | 'team';
-type View = 'cycles' | 'queue' | 'shifts' | 'management';
+type View = 'cycles' | 'queue' | 'management';
 type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
 const pageSize = 25;
-const weekdays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const stageSystems: Record<string, string> = {
   mali_one: 'ONE', mali_whatsapp: 'MALI Whatsapp', prospectia: 'Prospectia', anura: 'Anura',
 };
@@ -70,28 +73,41 @@ const activityResults: Record<string, string> = {
 };
 type ListTab = {
   id: string; label: string; params: QueueParams;
+  /** Qué hay en la pestaña, en una línea. */
+  description?: string;
+  /** Pestaña del coordinador en «Por resolver». */
+  resolve?: boolean;
   kpi?: { label: string; note: string; icon: typeof Layers3; tone: string };
 };
 const kpiTones = {
   open: 'bg-primary/10 text-primary', done: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400', other: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
 };
-/** Pestañas por prioridad sobre las vistas que ya ofrece la cola. */
-const listTabs: Record<Exclude<View, 'shifts' | 'management'>, ListTab[]> = {
+const pendingNote = 'No leídos, por contactar, promesas de compra y observaciones para hoy.';
+const activeNote = 'Contactado, evaluando, interesado, promesa de compra y pago reportado.';
+/** Pendientes / Activos / Cerrados; el coordinador suma «Por resolver». */
+const listTabs: Record<Exclude<View, 'management'>, ListTab[]> = {
   cycles: [
-    { id: 'open', label: 'Activos', params: { view: 'portfolio', cycleState: 'open' },
-      kpi: { label: 'Mis ciclos abiertos', note: 'En seguimiento', icon: Layers3, tone: kpiTones.open } },
-    { id: 'closed', label: 'Cerrados', params: { view: 'portfolio', cycleState: 'closed' },
+    { id: 'pending', label: 'Pendientes', params: { view: 'portfolio', bucket: 'pending' }, description: pendingNote,
+      kpi: { label: 'Pendientes', note: 'Para atender hoy', icon: Inbox, tone: kpiTones.other } },
+    { id: 'active', label: 'Activos', params: { view: 'portfolio', bucket: 'active' }, description: activeNote,
+      kpi: { label: 'Activos', note: 'En seguimiento', icon: Layers3, tone: kpiTones.open } },
+    { id: 'closed', label: 'Cerrados', params: { view: 'portfolio', bucket: 'closed' },
       kpi: { label: 'Cerrados', note: 'Venta o cierre', icon: Check, tone: kpiTones.done } },
     { id: 'all', label: 'Todos', params: { view: 'portfolio' } },
   ],
   queue: [
-    { id: 'all_open', label: 'Activos', params: { view: 'all_open' },
-      kpi: { label: 'Ciclos abiertos', note: 'En seguimiento', icon: Layers3, tone: kpiTones.open } },
-    { id: 'unassigned', label: 'Sin asignar', params: { view: 'unassigned' },
-      kpi: { label: 'Sin asignar', note: 'Pendientes de repartir', icon: UserRoundPlus, tone: kpiTones.other } },
-    { id: 'closed', label: 'Cerrados', params: { view: 'closed' },
-      kpi: { label: 'Cerrados', note: 'Venta o cierre', icon: Check, tone: kpiTones.done } },
+    { id: 'pending', label: 'Pendientes', params: { view: 'all_cycles', bucket: 'pending' }, description: pendingNote,
+      kpi: { label: 'Pendientes', note: 'Para atender hoy', icon: Inbox, tone: kpiTones.other } },
+    { id: 'active', label: 'Activos', params: { view: 'all_cycles', bucket: 'active' }, description: activeNote,
+      kpi: { label: 'Activos', note: 'En seguimiento', icon: Layers3, tone: kpiTones.open } },
+    { id: 'closed', label: 'Cerrados', params: { view: 'all_cycles', bucket: 'closed' } },
     { id: 'all_cycles', label: 'Todos', params: { view: 'all_cycles' } },
+    { id: 'to_reassign', label: 'Para reasignar', params: { view: 'to_reassign' }, resolve: true,
+      description: 'Tres días o más en Por contactar desde que se asignó el asesor, sin ningún intento.',
+      kpi: { label: 'Para reasignar', note: '3 días sin intentar', icon: Clock, tone: kpiTones.other } },
+    { id: 'unassigned', label: 'Para repartir', params: { view: 'unassigned' }, resolve: true,
+      description: 'Ciclos sin asesor (importados o sin repartir). Los reparte el coordinador.',
+      kpi: { label: 'Para repartir', note: 'Sin asesor', icon: UserRoundPlus, tone: kpiTones.other } },
   ],
 };
 /** Recorrido principal del ciclo, para la barra de avance. */
@@ -165,8 +181,10 @@ function Picker({ label, options, value, onChange }: {
   </div>;
 }
 
-export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkChange, onAssociatePayment }: {
+export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkChange, onAssociatePayment, onOpenLinks }: {
   categoria: EducationCategoryScope;
+  /** Abre «Vínculos por revisar» (conflictos entre ONE y mali-whatsapp). */
+  onOpenLinks?: () => void;
   teamWorkContent: ReactNode;
   onTeamWorkChange: (active: boolean) => void;
   onAssociatePayment: (id: number) => void;
@@ -250,13 +268,13 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
     <Tabs value={view} onValueChange={value => setView(value as View)}>
       {mode === 'team' && <TabsList aria-label="Trabajo del equipo">
           <TabsTrigger value="queue">Cola del equipo</TabsTrigger>
-          <TabsTrigger value="shifts">Turnos</TabsTrigger>
           <TabsTrigger value="management">Gestión de WhatsApp</TabsTrigger>
       </TabsList>}
-      {view === 'management' ? <TabsContent value="management">{teamWorkContent}</TabsContent> : view === 'shifts' ? <TabsContent value="shifts"><TeamShifts advisors={advisors ?? []} /></TabsContent>
+      {view === 'management' ? <TabsContent value="management">{teamWorkContent}</TabsContent>
         : <TabsContent value={view} className="pt-2">
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
             onAssociatePayment={onAssociatePayment} view={view} advisors={advisors ?? []} actor={email}
+            onOpenLinks={view === 'queue' ? onOpenLinks : undefined}
             advisor={view === 'queue' ? 'all' : advisor}
             ready={view === 'queue' || Boolean(advisors) || advisorError}
             onOwnersChanged={() => setRefreshDirectory(value => value + 1)} />
@@ -313,35 +331,6 @@ function CommercialStageLegend() {
   </Dialog>;
 }
 
-function TeamShifts({ advisors }: { advisors: Advisor[] }) {
-  const [shifts, setShifts] = useState<Awaited<ReturnType<typeof api.listCrmEducationShifts>>>();
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    void api.listCrmEducationShifts().then(data => {
-      if (!cancelled) setShifts(data);
-    }).catch(() => { if (!cancelled) setError(true); });
-    return () => { cancelled = true; };
-  }, []);
-  if (error) return <AlertBanner variant="error">No se pudieron cargar los turnos.</AlertBanner>;
-  if (!shifts) return <TableShellSkeleton rows={4} cols={3} density="compact" />;
-  if (!shifts.length) return <div className="space-y-3">
-    <p className="text-sm text-muted-foreground">Aún no hay turnos registrados. Esta es la cartera por asesor.</p>
-    <Card className="gap-0 py-0"><Table>
-      <TableHeader><TableRow><TableHead>Asesor</TableHead><TableHead>Ciclos</TableHead></TableRow></TableHeader>
-      <TableBody>{advisors.map(advisor => <TableRow key={advisor.email}><TableCell>{advisor.name}</TableCell><TableCell>{advisor.cycles}</TableCell></TableRow>)}</TableBody>
-    </Table></Card>
-  </div>;
-  return <Card className="gap-0 py-0"><Table>
-    <TableHeader><TableRow><TableHead>Día</TableHead><TableHead>Horario</TableHead><TableHead>Asesor</TableHead></TableRow></TableHeader>
-    <TableBody>{shifts.map(shift => <TableRow key={shift.id}>
-      <TableCell>{weekdays[shift.weekday]}</TableCell>
-      <TableCell>{shift.startTime} a {shift.endTime}</TableCell>
-      <TableCell>{advisorName(advisors, shift.advisorEmail)}</TableCell>
-    </TableRow>)}</TableBody>
-  </Table></Card>;
-}
-
 /**
  * Avisos en vivo de la API (cambios desde ONE, mali-whatsapp, Prospectia o Anura).
  * Devuelve un contador que sube como máximo una vez por segundo; con la pestaña oculta espera a que vuelva.
@@ -374,15 +363,36 @@ function useLiveRefresh() {
   return tick;
 }
 
-function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged, onAssociatePayment }: {
+type Filters = { category: string; stage: string; course: string; sede: string; from: string; to: string };
+const noFilters: Filters = { category: 'all', stage: 'all', course: '', sede: '', from: '', to: '' };
+const sortOptions: [string, string][] = [
+  ['last_contact:desc', 'Último contacto: reciente'], ['last_contact:asc', 'Último contacto: antiguo'],
+  ['created:desc', 'Llegada: reciente'], ['created:asc', 'Llegada: antigua'],
+];
+const openBoardStages = ['por_contactar', 'contactado', 'evaluando', 'interesado', 'promesa_de_compra', 'pago_reportado'];
+const closedBoardStages = ['venta_exitosa', 'no_interesado', 'sin_respuesta', 'inactividad'];
+const filterStages = [...openBoardStages, ...closedBoardStages];
+const shortDate = new Intl.DateTimeFormat('es-PE', { timeZone: 'America/Lima', day: '2-digit', month: 'short' });
+const shortTime = new Intl.DateTimeFormat('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit' });
+const limaDay = (date: Date) => date.toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+
+/** «Hoy 10:30» o «12 dic.». */
+function lastContactLabel(iso?: string | null) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  return limaDay(date) === limaDay(new Date()) ? `Hoy ${shortTime.format(date)}` : shortDate.format(date);
+}
+
+function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged, onAssociatePayment, onOpenLinks }: {
   categoria: EducationCategoryScope;
-  view: Exclude<View, 'shifts' | 'management'>;
+  view: Exclude<View, 'management'>;
   advisors: Advisor[];
   actor: string;
   advisor: string;
   ready: boolean;
   onAssociatePayment: (id: number) => void;
   onOwnersChanged: () => void;
+  onOpenLinks?: () => void;
 }) {
   const tabs = listTabs[view];
   const [tab, setTab] = useState(tabs[0].id);
@@ -391,6 +401,10 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const [system, setSystem] = useState('all');
   const [origin, setOrigin] = useState('all');
   const [interaction, setInteraction] = useState('all');
+  const [filters, setFilters] = useState(noFilters);
+  const [options, setOptions] = useState<{ courses: string[]; sedes: string[] }>();
+  const [sort, setSort] = useState('last_contact:desc');
+  const [display, setDisplay] = useState<'list' | 'board'>('list');
   const [page, setPage] = useState(1);
   const [queue, setQueue] = useState<Queue>();
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -399,6 +413,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const [selection, setSelection] = useState('');
   const [revision, setRevision] = useState(0);
   const [relatedRow, setRelatedRow] = useState<QueueItem>();
+  const [boardRow, setBoardRow] = useState<QueueItem>();
   const row = relatedRow ?? queue?.items.find(item => item.id === selection);
   const live = useLiveRefresh();
   // Recarga por aviso en vivo: sin esqueleto de carga y sin cerrar la ficha abierta.
@@ -406,10 +421,29 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const rowRef = useRef(row);
   rowRef.current = row;
   const owner = view === 'queue' ? (teamAdvisor === 'all' ? undefined : teamAdvisor) : advisor || undefined;
-  const advanced = [system, origin, interaction].filter(value => value !== 'all').length;
+  const active = tabs.find(item => item.id === tab)!;
+  const [sortField, order] = sort.split(':') as ['last_contact' | 'created', 'asc' | 'desc'];
+  const params: QueueParams = {
+    ...active.params, categoria: filters.category !== 'all' ? filters.category : categoria,
+    advisor: owner, query: query || undefined,
+    system: system === 'all' ? undefined : system as QueueParams['system'],
+    origin: origin === 'all' ? undefined : origin as QueueParams['origin'],
+    interaction: interaction === 'all' ? undefined : interaction as QueueParams['interaction'],
+    stage: filters.stage === 'all' ? undefined : filters.stage,
+    course: filters.course.trim() || undefined, sede: filters.sede.trim() || undefined,
+    // Días de Lima (UTC-5, sin horario de verano).
+    from: filters.from ? new Date(`${filters.from}T00:00:00-05:00`).toISOString() : undefined,
+    to: filters.to ? new Date(`${filters.to}T23:59:59.999-05:00`).toISOString() : undefined,
+    sort: sortField, order,
+  };
+  const paramsKey = JSON.stringify(params);
+  const advanced = [system, origin, interaction, filters.category, filters.stage].filter(value => value !== 'all').length
+    + [filters.course, filters.sede].filter(Boolean).length + (filters.from || filters.to ? 1 : 0);
+  const boardStages = active.params.bucket === 'closed' || active.params.view === 'closed' ? closedBoardStages
+    : filters.stage !== 'all' ? [filters.stage] : openBoardStages;
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || display !== 'list') return;
     let cancelled = false;
     const quiet = live !== lastLive.current;
     lastLive.current = live;
@@ -418,13 +452,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
       setError(undefined);
     }
     const timeout = window.setTimeout(() => {
-      void api.listCrmEducationQueue({
-        ...tabs.find(item => item.id === tab)!.params,
-        categoria, limit: pageSize, page, advisor: owner, query,
-        system: system === 'all' ? undefined : system as QueueParams['system'],
-        origin: origin === 'all' ? undefined : origin as QueueParams['origin'],
-        interaction: interaction === 'all' ? undefined : interaction as QueueParams['interaction'],
-      }).then(result => {
+      void api.listCrmEducationQueue({ ...params, limit: pageSize, page }).then(result => {
         if (cancelled) return;
         const open = rowRef.current;
         if (quiet && open && !result.items.some(item => item.id === open.id)) setRelatedRow(open);
@@ -434,9 +462,10 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
       }).finally(() => { if (!cancelled) setLoading(false); });
     }, query ? 250 : 0);
     return () => { cancelled = true; window.clearTimeout(timeout); };
-  }, [owner, categoria, tab, interaction, origin, page, query, ready, revision, system, tabs, live]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- params se resume en paramsKey
+  }, [paramsKey, page, ready, revision, live, display]);
 
-  // Contadores de las tarjetas superiores: misma cartera, sin búsqueda ni filtros avanzados.
+  // Contadores de las tarjetas superiores: misma cartera, sin búsqueda ni filtros.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -457,9 +486,28 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     setTab(id);
     resetList();
   }
+  function setFilter(patch: Partial<Filters>) {
+    setFilters(current => ({ ...current, ...patch }));
+    resetList();
+  }
+  /** Tras añadir un lead: se abre su ficha sobre la lista actual. */
+  function added() {
+    setRevision(value => value + 1);
+    setDisplay('list');
+  }
+  const kpis = tabs.filter(item => item.kpi);
+  const mainTabs = tabs.filter(item => !item.resolve);
+  const resolveTabs = tabs.filter(item => item.resolve);
+
+  const detailProps = {
+    live, portfolioAdvisor: view === 'cycles' ? advisor : undefined, onAssociatePayment,
+    advisors, actor, canAssign: Boolean(queue?.can_assign),
+    onSaved: () => setRevision(value => value + 1), onAssigned: onOwnersChanged,
+  };
+
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(12rem,1fr))]">
-      {tabs.filter(item => item.kpi).map(item => {
+      {kpis.map(item => {
         const Icon = item.kpi!.icon;
         return <button key={item.id} type="button" onClick={() => openTab(item.id)} aria-pressed={tab === item.id}
           className={`flex items-start gap-3 rounded-xl border bg-card p-4 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${tab === item.id ? 'border-primary/50 ring-1 ring-primary/30' : ''}`}>
@@ -478,47 +526,114 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
         ? 'mali-whatsapp no responde. Se muestra su última lectura disponible.'
         : 'mali-whatsapp no está disponible. Los resultados solo incluyen ciclos de ONE.'}
     </p>}
-    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <Card className={`gap-0 py-0 ${row ? 'hidden lg:flex' : ''}`}>
-        <div className="space-y-3 border-b p-4">
-          <div className="flex items-center justify-between gap-2">
+
+    <Card className="gap-0 py-0">
+      <div className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <h3 className="font-semibold">{view === 'queue' ? 'Ciclos del equipo' : 'Mis ciclos'}</h3>
-            {queue && <Badge variant="secondary">{queue.total.toLocaleString('es-PE')} {queue.total === 1 ? 'ciclo' : 'ciclos'}</Badge>}
+            {display === 'list' && queue && <Badge variant="secondary">{queue.total.toLocaleString('es-PE')} {queue.total === 1 ? 'ciclo' : 'ciclos'}</Badge>}
           </div>
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-              <Input type="search" aria-label="Buscar ciclo" className="pl-8" placeholder="Persona, participante, curso o sede" value={query}
-                onChange={event => { setQuery(event.target.value); resetList(); }} />
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Vista" className="flex rounded-md border p-0.5">
+              <Button type="button" size="sm" variant={display === 'list' ? 'secondary' : 'ghost'} aria-pressed={display === 'list'}
+                onClick={() => setDisplay('list')}><List aria-hidden="true" /> Lista</Button>
+              <Button type="button" size="sm" variant={display === 'board' ? 'secondary' : 'ghost'} aria-pressed={display === 'board'}
+                onClick={() => setDisplay('board')}><Columns3 aria-hidden="true" /> Tablero</Button>
             </div>
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button type="button" variant="outline" aria-label="Filtros avanzados" className="relative">
-                  <SlidersHorizontal aria-hidden="true" />
-                  {advanced > 0 && <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-primary text-[10px] text-primary-foreground">{advanced}</span>}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="grid w-72 gap-3">
-                <Picker label="Sistema" value={system} onChange={value => { setSystem(value); resetList(); }}
-                  options={[['all', 'Todos'], ['one', 'MALI ONE'], ['wa', 'mali-whatsapp']]} />
-                <Picker label="Canal de origen" value={origin} onChange={value => { setOrigin(value); resetList(); }}
-                  options={[['all', 'Todos'], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['web', 'Formulario web'],
-                    ['meta', 'Meta Lead Ads'], ['tiktok', 'TikTok Lead Ads'], ['anura', 'Anura'], ['manual', 'Registro manual']]} />
-                <Picker label="Canal de interacción" value={interaction} onChange={value => { setInteraction(value); resetList(); }}
-                  options={[['all', 'Todos'], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['anura', 'Anura'], ['manual', 'Gestión manual']]} />
-                {advanced > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => {
-                  setSystem('all'); setOrigin('all'); setInteraction('all'); resetList();
-                }}>Quitar filtros</Button>}
-              </PopoverContent>
-            </Popover>
-          </div>
-          {view === 'queue' && <Picker label="Asesor" value={teamAdvisor} onChange={value => { setTeamAdvisor(value); resetList(); }}
-            options={[['all', 'Todos los asesores'], ...advisors.map(item => [item.email, item.name] as [string, string])]} />}
-          <div role="tablist" aria-label="Prioridad" className="-mx-1 flex gap-1 overflow-x-auto px-1">
-            {tabs.map(item => <Button key={item.id} type="button" role="tab" size="sm" aria-selected={tab === item.id}
-              variant={tab === item.id ? 'secondary' : 'ghost'} className="shrink-0" onClick={() => openTab(item.id)}>{item.label}</Button>)}
+            <AddLeadDialog onDone={added} />
+            {view === 'queue' && <ImportLeadsDialog onDone={() => { setRevision(value => value + 1); openTab('unassigned'); }} />}
           </div>
         </div>
+        <div className="flex flex-wrap gap-2">
+          <div className="relative min-w-56 flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input type="search" aria-label="Buscar ciclo" className="pl-8" placeholder="Persona, participante, curso o sede" value={query}
+              onChange={event => { setQuery(event.target.value); resetList(); }} />
+          </div>
+          <Select value={sort} onValueChange={value => { setSort(value); resetList(); }}>
+            <SelectTrigger aria-label="Ordenar" className="w-56 bg-card"><ArrowDownUp aria-hidden="true" /><SelectValue /></SelectTrigger>
+            <SelectContent>{sortOptions.map(([id, name]) => <SelectItem value={id} key={id}>{name}</SelectItem>)}</SelectContent>
+          </Select>
+          <Popover onOpenChange={open => {
+            if (open && !options) void api.getCrmEducationQueueFilterOptions().then(setOptions).catch(() => setOptions({ courses: [], sedes: [] }));
+          }}>
+            <PopoverTrigger asChild>
+              <Button type="button" variant="outline" className="relative">
+                <SlidersHorizontal aria-hidden="true" /> Filtros
+                {advanced > 0 && <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-primary text-[10px] text-primary-foreground">{advanced}</span>}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="grid max-h-[75dvh] w-80 gap-3 overflow-y-auto">
+              <div className="grid grid-cols-2 gap-3">
+                <Picker label="Categoría" value={filters.category} onChange={value => setFilter({ category: value })}
+                  options={[['all', 'Todas'], ['ca', 'CA'], ['ep', 'EP'], ['otros', 'Otros']]} />
+                <Picker label="Estado" value={filters.stage} onChange={value => setFilter({ stage: value })}
+                  options={[['all', 'Todos'], ...filterStages.map(stage => [stage, stages[stage]] as [string, string])]} />
+              </div>
+              <Label className="grid gap-1.5 text-xs text-muted-foreground">Curso
+                <Input list="crm-cursos" className="bg-card" value={filters.course} placeholder="Todos" onChange={event => setFilter({ course: event.target.value })} />
+              </Label>
+              <datalist id="crm-cursos">{options?.courses.map(course => <option key={course} value={course} />)}</datalist>
+              <Label className="grid gap-1.5 text-xs text-muted-foreground">Sede
+                <Input list="crm-sedes" className="bg-card" value={filters.sede} placeholder="Todas" onChange={event => setFilter({ sede: event.target.value })} />
+              </Label>
+              <datalist id="crm-sedes">{options?.sedes.map(sede => <option key={sede} value={sede} />)}</datalist>
+              <fieldset className="grid grid-cols-2 gap-3">
+                <legend className="mb-1.5 text-xs text-muted-foreground">Último contacto</legend>
+                <Label className="grid gap-1 text-xs text-muted-foreground">Desde
+                  <Input type="date" className="bg-card" value={filters.from} max={filters.to || undefined} onChange={event => setFilter({ from: event.target.value })} />
+                </Label>
+                <Label className="grid gap-1 text-xs text-muted-foreground">Hasta
+                  <Input type="date" className="bg-card" value={filters.to} min={filters.from || undefined} onChange={event => setFilter({ to: event.target.value })} />
+                </Label>
+              </fieldset>
+              <Picker label="Sistema" value={system} onChange={value => { setSystem(value); resetList(); }}
+                options={[['all', 'Todos'], ['one', 'MALI ONE'], ['wa', 'mali-whatsapp']]} />
+              <Picker label="Canal de origen" value={origin} onChange={value => { setOrigin(value); resetList(); }}
+                options={[['all', 'Todos'], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['web', 'Formulario web'],
+                  ['meta', 'Meta Lead Ads'], ['tiktok', 'TikTok Lead Ads'], ['anura', 'Anura'], ['manual', 'Registro manual']]} />
+              <Picker label="Canal de interacción" value={interaction} onChange={value => { setInteraction(value); resetList(); }}
+                options={[['all', 'Todos'], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['anura', 'Anura'], ['manual', 'Gestión manual']]} />
+              {advanced > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => {
+                setSystem('all'); setOrigin('all'); setInteraction('all'); setFilters(noFilters); resetList();
+              }}>Quitar filtros</Button>}
+            </PopoverContent>
+          </Popover>
+          {view === 'queue' && <div className="w-56"><Select value={teamAdvisor} onValueChange={value => { setTeamAdvisor(value); resetList(); }}>
+            <SelectTrigger aria-label="Asesor" className="w-full bg-card"><UserRound aria-hidden="true" /><SelectValue /></SelectTrigger>
+            <SelectContent>{[['all', 'Todos los asesores'], ...advisors.map(item => [item.email, item.name])].map(([id, name]) =>
+              <SelectItem value={id} key={id}>{name}</SelectItem>)}</SelectContent>
+          </Select></div>}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div role="tablist" aria-label="Estado de trabajo" className="-mx-1 flex gap-1 overflow-x-auto px-1">
+            {mainTabs.map(item => <Button key={item.id} type="button" role="tab" size="sm" aria-selected={tab === item.id}
+              variant={tab === item.id ? 'secondary' : 'ghost'} className="shrink-0" onClick={() => openTab(item.id)}>{item.label}</Button>)}
+          </div>
+          {resolveTabs.length > 0 && <div role="tablist" aria-label="Por resolver" className="flex flex-wrap items-center gap-1">
+            <span className="text-xs font-medium text-muted-foreground">Por resolver:</span>
+            {resolveTabs.map(item => <Button key={item.id} type="button" role="tab" size="sm" aria-selected={tab === item.id}
+              variant={tab === item.id ? 'secondary' : 'ghost'} onClick={() => openTab(item.id)}>{item.label}</Button>)}
+            {onOpenLinks && <Button type="button" size="sm" variant="ghost" onClick={onOpenLinks}>Con conflictos <ArrowRight aria-hidden="true" /></Button>}
+          </div>}
+        </div>
+        {active.description && <p className="text-xs text-muted-foreground">{active.description}</p>}
+      </div>
+    </Card>
+
+    {display === 'board' ? <>
+      <CycleBoard params={params} paramsKey={paramsKey} stagesList={boardStages} live={live} revision={revision}
+        showAdvisor={view === 'queue'} advisors={advisors} onOpen={setBoardRow} onMoved={() => setRevision(value => value + 1)} />
+      <Dialog open={Boolean(boardRow)} onOpenChange={open => { if (!open) setBoardRow(undefined); }}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-3xl">
+          <DialogTitle className="sr-only">Ficha del lead</DialogTitle>
+          {boardRow && <CycleDetail key={boardRow.id} {...detailProps} canAssign={view === 'queue'} row={boardRow}
+            onBack={() => setBoardRow(undefined)} onRelated={setBoardRow} />}
+        </DialogContent>
+      </Dialog>
+    </> : <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <Card className={`gap-0 py-0 ${row ? 'hidden lg:flex' : ''}`}>
         {error ? <div className="p-4"><AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setRevision(value => value + 1)}>Reintentar</Button></AlertBanner></div>
           : loading ? <div className="p-4"><TableShellSkeleton rows={5} cols={2} density="compact" /></div>
             : queue?.items.length ? <ul className="divide-y">
@@ -529,39 +644,282 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
                     onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
                     className={`flex w-full items-center gap-3 border-l-2 px-4 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent focus-visible:outline-none ${selected ? 'border-l-primary bg-accent' : 'border-l-transparent'}`}>
                     <Initials name={personName(item.person)} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-semibold">{personName(item.person) || 'Contacto sin nombre'}</span>
-                      <span className="block truncate text-sm text-muted-foreground">{item.interest_course || 'Curso por definir'}</span>
-                      {item.beneficiary && <span className="block truncate text-xs">Participante: {personName(item.beneficiary)}</span>}
-                      {view === 'queue' && <span className="block truncate text-xs text-muted-foreground">{advisorName(advisors, item.advisor_email)}</span>}
-                      {view === 'cycles' && item.next_action_type && item.advisor_email?.toLowerCase() !== advisor && <Badge variant="outline" className="mt-1">En cobertura</Badge>}
+                    <CycleSummary item={item} advisors={view === 'queue' ? advisors : undefined} />
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <StageBadge cycle={item} />
+                      {item.last_contact_at && <span className="text-xs tabular-nums text-muted-foreground" title="Último contacto">{lastContactLabel(item.last_contact_at)}</span>}
                     </span>
-                    <StageBadge cycle={item} />
                     <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   </button>
                 </li>;
               })}
-            </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda o cambia de pestaña." />}
+            </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda, otros filtros o cambia de pestaña." />}
         {queue && queue.total > pageSize && <Pagination className="border-t p-3" page={queue.page}
           totalPages={Math.ceil(queue.total / pageSize)} onPageChange={next => { setPage(next); setSelection(''); setRelatedRow(undefined); }} />}
       </Card>
-      {row ? <CycleDetail key={row.id} live={live} onBack={resetSelection} onRelated={setRelatedRow} portfolioAdvisor={view === 'cycles' ? advisor : undefined}
-        onAssociatePayment={onAssociatePayment} row={row} advisors={advisors} actor={actor}
-        canAssign={Boolean(queue?.can_assign)}
-        onSaved={() => setRevision(value => value + 1)}
-        onAssigned={onOwnersChanged} />
+      {row ? <CycleDetail key={row.id} {...detailProps} onRelated={setRelatedRow} onBack={resetSelection} row={row} />
         : <Card className="hidden items-center justify-center gap-2 px-6 py-16 text-center lg:flex">
           <Layers3 className="size-8 text-muted-foreground" aria-hidden="true" />
           <p className="font-medium">Selecciona un ciclo</p>
-          <p className="text-sm text-muted-foreground">Su ficha se abre aquí sin perder la lista.</p>
+          <p className="text-sm text-muted-foreground">La ficha del lead se abre aquí sin perder la lista.</p>
         </Card>}
-    </div>
+    </div>}
   </div>;
 
   function resetSelection() {
     setSelection('');
     setRelatedRow(undefined);
   }
+}
+
+/** Nombre, curso, participante y avisos de un ciclo (lista y tablero). */
+function CycleSummary({ item, advisors }: { item: QueueItem; advisors?: Advisor[] }) {
+  return <span className="min-w-0 flex-1">
+    <span className="flex items-center gap-1.5">
+      <span className="truncate font-semibold">{personName(item.person) || 'Contacto sin nombre'}</span>
+      {item.unread && <Badge className="h-5 shrink-0 bg-emerald-600 px-1.5 text-[10px] text-white">No leído</Badge>}
+    </span>
+    <span className="block truncate text-sm text-muted-foreground">{item.interest_course || 'Curso por definir'}</span>
+    {item.beneficiary && <span className="block truncate text-xs">Participante: {personName(item.beneficiary)}</span>}
+    {advisors && <span className="block truncate text-xs text-muted-foreground">{advisorName(advisors, item.advisor_email)}</span>}
+    {item.next_action_type === 'observacion' && item.next_action_at && <span className="block truncate text-xs text-primary">
+      Observación para el {shortDate.format(new Date(item.next_action_at))}</span>}
+  </span>;
+}
+
+/** Tablero por etapa. Arrastrar una tarjeta cambia la etapa con las mismas reglas que la ficha. */
+function CycleBoard({ params, paramsKey, stagesList, live, revision, showAdvisor, advisors, onOpen, onMoved }: {
+  params: QueueParams; paramsKey: string; stagesList: string[]; live: number; revision: number;
+  showAdvisor: boolean; advisors: Advisor[]; onOpen: (item: QueueItem) => void; onMoved: () => void;
+}) {
+  const toast = useToast();
+  const [columns, setColumns] = useState<Record<string, { items: QueueItem[]; total: number }>>({});
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor));
+  const stagesKey = stagesList.join();
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all(stagesList.map(stage => api.listCrmEducationQueue({ ...params, stage, page: 1, limit: limits[stage] ?? 20 })
+      .then(result => [stage, { items: result.items, total: result.total }] as const)))
+      .then(entries => { if (!cancelled) { setColumns(Object.fromEntries(entries)); setError(''); } })
+      .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar el tablero.'); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- params se resume en paramsKey
+  }, [paramsKey, stagesKey, limits, live, revision, reload]);
+
+  async function move(event: DragEndEvent) {
+    const item = event.active.data.current?.item as QueueItem | undefined;
+    const target = event.over?.id ? String(event.over.id) : '';
+    if (!item || !target || target === item.stage_slug) return;
+    if (!editableStages.includes(target)) {
+      toast.error(target === 'pago_reportado' ? 'Usa «Reportar pago» en la ficha.' : 'Esta etapa no se asigna a mano.');
+      return;
+    }
+    // Se mueve al instante; si ONE la rechaza, se recarga el tablero.
+    setColumns(current => {
+      const next = { ...current };
+      const from = next[item.stage_slug];
+      if (from) next[item.stage_slug] = { items: from.items.filter(entry => entry.id !== item.id), total: from.total - 1 };
+      const to = next[target];
+      if (to) next[target] = { items: [{ ...item, stage_slug: target }, ...to.items], total: to.total + 1 };
+      return next;
+    });
+    try {
+      await api.patchCrmEducationOpportunity(item.id, { stage_slug: target });
+      toast.success(`Etapa cambiada a ${stages[target]}.`);
+      onMoved();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'No se pudo cambiar la etapa.');
+      setReload(value => value + 1);
+    }
+  }
+
+  if (error) return <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setReload(value => value + 1)}>Reintentar</Button></AlertBanner>;
+  return <DndContext sensors={sensors} onDragEnd={event => void move(event)}>
+    <div className="flex gap-3 overflow-x-auto pb-2">
+      {stagesList.map(stage => <BoardColumn key={stage} stage={stage} column={columns[stage]}
+        onMore={() => setLimits(current => ({ ...current, [stage]: Math.min(100, (current[stage] ?? 20) + 20) }))}>
+        {columns[stage]?.items.map(item => <BoardCard key={item.id} item={item} onOpen={onOpen}
+          advisors={showAdvisor ? advisors : undefined} />)}
+      </BoardColumn>)}
+    </div>
+  </DndContext>;
+}
+
+function BoardColumn({ stage, column, onMore, children }: {
+  stage: string; column?: { items: QueueItem[]; total: number }; onMore: () => void; children: ReactNode;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: stage });
+  const [, dot] = stageTones[stage] ?? neutralTone;
+  return <section ref={setNodeRef} aria-label={stages[stage]}
+    className={`flex w-72 shrink-0 flex-col gap-2 rounded-xl border bg-muted/40 p-2 ${isOver ? 'ring-2 ring-primary/40' : ''}`}>
+    <header className="flex items-center justify-between px-1 pt-1">
+      <span className="flex items-center gap-2 text-sm font-semibold"><span className={`size-2 rounded-full ${dot}`} aria-hidden="true" />{stages[stage]}</span>
+      <Badge variant="secondary" className="tabular-nums">{column ? column.total.toLocaleString('es-PE') : '…'}</Badge>
+    </header>
+    {!column ? <TableShellSkeleton rows={3} cols={1} density="compact" />
+      : column.items.length ? <ul className="flex flex-col gap-2">{children}</ul>
+        : <p className="px-1 py-6 text-center text-xs text-muted-foreground">Sin ciclos</p>}
+    {column && column.items.length < column.total && column.items.length < 100 &&
+      <Button type="button" size="sm" variant="ghost" onClick={onMore}>Ver más</Button>}
+  </section>;
+}
+
+function BoardCard({ item, advisors, onOpen }: { item: QueueItem; advisors?: Advisor[]; onOpen: (item: QueueItem) => void }) {
+  const movable = item.origin === 'one' && !item.closed_at;
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: item.id, data: { item }, disabled: !movable });
+  return <li ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform) }}
+    className={`flex items-start gap-1 rounded-lg border bg-card p-2 shadow-xs ${isDragging ? 'z-10 opacity-80 shadow-lg' : ''}`}>
+    {movable ? <button type="button" {...listeners} {...attributes} aria-label={`Mover ${personName(item.person) || 'ciclo'} a otra etapa`}
+      className="mt-0.5 cursor-grab rounded p-0.5 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <GripVertical className="size-4" aria-hidden="true" />
+    </button> : <span className="w-5" aria-hidden="true" />}
+    <button type="button" onClick={() => onOpen(item)} className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <CycleSummary item={item} advisors={advisors} />
+      {item.last_contact_at && <span className="mt-1 block text-xs tabular-nums text-muted-foreground">Último contacto: {lastContactLabel(item.last_contact_at)}</span>}
+    </button>
+  </li>;
+}
+
+const touchChannels: [string, string][] = [
+  ['llamada', 'Llamada'], ['mali_whatsapp', 'WhatsApp (mali-whatsapp)'], ['prospectia', 'WhatsApp (Prospectia)'], ['manual', 'Otro'],
+];
+const emptyLead = { name: '', last_name: '', category: 'ca', course: '', sede: '', channel: 'llamada' };
+
+/** Añadir lead por teléfono: si ya existe registra un toque; si es otro curso abre otro ciclo del mismo lead. */
+function AddLeadDialog({ onDone }: { onDone: () => void }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [found, setFound] = useState<Awaited<ReturnType<typeof api.lookupCrmEducationLead>>>();
+  const [form, setForm] = useState(emptyLead);
+  const [busy, setBusy] = useState(false);
+  const update = (patch: Partial<typeof form>) => setForm(current => ({ ...current, ...patch }));
+  function reset() {
+    setPhone(''); setFound(undefined); setBusy(false); setForm(emptyLead);
+  }
+  async function lookup() {
+    setBusy(true);
+    try {
+      const result = await api.lookupCrmEducationLead(phone);
+      setFound(result);
+      const category = result.cycles[0]?.category;
+      if (category) update({ category: category === 'ep' || category === 'ca' ? category : 'general' });
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'No se pudo buscar el número.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function submit() {
+    setBusy(true);
+    try {
+      const result = await api.addCrmEducationLead({
+        phone, name: form.name || undefined, last_name: form.last_name || undefined,
+        category: form.category as 'ca' | 'ep' | 'general', course: form.course || undefined, sede: form.sede || undefined,
+        channel: form.channel as 'llamada' | 'mali_whatsapp' | 'prospectia' | 'manual',
+      });
+      toast.success(result.action === 'touch' ? 'El lead ya existía: se registró el toque.'
+        : result.action === 'new_cycle' ? 'Se abrió otro ciclo en el mismo lead.' : 'Lead creado a tu nombre.');
+      setOpen(false);
+      reset();
+      onDone();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'No se pudo añadir el lead.');
+      setBusy(false);
+    }
+  }
+  return <Dialog open={open} onOpenChange={next => { setOpen(next); if (!next) reset(); }}>
+    <DialogTrigger asChild><Button type="button" size="sm"><UserRoundPlus aria-hidden="true" /> Añadir lead</Button></DialogTrigger>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Añadir lead</DialogTitle>
+        <DialogDescription>Busca el teléfono. Si ya existe, cuenta como un toque; si no, se crea a tu nombre.</DialogDescription>
+      </DialogHeader>
+      <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void (found ? submit() : lookup()); }}>
+        <div className="flex items-end gap-2">
+          <Label className="grid flex-1 gap-1.5">Teléfono
+            <Input type="tel" inputMode="tel" autoComplete="off" required value={phone} placeholder="987 654 321"
+              onChange={event => { setPhone(event.target.value); setFound(undefined); }} />
+          </Label>
+          {!found && <Button type="submit" disabled={busy || phone.replace(/\D/g, '').length < 9}><Search aria-hidden="true" /> Buscar</Button>}
+        </div>
+        {found && (found.person ? <div role="status" className="rounded-lg border bg-muted/40 p-3 text-sm">
+          <p className="font-medium">Ya existe: {personName(found.person) || 'Contacto sin nombre'}</p>
+          {found.cycles.length ? <ul className="mt-1 text-muted-foreground">{found.cycles.map(cycle => <li key={cycle.id}>
+            {cycle.course || 'Curso por definir'} · {stages[cycle.stage_slug] ?? cycle.stage_slug}</li>)}</ul>
+            : <p className="text-muted-foreground">Sin ciclos abiertos.</p>}
+          <p className="mt-1 text-xs text-muted-foreground">Mismo curso: se registra el toque. Otro curso: se abre otro ciclo del mismo lead.</p>
+        </div> : <p role="status" className="rounded-lg border bg-muted/40 p-3 text-sm">No existe en ONE. Se creará un lead nuevo a tu nombre.</p>)}
+        {found && <>
+          {!found.person && <div className="grid gap-3 sm:grid-cols-2">
+            <Label className="grid gap-1.5">Nombre<Input required value={form.name} onChange={event => update({ name: event.target.value })} /></Label>
+            <Label className="grid gap-1.5">Apellido<Input value={form.last_name} onChange={event => update({ last_name: event.target.value })} /></Label>
+          </div>}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Picker label="Categoría" value={form.category} onChange={value => update({ category: value })}
+              options={[['ca', 'CA'], ['ep', 'EP'], ['general', 'Otros']]} />
+            {found.person
+              ? <Picker label="Canal del toque" value={form.channel} onChange={value => update({ channel: value })} options={touchChannels} />
+              : <Label className="grid gap-1.5">Sede<Input value={form.sede} onChange={event => update({ sede: event.target.value })} /></Label>}
+          </div>
+          <Label className="grid gap-1.5">Curso<Input value={form.course} placeholder="Por definir" onChange={event => update({ course: event.target.value })} /></Label>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setFound(undefined)}>Cambiar número</Button>
+            <Button type="submit" disabled={busy}>{found.person ? 'Registrar' : 'Crear lead'}</Button>
+          </DialogFooter>
+        </>}
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
+
+/** Coordinador: importa una plantilla. Los números que ya existen se ignoran; los nuevos quedan para repartir. */
+function ImportLeadsDialog({ onDone }: { onDone: () => void }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<Array<Record<string, string>>>();
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.importCrmEducationLeads>>>();
+  const [busy, setBusy] = useState(false);
+  return <Dialog open={open} onOpenChange={next => { setOpen(next); if (!next) { setRows(undefined); setResult(undefined); } }}>
+    <DialogTrigger asChild><Button type="button" size="sm" variant="outline"><Upload aria-hidden="true" /> Importar</Button></DialogTrigger>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Importar leads</DialogTitle>
+        <DialogDescription>Excel o CSV con la plantilla. Si el teléfono ya existe en ONE, la fila se ignora. Los nuevos quedan en «Para repartir».</DialogDescription>
+      </DialogHeader>
+      {result ? <div role="status" className="space-y-2 text-sm">
+        <p><strong>{result.created}</strong> leads creados · <strong>{result.skipped_existing}</strong> ya existían</p>
+        {result.invalid.length > 0 && <div>
+          <p className="font-medium">{result.invalid.length} filas no se importaron:</p>
+          <ul className="max-h-40 overflow-y-auto text-muted-foreground">{result.invalid.map(item => <li key={item.row}>Fila {item.row}: {item.reason}</li>)}</ul>
+        </div>}
+        <DialogFooter><DialogClose asChild><Button type="button">Listo</Button></DialogClose></DialogFooter>
+      </div> : <div className="grid gap-3">
+        <Button type="button" variant="outline" onClick={downloadLeadsTemplate}><Download aria-hidden="true" /> Descargar plantilla</Button>
+        <Label className="grid gap-1.5">Archivo
+          <Input type="file" accept=".xlsx,.xls,.csv" onChange={event => {
+            const file = event.target.files?.[0];
+            setRows(undefined);
+            if (file) void readLeadsFile(file).then(setRows).catch(() => toast.error('No se pudo leer el archivo.'));
+          }} />
+        </Label>
+        {rows && <p role="status" className="text-sm text-muted-foreground">{rows.length} filas listas para importar.</p>}
+        <DialogFooter>
+          <DialogClose asChild><Button type="button" variant="outline">Cancelar</Button></DialogClose>
+          <Button type="button" disabled={busy || !rows?.length || rows.length > 2000} onClick={() => {
+            setBusy(true);
+            void api.importCrmEducationLeads(rows!).then(data => { setResult(data); onDone(); })
+              .catch((cause: unknown) => toast.error(cause instanceof Error ? cause.message : 'No se pudo importar.'))
+              .finally(() => setBusy(false));
+          }}>{rows && rows.length > 2000 ? 'Máximo 2000 filas' : 'Importar'}</Button>
+        </DialogFooter>
+      </div>}
+    </DialogContent>
+  </Dialog>;
 }
 
 function ContactProfile({ row, advisor, onClose, onSelect }: {
@@ -596,7 +954,7 @@ function ContactProfile({ row, advisor, onClose, onSelect }: {
     <DialogContent className="max-h-[85vh] overflow-y-auto">
       <DialogHeader><DialogTitle>{personName(row.person) || 'Contacto sin nombre'}</DialogTitle>
         <DialogDescription>{[row.person.phone, row.person.email].filter(Boolean).join(' · ') || 'Ficha del contacto'}</DialogDescription></DialogHeader>
-      <h3 className="font-semibold">Ciclos por participante</h3>
+      <h3 className="font-semibold">Ciclos del lead</h3>
       {error ? <AlertBanner variant="error">{error}</AlertBanner> : !items ? <p role="status">Cargando ciclos…</p>
         : !items.length ? <p>Sin ciclos en tu alcance.</p> : [...groups.entries()].map(([id, group]) => <section key={id}>
           <h4 className="font-medium">{personName(group[0].beneficiary) || 'Participante por confirmar'}</h4>
@@ -692,6 +1050,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const [target, setTarget] = useState(row.advisor_email || advisors[0]?.email || '');
   const [stageDraft, setStageDraft] = useState('');
   const [observationDraft, setObservationDraft] = useState('');
+  const [observationAt, setObservationAt] = useState('');
   const [contactResult, setContactResult] = useState('conversation');
   const [channel, setChannel] = useState('whatsapp');
   const [showPayment, setShowPayment] = useState(false);
@@ -787,7 +1146,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             <p className="text-xs text-muted-foreground">{waCycle != null ? `${row.origin === 'one' ? 'Vinculado a' : 'Gestionado en'} mali-whatsapp · Ciclo #${waCycle}` : 'Ciclo de MALI ONE'}</p>
             <h3 className="text-xl font-semibold tracking-tight">
               <button type="button" className="text-left underline-offset-4 hover:underline" onClick={() => setContactOpen(true)}
-                title="Ver todos los ciclos del contacto">{personName(cycle.person) || 'Contacto sin nombre'}</button>
+                title="Ver todos los ciclos del lead">{personName(cycle.person) || 'Contacto sin nombre'}</button>
             </h3>
             <p className="text-sm text-muted-foreground">{cycle.interest_course || 'Curso por definir'}
               {cycle.beneficiary ? ` · Participante: ${personName(cycle.beneficiary) || 'Sin nombre'}` : ''}</p>
@@ -850,6 +1209,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                   {detail?.observation && <p className="text-xs text-muted-foreground">
                     {advisorName(advisors, detail.observation.actor)} · {dates.format(new Date(detail.observation.date))}
                   </p>}
+                  {detail?.observation?.remind_at && <p className="text-xs font-medium text-primary">
+                    En Pendientes el {shortDate.format(new Date(detail.observation.remind_at))}</p>}
                 </div>
               </div>
               {canRegisterFirstContact && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
@@ -860,8 +1221,13 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
               const text = observationDraft.trim();
               if (!text) return;
               void save(async () => {
-                await api.patchCrmEducationOpportunity(row.id, { observation: text });
+                await api.patchCrmEducationOpportunity(row.id, {
+                  observation: text,
+                  // Mediodía de Lima: el día no cambia por zona horaria.
+                  observation_at: observationAt ? new Date(`${observationAt}T12:00:00-05:00`).toISOString() : undefined,
+                });
                 setObservationDraft('');
+                setObservationAt('');
               }, 'Observación guardada.');
             }}>
               {/* Texto libre por ahora; pasará a una lista cerrada por etapa. */}
@@ -869,6 +1235,11 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                 Nueva observación
                 <Input className="bg-card" value={observationDraft} maxLength={500} placeholder="Qué pasó o en qué quedó"
                   onChange={event => setObservationDraft(event.target.value)} />
+              </Label>
+              <Label className="grid gap-1 text-xs text-muted-foreground">
+                Recordar el (opcional)
+                <Input type="date" className="bg-card" value={observationAt} min={limaDay(new Date())}
+                  onChange={event => setObservationAt(event.target.value)} />
               </Label>
               <Button type="submit" disabled={busy || !observationDraft.trim()}>Guardar</Button>
             </form>}
@@ -948,7 +1319,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
     <Dialog open={dialog !== null} onOpenChange={open => { if (!open) setDialog(null); }}>
       <DialogContent>
         {dialog === 'assign' && <>
-          <DialogHeader><DialogTitle>{detail?.advisor_email ? 'Reasignar ciclo' : 'Asignar ciclo'}</DialogTitle>
+          <DialogHeader><DialogTitle>{detail?.advisor_email ? 'Reasignar lead' : 'Asignar lead'}</DialogTitle>
             <DialogDescription>El cambio se propaga a mali-whatsapp y Prospectia.</DialogDescription></DialogHeader>
           <Picker label="Asesor" options={advisors.map(item => [item.email, item.name])} value={target} onChange={setTarget} />
           <DialogFooter>
@@ -961,7 +1332,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
         </>}
         {dialog === 'contact' && <>
           <DialogHeader><DialogTitle>Registrar contacto</DialogTitle>
-            <DialogDescription>Con conversación, el ciclo pasa a Evaluando; sin respuesta, queda en Contactado.</DialogDescription></DialogHeader>
+            <DialogDescription>Cuenta como toque y el ciclo pasa a Contactado. Evaluando se marca a mano.</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
             <Picker label="Medio" options={[['whatsapp', 'WhatsApp'], ['call', 'Llamada'], ['other', 'Otro']]} value={channel} onChange={setChannel} />
             <Picker label="Resultado" options={[['conversation', 'Hubo conversación'], ['no_exchange', 'Sin respuesta']]} value={contactResult} onChange={setContactResult} />

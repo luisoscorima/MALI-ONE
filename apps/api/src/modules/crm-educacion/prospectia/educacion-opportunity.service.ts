@@ -244,6 +244,8 @@ export class EducacionOpportunityService {
     close?: boolean;
     /** Observación de la etapa (texto libre por ahora; luego lista cerrada por etapa). */
     observation?: string;
+    /** Fecha opcional: ese día el ciclo aparece en Pendientes (sin etiqueta «Vencida»). */
+    observationAt?: Date;
   }, access: { actorEmail: string; isCoordinator: boolean; source?: 'prospectia' }) {
     const row = await this.prisma.educacionOpportunity.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
@@ -293,8 +295,12 @@ export class EducacionOpportunityService {
     if (observation) {
       data.activities = { create: {
         waCycleId: row.waCycleId, channel: 'observation', occurredAt: new Date(), actorEmail: actor,
-        result: 'observation', notes: observation, externalSystem: 'mali_one', payload: { stage },
+        result: 'observation', notes: observation, externalSystem: 'mali_one',
+        payload: { stage, ...(input.observationAt ? { remind_at: input.observationAt.toISOString() } : {}) },
       } };
+      // La observación nueva reemplaza el recordatorio de la anterior; no toca otras tareas internas.
+      if (input.observationAt) Object.assign(data, { nextActionType: 'observacion', nextActionAt: input.observationAt });
+      else if (row.nextActionType === 'observacion') Object.assign(data, { nextActionType: null, nextActionAt: null });
     }
     try {
       const updated = await this.prisma.educacionOpportunity.update({

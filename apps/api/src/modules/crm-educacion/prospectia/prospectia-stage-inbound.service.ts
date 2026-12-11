@@ -5,6 +5,7 @@ import { PrismaService } from '../../../core/prisma/prisma.service';
 import { EDUCACION_OPEN_STAGES, educacionStageFromLabel, normalizeEducacionStage } from '../educacion-stages';
 import { EducacionOpportunityService } from './educacion-opportunity.service';
 import { adoptAdvisor, validEmail } from '../educacion-advisor';
+import { recordReply, recordTouch } from '../educacion-touch';
 import { PROSPECTIA_STAGE_ATTRIBUTE, ProspectiaClientService, prospectiaOnlyConversationIds } from './prospectia-client.service';
 
 /**
@@ -25,6 +26,24 @@ export class ProspectiaStageInboundService {
 
   get enabled() {
     return process.env.PROSPECTIA_STAGE_SYNC_ENABLED === '1' && this.prospectia.enabled;
+  }
+
+  /** message_created: mensaje del asesor = toque por Prospectia; del cliente = reinicia los toques. */
+  async applyMessage(conversationId: number, messageId: number) {
+    const only = prospectiaOnlyConversationIds();
+    if (only && !only.includes(conversationId)) return { skipped: true, reason: 'fuera_de_prueba' };
+    const bound = await this.prisma.educacionOpportunity.findMany({
+      where: { prospectiaConversationId: conversationId, closedAt: null }, select: { id: true }, take: 2,
+    });
+    if (bound.length !== 1) return { skipped: true, reason: 'vinculo_no_unico' };
+    const message = await this.prospectia.conversationMessage(conversationId, messageId);
+    if (!message) return { skipped: true, reason: 'mensaje_no_cuenta' };
+    const opportunityId = bound[0].id;
+    return this.prisma.$transaction(async (tx): Promise<Record<string, unknown>> => message.from === 'client'
+      ? recordReply(tx, opportunityId, message.at)
+      : recordTouch(tx, {
+        opportunityId, channel: 'prospectia', at: message.at, actorEmail: message.email, externalRef: `prospectia:${messageId}`,
+      }));
   }
 
   /**

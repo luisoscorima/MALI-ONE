@@ -38,7 +38,7 @@ describe('channel-apply · plantilla e inbound', () => {
       },
     });
     assert.equal(attempts.length, 1);
-    assert.equal((attempts[0] as { countsTowardLimit?: boolean }).countsTowardLimit, true);
+    assert.equal((attempts[0] as { channel?: string }).channel, 'mali_whatsapp');
     assert.equal((attempts[0] as { opportunityId: string }).opportunityId, 'opp-1');
     assert.equal(outcome.advisor_preserved, true);
   });
@@ -128,5 +128,7 @@ describe('channel-apply · plantilla e inbound', () => {
     assert.equal((attempts[0] as { resetOnReply?: boolean }).resetOnReply, true);
     assert.equal(outcome.advisor_preserved, 'titular@mali.pe');
     assert.equal(Object.hasOwn((updates[0] as { data: object }).data, 'advisorEmail'), false);
+    // La respuesta del cliente no cambia la etapa (pasar a Evaluando es manual).
+    assert.equal(Object.hasOwn((updates[0] as { data: object }).data, 'stageSlug'), false);
   });
 });

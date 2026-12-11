@@ -1,9 +1,11 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'crypto';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { isBackgroundProcess } from '../../core/process-role';
-import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
+import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
+import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import {
   limaDayKey,
@@ -13,11 +15,21 @@ import {
 
 const PRESENCE_TTL_MS = 5 * 60_000;
 const SHIFT_RESERVE_MS = 15 * 60_000;
-/** Días sin gestión (en ONE, mali-whatsapp o Prospectia) antes de reasignar el ciclo. */
-const REASSIGN_IDLE_DAYS = 3;
-const MAX_ATTEMPTS = 8;
+/** Días en Por contactar desde que se asignó el asesor antes de pasar al coordinador para reasignar. */
+export const REASSIGN_DAYS = 3;
+/** Para reasignar: con asesor, 3 días en Por contactar contados desde la asignación (se reinicia al reasignar). */
+export const toReassignWhere = (now = new Date()): Prisma.EducacionOpportunityWhereInput => ({
+  closedAt: null,
+  advisorEmail: { not: null },
+  stageSlug: 'por_contactar',
+  assignedAt: { lte: new Date(now.getTime() - REASSIGN_DAYS * 24 * 60 * 60_000) },
+});
 const EIGHTH_WAIT_MS = 24 * 60 * 60_000;
+/** Días sin interacción de ningún lado antes de cerrar por Inactividad (otras categorías: 30). */
 const INACTIVITY_DAYS: Record<string, number> = { ca: 30, ep: 60 };
+const INACTIVITY_DEFAULT_DAYS = 30;
+/** Pago reportado espera la validación de Caja: no se cierra por tiempo. */
+const NEVER_AUTO_CLOSE = ['pago_reportado'];
 
 function parseHm(hm: string): number {
   const [h, m] = hm.split(':').map((n) => Number(n));
@@ -30,8 +42,8 @@ export class EducacionShiftService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly wa: WhatsappCrmClientService,
-    private readonly prospectia: ProspectiaClientService,
+    private readonly waQueue?: EducacionWaQueueService,
+    private readonly prospectia?: ProspectiaClientService,
   ) {}
 
   async upsertShift(input: {
@@ -169,6 +181,8 @@ export class EducacionShiftService {
         OR: [{ advisorEmail: null }, { advisorEmail: '' }],
         stageSlug: { in: ['por_contactar', 'contactado'] },
         commercialAuthority: 'one',
+        // Los importados los reparte el coordinador.
+        NOT: { externalId: { startsWith: 'manual:import:' } },
       },
       orderBy: [{ createdAt: 'asc' }],
       take: 500,
@@ -350,103 +364,26 @@ export class EducacionShiftService {
     return lastWon?.advisorEmail?.toLowerCase() ?? null;
   }
 
-  /** Registra intento de mensajería/llamada con tope diario por ciclo. */
+  /** Toque de nuestro lado (un toque por canal al día) o respuesta del cliente (reinicia los toques). */
   async registerAttempt(input: {
     opportunityId: string;
-    kind: 'call' | 'messaging';
-    platform: string;
+    channel: TouchChannel;
+    platform?: string;
+    at?: Date;
     actorEmail?: string;
-    countsTowardLimit?: boolean;
     externalRef?: string;
     notes?: string;
-    /** Reinicia contadores (respuesta atribuida). */
     resetOnReply?: boolean;
   }) {
-    const opp = await this.prisma.educacionOpportunity.findUnique({
-      where: { id: input.opportunityId },
-    });
-    if (!opp || opp.closedAt) {
-      return { recorded: false, reason: 'cerrado_o_inexistente' };
-    }
-    if (opp.commercialAuthority === 'wa') return { recorded: false, reason: 'autoridad_wa' };
-    if (input.resetOnReply) {
-      await this.prisma.educacionOpportunity.update({
-        where: { id: opp.id },
-        data: {
-          totalCallAttempts: 0,
-          totalMessageAttempts: 0,
-          callAttemptsOnDay: 0,
-          messageAttemptsOnDay: 0,
-          eighthAttemptAt: null,
-          inactivitySide: 'team',
-          lastInteractionAt: new Date(),
-        },
-      });
-      return { recorded: true, reset: true };
-    }
-
-    const dayKey = limaDayKey();
-    const counts = input.countsTowardLimit !== false;
-    if (counts) {
-      if (input.kind === 'call' && opp.callAttemptDay === dayKey && opp.callAttemptsOnDay >= 1) {
-        return { recorded: false, reason: 'limite_diario_llamada' };
-      }
-      if (input.kind === 'messaging' && opp.messageAttemptDay === dayKey && opp.messageAttemptsOnDay >= 1) {
-        return { recorded: false, reason: 'limite_diario_mensajeria' };
-      }
-    }
-
-    await this.prisma.educacionAttemptLog.create({
-      data: {
-        id: randomUUID(),
-        opportunityId: opp.id,
-        kind: input.kind,
-        platform: input.platform,
-        dayKey,
-        countsTowardLimit: counts,
-        actorEmail: input.actorEmail ?? null,
-        externalRef: input.externalRef ?? null,
-        notes: input.notes ?? null,
-      },
-    });
-
-    if (!counts) return { recorded: true, counts_toward_limit: false };
-
-    const totalCall = input.kind === 'call' ? opp.totalCallAttempts + 1 : opp.totalCallAttempts;
-    const totalMsg = input.kind === 'messaging' ? opp.totalMessageAttempts + 1 : opp.totalMessageAttempts;
-    const total = totalCall + totalMsg;
-    await this.prisma.educacionOpportunity.update({
-      where: { id: opp.id },
-      data: {
-        ...(input.kind === 'call'
-          ? {
-              callAttemptDay: dayKey,
-              callAttemptsOnDay: opp.callAttemptDay === dayKey ? opp.callAttemptsOnDay + 1 : 1,
-              totalCallAttempts: totalCall,
-            }
-          : {
-              messageAttemptDay: dayKey,
-              messageAttemptsOnDay: opp.messageAttemptDay === dayKey
-                ? opp.messageAttemptsOnDay + 1
-                : 1,
-              totalMessageAttempts: totalMsg,
-            }),
-        eighthAttemptAt: total >= MAX_ATTEMPTS && !opp.eighthAttemptAt
-          ? new Date()
-          : opp.eighthAttemptAt,
-        inactivitySide: 'lead',
-        lastInteractionAt: new Date(),
-      },
-    });
-    return { recorded: true, total_attempts: total };
+    return this.prisma.$transaction(async (tx): Promise<Record<string, unknown>> => input.resetOnReply
+      ? recordReply(tx, input.opportunityId, input.at)
+      : recordTouch(tx, input));
   }
 
   @Cron('*/10 * * * *')
   async cronAutomations() {
     if (!isBackgroundProcess()) return;
     try {
-      await this.distributeShiftQueue();
-      await this.applyReassignments();
       await this.applyAutoCloses();
     } catch (err) {
       this.logger.warn(`cronAutomations: ${err instanceof Error ? err.message : err}`);
@@ -545,112 +482,36 @@ export class EducacionShiftService {
   }
 
   /**
-   * 3 días sin gestión → reasignar. Gestión = cualquier actividad del ciclo en ONE salvo mensajes del cliente
-   * (incluye cambios de etapa desde WA, Prospectia y Anura), un cambio de asesor, o una respuesta del asesor
-   * en mali-whatsapp o Prospectia. `deadlineStartedAt` guarda la última gestión conocida (o una fecha pactada).
+   * Cierres automáticos:
+   * - 8 toques sin respuesta + 24 h → sin_respuesta
+   * - Sin interacción de ningún lado: 30 días CA, 60 días EP, 30 días otras → inactividad
    */
-  async applyReassignments(actorEmail = 'system@mali', now = new Date()) {
-    // Sin nadie de turno no se consulta a WA ni a Prospectia: no habría a quién pasar el ciclo.
-    if (!(await this.connectedOnShift(now)).length) return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
-    const cutoff = new Date(now.getTime() - REASSIGN_IDLE_DAYS * 24 * 60 * 60_000);
-    const stale = await this.prisma.educacionOpportunity.findMany({
-      where: {
-        closedAt: null,
-        advisorEmail: { not: null },
-        commercialAuthority: 'one',
-        OR: [{ deadlineStartedAt: { lte: cutoff } }, { deadlineStartedAt: null, createdAt: { lte: cutoff } }],
-      },
-      orderBy: [{ deadlineStartedAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }],
-      take: 100,
-      select: {
-        id: true, advisorEmail: true, createdAt: true, deadlineStartedAt: true,
-        waCycleId: true, prospectiaConversationId: true,
-        activities: {
-          where: { NOT: { channel: 'whatsapp', direction: 'inbound' } },
-          orderBy: { occurredAt: 'desc' }, take: 1, select: { occurredAt: true },
-        },
-        ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
-      },
-    });
-    if (!stale.length) return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
-
-    const waReplies = new Map<number, Date>();
-    const waIds = stale.flatMap(opp => opp.waCycleId != null ? [opp.waCycleId] : []);
-    if (waIds.length) {
-      if (!this.wa.configured) return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
+  /**
+   * Última actividad del ciclo en mali-whatsapp y Prospectia. null: no hay otra herramienta o no registra
+   * actividad; undefined: no se pudo consultar (entonces no se cierra).
+   */
+  private async lastActivityOutsideOne(
+    opp: { waCycleId: number | null; prospectiaConversationId: number | null },
+    waRows: Map<number, { last_interaction_at?: string | null }> | null,
+  ): Promise<Date | null | undefined> {
+    const dates: number[] = [];
+    if (opp.waCycleId != null) {
+      if (!waRows) return undefined;
+      const at = Date.parse(waRows.get(opp.waCycleId)?.last_interaction_at ?? '');
+      if (Number.isFinite(at)) dates.push(at);
+    }
+    if (opp.prospectiaConversationId != null && this.prospectia?.enabled) {
       try {
-        for (const row of await this.wa.fetchEducationCycleLastReplies(waIds)) waReplies.set(row.cycle_id, new Date(row.at));
-      } catch (err) {
-        this.logger.warn(`Reasignación en pausa, mali-whatsapp no respondió: ${err instanceof Error ? err.message : err}`);
-        return { reassigned: 0, awaiting_coordinator: 0, refreshed: 0 };
+        const conversation = await this.prospectia.getConversation(opp.prospectiaConversationId);
+        const at = Number(conversation?.last_activity_at) * 1000;
+        if (Number.isFinite(at) && at > 0) dates.push(at);
+      } catch {
+        return undefined;
       }
     }
-    // undefined = Prospectia no respondió: ese ciclo no se toca en esta vuelta.
-    const prospectiaReplies = new Map<string, Date | null | undefined>();
-    const withConversation = stale.filter(opp => opp.prospectiaConversationId != null);
-    for (let offset = 0; offset < withConversation.length; offset += 5) {
-      await Promise.all(withConversation.slice(offset, offset + 5).map(async opp => {
-        const last = await this.prospectia.lastAgentMessage(opp.prospectiaConversationId!).catch(() => undefined);
-        prospectiaReplies.set(opp.id, last === undefined ? undefined : last?.at ?? null);
-      }));
-    }
-
-    let reassigned = 0;
-    let awaitingCoordinator = 0;
-    let refreshed = 0;
-    for (const opp of stale) {
-      if (opp.prospectiaConversationId != null && prospectiaReplies.get(opp.id) === undefined) continue;
-      const lastManaged = new Date(Math.max(...[
-        opp.deadlineStartedAt ?? opp.createdAt,
-        opp.activities[0]?.occurredAt,
-        opp.ownershipChanges[0]?.createdAt,
-        opp.waCycleId != null ? waReplies.get(opp.waCycleId) : undefined,
-        prospectiaReplies.get(opp.id),
-      ].flatMap(date => date ? [date.getTime()] : [])));
-      if (lastManaged > cutoff) {
-        // Hubo gestión: se guarda para no volver a consultarla hasta que pasen otros 3 días.
-        await this.prisma.educacionOpportunity.update({ where: { id: opp.id }, data: { deadlineStartedAt: lastManaged } });
-        refreshed += 1;
-        continue;
-      }
-      const next = await this.pickReassignmentCandidate(opp.advisorEmail, now);
-      if (!next) {
-        // Sin elegibles: ciclo visible al coordinador; no forzar titular inválido.
-        awaitingCoordinator += 1;
-        continue;
-      }
-      await this.prisma.$transaction(async (tx) => {
-        await tx.educacionOpportunity.update({
-          where: { id: opp.id },
-          data: {
-            advisorEmail: next,
-            nextActionOwnerEmail: next,
-            deadlineStartedAt: now,
-          },
-        });
-        await tx.educacionOwnershipChange.create({
-          data: {
-            id: randomUUID(),
-            opportunityId: opp.id,
-            fromEmail: opp.advisorEmail,
-            toEmail: next,
-            actorEmail,
-            source: 'reassign_sla',
-            reason: `${REASSIGN_IDLE_DAYS} días sin gestión`,
-          },
-        });
-      });
-      reassigned += 1;
-    }
-    return { reassigned, awaiting_coordinator: awaitingCoordinator, refreshed };
+    return dates.length ? new Date(Math.max(...dates)) : null;
   }
 
-  /**
-   * Cierres automáticos:
-   * - Tras 8.º intento + 24h sin respuesta → sin_respuesta
-   * - Inactividad 30d CA / 60d EP si acción del lado del lead
-   * Prioridad: respeta 24h del 8.º intento aunque inactividad esté cerca.
-   */
   async applyAutoCloses() {
     const now = new Date();
     let closedSinRespuesta = 0;
@@ -661,6 +522,7 @@ export class EducacionShiftService {
         closedAt: null,
         eighthAttemptAt: { lte: new Date(now.getTime() - EIGHTH_WAIT_MS) },
         paymentReviewPending: false,
+        stageSlug: { notIn: NEVER_AUTO_CLOSE },
         commercialAuthority: 'one',
       },
       take: 100,
@@ -675,9 +537,6 @@ export class EducacionShiftService {
         },
       });
       if (pendingAmbiguous) continue;
-      if (opp.nextActionType === 'contacto_acordado' && opp.nextActionAt && opp.nextActionAt > now) {
-        continue;
-      }
       await this.prisma.educacionOpportunity.update({
         where: { id: opp.id },
         data: {
@@ -691,31 +550,41 @@ export class EducacionShiftService {
       closedSinRespuesta += 1;
     }
 
-    for (const [category, days] of Object.entries(INACTIVITY_DAYS)) {
+    const known = Object.keys(INACTIVITY_DAYS);
+    const groups: Array<[Prisma.EducacionOpportunityWhereInput, number]> = [
+      ...Object.entries(INACTIVITY_DAYS).map(([category, days]) => [{ category }, days] as [Prisma.EducacionOpportunityWhereInput, number]),
+      [{ category: { notIn: known } }, INACTIVITY_DEFAULT_DAYS],
+    ];
+    const wa = await this.waQueue?.read();
+    const waRows = new Map((wa?.rows ?? []).map(row => [row.id, row]));
+    for (const [byCategory, days] of groups) {
       const since = new Date(now.getTime() - days * 24 * 60 * 60_000);
+      // Sin interacción de ningún lado: lastInteractionAt guarda la última, nuestra o del cliente.
       const stale = await this.prisma.educacionOpportunity.findMany({
         where: {
+          AND: [byCategory, {
+            OR: [{ lastInteractionAt: { lte: since } }, { lastInteractionAt: null, createdAt: { lte: since } }],
+          }],
           closedAt: null,
-          category,
-          inactivitySide: 'lead',
           paymentReviewPending: false,
           commercialAuthority: 'one',
-          lastInteractionAt: { lte: since },
-          OR: [{ eighthAttemptAt: null }, { eighthAttemptAt: { gt: new Date(now.getTime() - EIGHTH_WAIT_MS) } }],
+          // Con 8 toques manda el cierre por Sin respuesta.
+          eighthAttemptAt: null,
+          stageSlug: { notIn: NEVER_AUTO_CLOSE },
         },
+        orderBy: { lastInteractionAt: { sort: 'asc', nulls: 'first' } },
         take: 100,
       });
       for (const opp of stale) {
-        // Si ya está en ventana de 8.º intento, no cerrar por inactividad aún.
-        if (opp.eighthAttemptAt) {
-          const waitEnd = opp.eighthAttemptAt.getTime() + EIGHTH_WAIT_MS;
-          if (now.getTime() < waitEnd) continue;
-        }
-        if (opp.nextActionType === 'contacto_acordado' && opp.nextActionAt && opp.nextActionAt > now) {
+        // ONE es la unión: antes de cerrar se mira la última actividad en mali-whatsapp y Prospectia.
+        const outside = await this.lastActivityOutsideOne(opp, wa?.status === 'ok' ? waRows : null);
+        if (outside === undefined) continue;
+        if (outside && outside > since) {
+          await this.prisma.educacionOpportunity.updateMany({
+            where: { id: opp.id, OR: [{ lastInteractionAt: null }, { lastInteractionAt: { lt: outside } }] },
+            data: { lastInteractionAt: outside },
+          });
           continue;
-        }
-        if (opp.totalCallAttempts + opp.totalMessageAttempts >= MAX_ATTEMPTS) {
-          continue; // Prioridad del cierre sin_respuesta
         }
         await this.prisma.educacionOpportunity.update({
           where: { id: opp.id },

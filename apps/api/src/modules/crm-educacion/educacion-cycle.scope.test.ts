@@ -47,38 +47,36 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.equal(chats.whatsapp_status, 'excluded');
   });
 
-  it('portfolio prioriza mis pendientes, luego cobertura y después el resto', async () => {
-    const date = new Date('2026-01-01T12:00:00Z');
-    const row = (id: string, advisorEmail: string, nextActionOwnerEmail: string | null, nextActionType: string | null) => ({
-      id, advisorEmail, nextActionOwnerEmail, nextActionType, nextActionAt: date, closedAt: null,
+  it('ordena por último contacto (más reciente primero) mezclando ONE y mali-whatsapp, y pagina sobre el total', async () => {
+    const at = (day: number) => new Date(`2026-01-${String(day).padStart(2, '0')}T12:00:00Z`);
+    const row = (id: string, day: number) => ({
+      id, advisorEmail: 'asesor@mali.pe', nextActionOwnerEmail: null, nextActionType: null, nextActionAt: null, closedAt: null,
       commercialAuthority: 'one', stageSlug: 'evaluando', category: 'ca', channel: 'manual',
       sourceLabel: null, interestCourse: null, interestSede: null, waCycleId: null, paymentReviewPending: false,
-      totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null, createdAt: date, updatedAt: date,
+      totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null, createdAt: at(1), updatedAt: at(1),
+      lastInteractionAt: at(day),
       person: { id: `p-${id}`, name: id, lastName: null, phone: null, email: null, waContactId: null },
       beneficiary: null,
     });
     const prisma = {
       educacionOpportunity: {
-        count: async () => 3,
-        findMany: async ({ where, select }: { where?: { AND?: unknown[] }; select?: unknown }) => {
-          if (select) return [];
-          const bucket = where?.AND?.[1] as Record<string, unknown> | undefined;
-          if (bucket && 'closedAt' in bucket && bucket.closedAt === null && 'nextActionType' in bucket) {
-            return [row('mine-pending', 'asesor@mali.pe', 'asesor@mali.pe', 'reintento')];
-          }
-          if (bucket && 'AND' in bucket) {
-            return [row('cover', 'otro@mali.pe', 'asesor@mali.pe', 'contacto_acordado')];
-          }
-          return [row('mine-open', 'asesor@mali.pe', 'asesor@mali.pe', null)];
-        },
+        count: async () => 2,
+        findMany: async ({ select }: { select?: unknown }) => select ? [] : [row('one-5', 5), row('one-2', 2)],
       },
     };
-    const whatsapp = { read: async () => ({ status: 'ok', rows: [] }) };
-    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
-    const queue = await service.listQueue({
-      view: 'portfolio', actorEmail: 'asesor@mali.pe', isCoordinator: false, cycleState: 'open',
+    const wa = (id: number, day: number) => ({
+      id, contact_id: id, category: 'ca', advisor_email: 'asesor@mali.pe', advisor_name: null, name: `wa-${day}`, last_name: null,
+      stage_slug: 'evaluando', source_label: null, channel: null, interest_course: null, started_at: at(1).toISOString(),
+      updated_at: at(1).toISOString(), closed_at: null, close_reason: null, promise_at: null, requires_review: false,
+      last_interaction_at: at(day).toISOString(),
     });
-    assert.deepEqual(queue.items.map(item => item.id), ['mine-pending', 'cover', 'mine-open']);
+    const whatsapp = { read: async () => ({ status: 'ok', rows: [wa(1, 3), wa(2, 7)] }) };
+    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
+    const queue = await service.listQueue({ view: 'portfolio', actorEmail: 'asesor@mali.pe', isCoordinator: false });
+    assert.deepEqual(queue.items.map(item => item.id), ['wa-cycle-2', 'one-5', 'wa-cycle-1', 'one-2']);
+    const second = await service.listQueue({ view: 'portfolio', actorEmail: 'asesor@mali.pe', isCoordinator: false, page: 2, limit: 3 });
+    assert.deepEqual(second.items.map(item => item.id), ['one-2']);
+    assert.equal(queue.total, 4);
   });
 
   it('«Ver como» muestra la cartera del asesor elegido aunque quien consulta no sea coordinador', async () => {

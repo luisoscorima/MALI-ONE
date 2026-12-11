@@ -16,6 +16,7 @@ import { AnuraWebhookController } from './anura/anura-webhook.controller';
 import { EducacionBandejaService } from './educacion-bandeja.service';
 import { EducacionChannelEventService } from './educacion-channel-event.service';
 import { EducacionIntakeService } from './educacion-intake.service';
+import { EducacionLeadEntryService } from './educacion-lead-entry.service';
 import { EducacionCycleService } from './educacion-cycle.service';
 import { EducacionShiftService } from './educacion-shift.service';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
@@ -34,6 +35,7 @@ import { EducacionLiveService } from './educacion-live.service';
     EducacionBandejaService,
     EducacionChannelEventService,
     EducacionIntakeService,
+    EducacionLeadEntryService,
     EducacionCycleService,
     EducacionWaQueueService,
     EducacionWaStageSyncService,

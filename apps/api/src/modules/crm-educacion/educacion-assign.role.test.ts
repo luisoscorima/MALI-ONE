@@ -3,7 +3,10 @@ import { describe, it } from 'node:test';
 import { ForbiddenException } from '@nestjs/common';
 import { EducacionCycleService } from './educacion-cycle.service';
 
-function makeService(opp: { id: string; advisorEmail: string | null; closedAt: Date | null }) {
+function makeService(
+  opp: { id: string; advisorEmail: string | null; closedAt: Date | null },
+  siblings: Array<{ id: string; advisorEmail: string | null }> = [],
+) {
   const ownershipCreates: unknown[] = [];
   const updates: unknown[] = [];
   const prisma = {
@@ -22,15 +25,17 @@ function makeService(opp: { id: string; advisorEmail: string | null; closedAt: D
     },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
       educacionOpportunity: {
+        findMany: async () => siblings,
+        updateMany: async (q: unknown) => { updates.push(q); return { count: siblings.length }; },
         update: async (q: unknown) => {
           updates.push(q);
           return { ...opp, ...(q as { data: object }).data, person: {}, beneficiary: null };
         },
       },
       educacionOwnershipChange: {
-        create: async (q: unknown) => {
-          ownershipCreates.push(q);
-          return q;
+        createMany: async (q: { data: unknown[] }) => {
+          ownershipCreates.push(...q.data);
+          return { count: q.data.length };
         },
       },
     }),
@@ -75,5 +80,17 @@ describe('assignFromQueue · rol real', () => {
     });
     assert.equal((row as { advisorEmail?: string }).advisorEmail, 'nuevo@mali.pe');
     assert.equal(ownershipCreates.length, 1);
+  });
+
+  it('un asesor por lead: los otros ciclos abiertos de la persona pasan al mismo asesor', async () => {
+    const { service, ownershipCreates, updates } = makeService(
+      { id: 'opp-1', advisorEmail: 'viejo@mali.pe', closedAt: null },
+      [{ id: 'opp-2', advisorEmail: 'otro@mali.pe' }],
+    );
+    await service.assignFromQueue({
+      opportunityId: 'opp-1', advisorEmail: 'nuevo@mali.pe', actorEmail: 'coord@mali.pe', isCoordinator: true,
+    });
+    assert.deepEqual(ownershipCreates.map(row => (row as { opportunityId: string }).opportunityId), ['opp-1', 'opp-2']);
+    assert.deepEqual((updates[0] as { where: unknown; data: { advisorEmail: string } }).data.advisorEmail, 'nuevo@mali.pe');
   });
 });

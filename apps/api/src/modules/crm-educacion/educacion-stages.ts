@@ -47,12 +47,6 @@ export function isOpenEducacionStage(slug?: string | null): boolean {
   );
 }
 
-/** Una conversación efectiva sube las etapas iniciales a Evaluando; las demás se conservan. */
-export function stageAfterConversation(slug?: string | null): string {
-  const stage = normalizeEducacionStage(slug);
-  return stage === 'por_contactar' || stage === 'contactado' ? 'evaluando' : stage;
-}
-
 const STAGES = [
   {
     slug: 'por_contactar', label: 'Por contactar', terminal: false,

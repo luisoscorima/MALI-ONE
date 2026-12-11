@@ -132,7 +132,8 @@ export class ProspectiaClientService {
   }
 
   /** Listado paginado estilo Chatwoot/Prospectia. */
-  async listContactsPage(page = 1): Promise<{
+  /** sort: '-last_activity_at' lista primero los contactos con actividad más reciente. */
+  async listContactsPage(page = 1, sort?: '-last_activity_at'): Promise<{
     contacts: ProspectiaContact[];
     page: number;
     hasMore: boolean;
@@ -147,6 +148,7 @@ export class ProspectiaClientService {
       `https://prospectia.attachmedia.com/api/v1/accounts/${accountId}/contacts`,
     );
     url.searchParams.set('page', String(Math.max(1, page)));
+    if (sort) url.searchParams.set('sort', sort);
     try {
       const result = await this.get<{
         payload?: ProspectiaContact[] | { contacts?: ProspectiaContact[] };
@@ -237,6 +239,40 @@ export class ProspectiaClientService {
     return this.get<ProspectiaConversation>(new URL(`${base}/conversations/${conversationId}`), token);
   }
 
+  private unread?: { at: number; ids: Set<number> };
+  private unreadLoading?: Promise<Set<number>>;
+
+  /** Conversaciones abiertas o pendientes con mensajes sin leer en Prospectia (se guardan 90 s). */
+  unreadConversationIds(): Promise<Set<number>> {
+    if (!this.enabled) return Promise.resolve(new Set());
+    if (this.unread && Date.now() - this.unread.at < 90_000) return Promise.resolve(this.unread.ids);
+    this.unreadLoading ??= this.loadUnread().finally(() => { this.unreadLoading = undefined; });
+    return this.unreadLoading;
+  }
+
+  private async loadUnread() {
+    try {
+      const { base, token } = this.stageApi();
+      const ids = new Set<number>();
+      for (const status of ['open', 'pending']) {
+        // Cerca de 200 conversaciones abiertas hoy: 25 por página.
+        for (let page = 1; page <= 40; page++) {
+          const result = await this.get<{ data?: { payload?: Array<{ id: number; unread_count?: number }> } }>(
+            new URL(`${base}/conversations?status=${status}&assignee_type=all&page=${page}`), token,
+          );
+          const list = result.data?.payload ?? [];
+          for (const item of list) if ((item.unread_count ?? 0) > 0) ids.add(item.id);
+          if (list.length < 25) break;
+        }
+      }
+      this.unread = { at: Date.now(), ids };
+      return ids;
+    } catch (cause) {
+      this.logger.warn(`No leídos de Prospectia no disponibles: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return this.unread?.ids ?? new Set<number>();
+    }
+  }
+
   async hasCommercialStageAttribute() {
     const { base, token } = this.stageApi();
     const definitions = await this.get<Array<{ attribute_key: string; attribute_model: unknown; attribute_display_type: unknown }>>(
@@ -322,6 +358,26 @@ export class ProspectiaClientService {
       && message.sender?.type === 'user' && message.sender.id && emailById.has(message.sender.id) && message.created_at)
       .sort((a, b) => b.created_at! - a.created_at!)[0];
     return last ? { email: emailById.get(last.sender!.id!)!, at: new Date(last.created_at! * 1000) } : null;
+  }
+
+  /**
+   * Mensaje leído en la API (el webhook solo avisa). Cliente, o asesor humano (sin notas privadas ni bots);
+   * null si no cuenta o ya no está entre los ~20 recientes.
+   */
+  async conversationMessage(conversationId: number, messageId: number): Promise<
+    { from: 'client'; at: Date } | { from: 'agent'; at: Date; email: string } | null> {
+    const { base, token } = this.stageApi();
+    const { emailById } = await this.agents();
+    const page = await this.get<{ payload?: Array<{
+      id?: number; message_type?: number; private?: boolean; created_at?: number; sender?: { id?: number; type?: string } | null;
+    }> }>(new URL(`${base}/conversations/${conversationId}/messages`), token);
+    const message = page.payload?.find(item => item.id === messageId);
+    if (!message || message.private || !message.created_at) return null;
+    const at = new Date(message.created_at * 1000);
+    if (message.message_type === 0) return { from: 'client', at };
+    const agentId = message.sender?.type === 'user' ? message.sender.id : undefined;
+    return message.message_type === 1 && agentId && emailById.has(agentId)
+      ? { from: 'agent', at, email: emailById.get(agentId)! } : null;
   }
 
   async advisorEmailFor(contactId: number): Promise<string | null> {

@@ -6,7 +6,6 @@ import {
   limaDayKey,
   normalizeEducacionStage,
   isOpenEducacionStage,
-  stageAfterConversation,
 } from './educacion-stages';
 
 describe('educacion-stages', () => {
@@ -31,12 +30,6 @@ describe('educacion-stages', () => {
     assert.equal(isOpenEducacionStage('sin_respuesta'), false);
   });
 
-  it('una conversación solo sube las etapas iniciales', () => {
-    assert.equal(stageAfterConversation('por_contactar'), 'evaluando');
-    assert.equal(stageAfterConversation('esperando_respuesta'), 'evaluando');
-    assert.equal(stageAfterConversation('interesado'), 'interesado');
-    assert.equal(stageAfterConversation('promesa_de_pago'), 'promesa_de_compra');
-  });
 
   it('expone 6 abiertas + 4 cierres con los nombres de la lista de Prospectia', () => {
     const catalog = commercialStagesCatalog();

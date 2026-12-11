@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { WhatsappCrmClientService } from '../../crm/whatsapp-crm-client.service';
+import { recordReply, recordTouch } from '../educacion-touch';
 import { AnuraClientService, type AnuraCdr } from './anura-client.service';
 
 function digits(raw: string | null | undefined): string {
@@ -488,14 +489,20 @@ export class AnuraIngestService {
         externalSystem: 'anura',
       },
     });
-    // Llamada atendida = primer contacto: solo avanza desde Por contactar.
-    if (result === 'reached' && match?.opportunityId) {
-      await this.prisma.educacionOpportunity.updateMany({
-        where: { id: match.opportunityId, stageSlug: 'por_contactar', closedAt: null, paymentReviewPending: false },
-        data: {
-          stageSlug: 'contactado', stageChangeActor: await this.agentEmail(cdr) ?? 'Anura',
-          stageChangeSource: 'anura', stageChangeNote: 'Llamada contestada',
-        },
+    // Llamada nuestra = toque (contestada o no) y Por contactar → Contactado. Si el cliente llama o contesta,
+    // también es su respuesta: se reinician los toques.
+    if (match?.opportunityId) {
+      const opportunityId = match.opportunityId;
+      const inbound = created.direction === 'inbound';
+      const actorEmail = await this.agentEmail(cdr);
+      await this.prisma.$transaction(async tx => {
+        if (!inbound || result === 'reached') {
+          await recordTouch(tx, {
+            opportunityId, channel: 'llamada', platform: 'anura', at: created.occurredAt,
+            actorEmail, externalRef, notes: result === 'reached' ? 'Llamada contestada' : 'Llamada sin contestar',
+          });
+        }
+        if (inbound || result === 'reached') await recordReply(tx, opportunityId, created.occurredAt);
       });
     }
     return {

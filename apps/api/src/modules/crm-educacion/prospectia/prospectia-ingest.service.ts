@@ -18,6 +18,9 @@ const CURSOR_ID = 'default';
 const CHANNEL = 'prospectia';
 const PAGE_DELAY_MS = 600;
 const MAX_PAGES_PER_RUN = 20;
+/** Primera pasada incremental sin marca previa: 14 días hacia atrás. */
+const FIRST_PASS_MS = 14 * 24 * 60 * 60_000;
+const WATERMARK_MARGIN_MS = 10 * 60_000;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -124,18 +127,26 @@ export class ProspectiaIngestService {
       });
 
       const cursor = await this.ensureCursor();
-      let page =
-        opts.mode === 'backfill'
-          ? 1
-          : Math.max(1, cursor.lastPage || 1);
+      // Incremental: de la actividad más reciente hacia atrás, hasta la marca de la pasada anterior.
+      // Una pasada larga sigue en la próxima corrida desde lastPage.
+      const incremental = opts.mode === 'incremental';
+      const runStart = new Date();
+      const passStart = (incremental && cursor.passStartedAt) || runStart;
+      const watermark = (cursor.watermarkAt ?? new Date(runStart.getTime() - FIRST_PASS_MS)).getTime() - WATERMARK_MARGIN_MS;
+      let page = incremental && cursor.passStartedAt ? Math.max(1, cursor.lastPage || 1) : 1;
       let pagesDone = 0;
       let lastSeen: string | null = cursor.lastSeenExternalId;
+      let passDone = false;
 
       while (pagesDone < opts.maxPages) {
-        const listed = await this.prospectia.listContactsPage(page);
-        if (!listed.contacts.length) break;
+        const listed = await this.prospectia.listContactsPage(page, incremental ? '-last_activity_at' : undefined);
+        if (!listed.contacts.length) { passDone = true; break; }
 
         for (const contact of listed.contacts) {
+          if (incremental && ((contact.last_activity_at ?? contact.created_at ?? 0) * 1000) < watermark) {
+            passDone = true;
+            break;
+          }
           const result = await this.upsertFromProspectiaContact(contact);
           if (result === 'created') created += 1;
           else if (result === 'updated') updated += 1;
@@ -146,10 +157,12 @@ export class ProspectiaIngestService {
 
         pagesDone += 1;
         const nextPage = page + 1;
+        if (!listed.hasMore) passDone = true;
         await this.prisma.educacionProspectiaCursor.update({
           where: { id: CURSOR_ID },
           data: {
             lastPage: listed.hasMore ? nextPage : page,
+            ...(incremental ? { passStartedAt: passStart } : {}),
             lastSeenExternalId: lastSeen,
             lastPolledAt: new Date(),
             lastRunCreated: created,
@@ -159,8 +172,14 @@ export class ProspectiaIngestService {
           },
         });
 
-        if (!listed.hasMore) break;
+        if (passDone) break;
         page = nextPage;
+      }
+      if (incremental && passDone) {
+        await this.prisma.educacionProspectiaCursor.update({
+          where: { id: CURSOR_ID },
+          data: { watermarkAt: passStart, passStartedAt: null, lastPage: 1 },
+        });
       }
 
       await this.prisma.educacionProspectiaCursor.update({
@@ -227,8 +246,9 @@ export class ProspectiaIngestService {
       enrichment.category = extras.category;
     }
     const externalId = String(contact.id);
-    const lastInteractionAt = contact.last_activity_at
-      ? new Date(contact.last_activity_at * 1000)
+    const lastActivity = Math.max(contact.last_activity_at ?? 0, conversation?.last_activity_at ?? 0);
+    const lastInteractionAt = lastActivity
+      ? new Date(lastActivity * 1000)
       : contact.created_at
         ? new Date(contact.created_at * 1000)
         : new Date();

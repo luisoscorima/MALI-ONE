@@ -5,7 +5,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
-import { EDUCACION_CLOSE_REASONS, normalizeEducacionStage, stageAfterConversation } from './educacion-stages';
+import { EDUCACION_CLOSE_REASONS, normalizeEducacionStage } from './educacion-stages';
 import { adoptAdvisor, validEmail } from './educacion-advisor';
 
 /**
@@ -88,9 +88,10 @@ export class EducacionChannelApplyService {
       case 'wa.message.inbound':
         return this.applyInboundMessage(payload);
       case 'wa.template.followup':
-        return this.applyMessagingAttempt(payload, true);
+      case 'wa.message.outbound':
+        return this.applyMessagingAttempt(payload, payload.massive === true ? 'masivo' : 'mali_whatsapp', row.occurredAt);
       case 'wa.campaign.send':
-        return this.applyMessagingAttempt(payload, false);
+        return this.applyMessagingAttempt(payload, 'masivo', row.occurredAt);
       case 'education.cycle.insert':
       case 'education.cycle.update':
         return this.applyWaCycleStage(payload, row.occurredAt ?? new Date());
@@ -140,6 +141,8 @@ export class EducacionChannelApplyService {
     paymentReviewPending: boolean; activities: Array<{ occurredAt: Date }>;
   }, stage: string, payload: Record<string, unknown>, occurredAt: Date, advisorEmail: string | null) {
     if (opp.closedAt && opp.closeReason === 'venta_exitosa') return { skipped: true, reason: 'venta_confirmada' };
+    // Venta exitosa solo la fija Caja al confirmar el pago (después de Pago reportado), nunca una herramienta.
+    if (stage === 'venta_exitosa') return { skipped: true, reason: 'venta_solo_caja' };
     if (normalizeEducacionStage(opp.stageSlug) === stage) return { skipped: true, reason: 'sin_cambio' };
     if (opp.paymentReviewPending) return { skipped: true, reason: 'pago_en_revision' };
     const lastChange = opp.activities[0]?.occurredAt;
@@ -251,25 +254,11 @@ export class EducacionChannelApplyService {
       select: { advisorEmail: true, commercialAuthority: true, stageSlug: true },
     });
     if (before?.commercialAuthority === 'wa') return { linked: false, reason: 'autoridad_wa' };
-    await this.shifts.registerAttempt({
-      opportunityId,
-      kind: 'messaging',
-      platform: 'mali_whatsapp',
-      resetOnReply: true,
-      actorEmail: payload.actorEmail ? String(payload.actorEmail) : undefined,
-      externalRef: payload.messageId ? String(payload.messageId) : undefined,
-    });
-
+    // El cliente escribió: reinicia toques. La etapa no cambia (Por contactar sigue hasta que le escribamos).
+    await this.shifts.registerAttempt({ opportunityId, channel: 'mali_whatsapp', resetOnReply: true });
     await this.prisma.educacionOpportunity.updateMany({
       where: { id: opportunityId, closedAt: null, commercialAuthority: 'one' },
-      data: {
-        stageSlug: stageAfterConversation(before?.stageSlug),
-        stageChangeActor: 'mali-whatsapp',
-        stageChangeSource: 'mali_whatsapp',
-        cameWithInbound: true,
-        lastInteractionAt: new Date(),
-        inactivitySide: 'team',
-      },
+      data: { cameWithInbound: true },
     });
     return {
       linked: true,
@@ -280,7 +269,8 @@ export class EducacionChannelApplyService {
 
   private async applyMessagingAttempt(
     payload: Record<string, unknown>,
-    countsTowardLimit: boolean,
+    channel: 'mali_whatsapp' | 'masivo',
+    occurredAt?: Date,
   ) {
     const opportunityId = await this.resolveOpportunityId(payload);
     if (!opportunityId) return { recorded: false, reason: 'sin_opportunity' };
@@ -292,12 +282,11 @@ export class EducacionChannelApplyService {
     });
     const recorded = await this.shifts.registerAttempt({
       opportunityId,
-      kind: 'messaging',
-      platform: 'mali_whatsapp',
-      countsTowardLimit,
+      channel,
+      at: occurredAt,
       actorEmail: payload.actorEmail ? String(payload.actorEmail) : undefined,
       externalRef: payload.messageId ? String(payload.messageId) : undefined,
-      notes: countsTowardLimit ? 'plantilla_seguimiento' : 'campaña_general',
+      notes: channel === 'masivo' ? 'masivo' : payload.templateName ? 'plantilla_seguimiento' : undefined,
     });
     const after = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },

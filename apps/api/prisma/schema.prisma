@@ -915,8 +915,10 @@ model EducacionOpportunity {
   nextActionType    String?
   nextActionAt      DateTime?
   nextActionOwnerEmail String?
-  /// Inicio del plazo de 3 días de atención (reasignación)
+  /// Inicio del plazo de 3 días de atención
   deadlineStartedAt DateTime?
+  /// Cuándo se asignó el asesor actual (lo fija un trigger al cambiar advisorEmail). 3 días en Por contactar → para reasignar.
+  assignedAt        DateTime?
   /// Contadores de intentos (día Lima YYYY-MM-DD)
   callAttemptDay       String?
   callAttemptsOnDay    Int      @default(0)
@@ -955,6 +957,7 @@ model EducacionOpportunity {
   @@index([beneficiaryPersonId])
   @@index([nextActionAt])
   @@index([deadlineStartedAt])
+  @@index([stageSlug, assignedAt])
   @@index([closeReason])
 }
 
@@ -1102,6 +1105,10 @@ model EducacionProspectiaCursor {
   lastRunCreated     Int       @default(0)
   lastRunUpdated     Int       @default(0)
   lastRunSkipped     Int       @default(0)
+  /// Incremental: contactos con actividad anterior a esta fecha ya se leyeron.
+  watermarkAt        DateTime?
+  /// Inicio de la pasada incremental en curso (continúa en lastPage); null si no hay pasada a medias.
+  passStartedAt      DateTime?
 }
 
 /// Actividad multicanal (llamada, email, etc.). waCycleId y/o opportunityId.

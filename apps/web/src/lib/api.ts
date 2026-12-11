@@ -1088,6 +1088,8 @@ export const api = {
   patchCrmEducationOpportunity: (id: string, body: {
     stage_slug?: string; note?: string; advisor_email?: string | null;
     interest_course?: string | null; close?: boolean; observation?: string;
+    /** Fecha opcional de la observación: ese día el ciclo aparece en Pendientes. */
+    observation_at?: string;
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
@@ -1101,8 +1103,13 @@ export const api = {
     request('/api/crm-educacion/wa-links/dismiss', { method: 'POST', body: JSON.stringify(body) }),
   listCrmEducationQueue: (params?: {
     categoria?: string; page?: number; limit?: number;
-    view?: 'unassigned' | 'all_open' | 'all_cycles' | 'closed' | 'overdue' | 'my_pending' | 'my_cycles' | 'portfolio';
+    view?: 'unassigned' | 'all_open' | 'all_cycles' | 'closed' | 'overdue' | 'to_reassign' | 'my_pending' | 'my_cycles' | 'portfolio';
     contactId?: string; waContactId?: number;
+    bucket?: 'pending' | 'active' | 'closed';
+    stage?: string; course?: string; sede?: string;
+    sort?: 'last_contact' | 'created'; order?: 'asc' | 'desc';
+    /** Rango de último contacto (ISO). */
+    from?: string; to?: string;
     advisor?: string; query?: string;
     task?: 'registered' | 'review' | 'overdue';
     cycleState?: 'open' | 'closed';
@@ -1124,6 +1131,9 @@ export const api = {
     if (params?.system) qs.set('system', params.system);
     if (params?.origin) qs.set('origin', params.origin);
     if (params?.interaction) qs.set('interaction', params.interaction);
+    for (const key of ['bucket', 'stage', 'course', 'sede', 'sort', 'order', 'from', 'to'] as const) {
+      if (params?.[key]) qs.set(key, params[key]!);
+    }
     return request<{
       items: Array<{
         id: string; wa_contact_id?: number | null; can_open: boolean; stage_slug: string; category: string; channel: string;
@@ -1134,6 +1144,10 @@ export const api = {
         closed_at: string | null; close_reason: string | null; requires_review_for_action: boolean;
         payment_review_pending?: boolean; total_attempts?: number;
         created_at: string;
+        /** Último mensaje o gestión de cualquiera de los dos lados. */
+        last_contact_at?: string | null;
+        /** El chat de mali-whatsapp tiene mensajes sin leer. */
+        unread?: boolean;
         person: {
           id: string; name: string | null; last_name: string | null;
           phone: string | null; email: string | null;
@@ -1145,12 +1159,24 @@ export const api = {
       whatsapp_status: 'ok' | 'stale' | 'unavailable' | 'excluded';
     }>(`/api/crm-educacion/queue?${qs}`);
   },
+  getCrmEducationQueueFilterOptions: () =>
+    request<{ courses: string[]; sedes: string[] }>('/api/crm-educacion/queue/filter-options'),
+  lookupCrmEducationLead: (phone: string) => request<{
+    person: { id: string; name: string | null; last_name: string | null; phone: string | null } | null;
+    cycles: Array<{ id: string; course: string | null; sede: string | null; category: string; stage_slug: string; advisor_email: string | null }>;
+  }>(`/api/crm-educacion/leads/lookup?${new URLSearchParams({ phone })}`),
+  addCrmEducationLead: (body: {
+    phone: string; name?: string; last_name?: string; email?: string; category: 'ca' | 'ep' | 'general';
+    course?: string; sede?: string; channel: 'llamada' | 'mali_whatsapp' | 'prospectia' | 'manual';
+  }) => request<{ action: 'touch' | 'new_cycle' | 'new_lead'; opportunity_id: string }>('/api/crm-educacion/leads/add', {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+  importCrmEducationLeads: (rows: Array<Record<string, string | undefined>>) =>
+    request<{ created: number; skipped_existing: number; invalid: Array<{ row: number; reason: string }> }>(
+      '/api/crm-educacion/leads/import', { method: 'POST', body: JSON.stringify({ rows }) },
+    ),
   listCrmEducationAdvisors: () =>
     request<Array<{ email: string; name: string; cycles: number }>>('/api/crm-educacion/queue/advisors'),
-  listCrmEducationShifts: () =>
-    request<Array<{ id: string; advisorEmail: string; weekday: number; startTime: string; endTime: string }>>(
-      '/api/crm-educacion/shifts',
-    ),
   getCrmEducationCycleDetail: (id: string) =>
     request<{
       conversation_url?: string | null;
@@ -1163,7 +1189,7 @@ export const api = {
       wa_cycle_id: number | null;
       stage_slug: string; closed_at: string | null; close_reason: string | null;
       channel?: string;
-      observation?: { text: string; actor: string | null; date: string } | null;
+      observation?: { text: string; actor: string | null; date: string; remind_at?: string | null } | null;
       advisor_email: string | null; next_action_owner_email: string | null;
       next_action_type: string | null; next_action_at: string | null;
       person: { name: string | null; last_name: string | null; phone: string | null };
