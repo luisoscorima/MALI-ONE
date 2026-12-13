@@ -8,6 +8,8 @@ import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import {
+  INACTIVITY_DAYS,
+  INACTIVITY_DEFAULT_DAYS,
   limaDayKey,
   limaHm,
   limaWeekday,
@@ -25,9 +27,6 @@ export const toReassignWhere = (now = new Date()): Prisma.EducacionOpportunityWh
   assignedAt: { lte: new Date(now.getTime() - REASSIGN_DAYS * 24 * 60 * 60_000) },
 });
 const EIGHTH_WAIT_MS = 24 * 60 * 60_000;
-/** Días sin interacción de ningún lado antes de cerrar por Inactividad (otras categorías: 30). */
-const INACTIVITY_DAYS: Record<string, number> = { ca: 30, ep: 60 };
-const INACTIVITY_DEFAULT_DAYS = 30;
 /** Pago reportado espera la validación de Caja: no se cierra por tiempo. */
 const NEVER_AUTO_CLOSE = ['pago_reportado'];
 

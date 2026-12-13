@@ -4,10 +4,13 @@ import {
   classifyOpportunity,
   classifyProspectia,
   classifyWaChannel,
+  historicalClose,
+  waReportedSale,
   sourceForLinkTag,
   type LinkSourceMap,
 } from './educacion-captacion';
 import { courseChange, isReturn } from './prospectia/prospectia-ingest.service';
+import { matchWhatsappLink, normalizeWhatsappText } from '../links/whatsapp-ref.util';
 
 const seconds = (iso: string) => Date.parse(iso) / 1000;
 const contact = (attrs: Record<string, unknown>, createdIso = '2026-10-10T12:00:00Z') => ({
@@ -102,3 +105,80 @@ describe('Prospectia · ciclo nuevo y cambio de curso', () => {
     assert.deepEqual(courseChange({ ...open, closedAt: new Date() }, 'Pequeños Artistas'), {});
   });
 });
+
+describe('fase 3 · llegada de mali-whatsapp', () => {
+  const at = new Date('2026-12-10T15:00:00Z');
+  const opp = (payload: Record<string, unknown>) => ({ channel: 'wa_mirror', externalId: 'wa_mirror:educacion:x', sourceLabel: null, payload, createdAt: at });
+
+  it('anuncio de Meta: Detalle con el titular y el id del anuncio', () => {
+    const c = classifyOpportunity(opp({ channel: 'meta_ctwa', source_label: 'Gestión Cultural', ad_headline: 'Gestión Cultural', ad_id: '1202' }), new Map());
+    assert.deepEqual([c.source, c.medium, c.detail, c.system], ['meta', 'boton_whatsapp', 'Gestión Cultural · anuncio 1202', 'mali_whatsapp']);
+  });
+
+  it('ficha web: Campaña sale de utm_campaign', () => {
+    const c = classifyOpportunity(opp({ channel: 'widget', source_label: 'Web', campaign: 'veranearte' }), new Map());
+    assert.deepEqual([c.source, c.medium, c.campaign], ['web_mali', 'formulario', 'veranearte']);
+  });
+
+  it('enlace de ONE: el enlace exacto (slug) gana a su etiqueta', () => {
+    const links: LinkSourceMap = new Map([
+      ['brochure', { source: 'impresos', campaign: null }],
+      ['ref:afiche-27', { source: 'redes_sociales', campaign: 'Verano 2027' }],
+    ]);
+    const c = classifyOpportunity(opp({ channel: 'mali_one_link', source_key: 'afiche-27', source_label: 'brochure' }), links);
+    assert.deepEqual([c.source, c.medium, c.campaign], ['redes_sociales', 'enlace_one', 'Verano 2027']);
+  });
+
+  it('reconoce el enlace por ref: o por el texto prellenado', () => {
+    const catalog = [
+      { slug: 'b', tags: ['brochure'], text_normalized: normalizeWhatsappText('Hola, quiero información del curso') },
+      { slug: 'a', tags: ['banner'], text_normalized: normalizeWhatsappText('Hola, quiero información del curso') },
+    ];
+    assert.deepEqual(matchWhatsappLink('ref:b · hola', catalog), { slug: 'b', tags: ['brochure'], match: 'ref', ambiguous: false });
+    assert.deepEqual(matchWhatsappLink('Hola, quiero INFORMACIÓN del curso', catalog), { slug: 'a', tags: ['banner'], match: 'text', ambiguous: true });
+    assert.equal(matchWhatsappLink('hola', catalog), null);
+    assert.equal(matchWhatsappLink('Quiero matricularme en otra cosa', catalog), null);
+  });
+});
+
+describe('fase 4 · ciclos históricos de mali-whatsapp', () => {
+  const now = new Date('2026-12-13T12:00:00Z');
+  const old = new Date('2026-09-01T12:00:00Z');
+
+  it('una llegada en vivo nunca cierra, aunque el ciclo de mali-whatsapp sea viejo', () => {
+    assert.equal(historicalClose({ wa_last_interaction_at: '2026-08-01T00:00:00Z' }, new Date('2026-12-13T11:00:00Z'), now), null);
+  });
+
+  it('abierto con actividad en los últimos 30 días entra abierto', () => {
+    assert.equal(historicalClose({ wa_last_interaction_at: '2026-12-01T00:00:00Z' }, old, now), null);
+  });
+
+  it('abierto sin actividad hace 30 días o más entra cerrado con los días contados', () => {
+    const c = historicalClose({ wa_last_interaction_at: '2026-09-30T12:00:00Z' }, old, now);
+    assert.deepEqual(c && [c.closeReason, c.source, c.note, c.closedAt], ['inactividad', 'migracion_inactividad', '74 días sin actividad (migración)', now]);
+    assert.equal(historicalClose({}, old, now)?.note, 'Sin actividad registrada (migración)');
+  });
+
+  it('Extensión profesional espera 60 días, como el cierre automático', () => {
+    const last = { wa_last_interaction_at: '2026-10-30T12:00:00Z' }; // 44 días
+    assert.equal(historicalClose(last, old, now, 'ep'), null);
+    assert.equal(historicalClose(last, old, now, 'ca')?.note, '44 días sin actividad (migración)');
+    assert.equal(historicalClose({ wa_last_interaction_at: '2026-09-30T12:00:00Z' }, old, now, 'ep')?.note, '74 días sin actividad (migración)');
+  });
+
+  it('cerrado en mali-whatsapp entra cerrado; «perdido» pasa a «No interesado»', () => {
+    const lost = historicalClose({ wa_closed_at: '2026-10-05T00:00:00Z', wa_close_reason: 'lost' }, old, now);
+    assert.deepEqual(lost && [lost.closeReason, lost.source, lost.note], ['no_interesado', 'migracion_wa_cerrado', 'Cerrado en mali-whatsapp: perdido (migración)']);
+    const expired = historicalClose({ wa_closed_at: '2026-10-05T00:00:00Z', wa_close_reason: 'expired' }, old, now);
+    assert.deepEqual(expired && [expired.closeReason, expired.closedAt.toISOString()], ['inactividad', '2026-10-05T00:00:00.000Z']);
+  });
+
+  it('una venta o un pago reportado nunca entra por Inactividad: queda para «Pago reportado»', () => {
+    const sold = { wa_closed_at: '2026-10-05T00:00:00Z', wa_close_reason: 'sold', stage_slug: 'venta_exitosa' };
+    assert.equal(historicalClose(sold, old, now), null);
+    assert.equal(waReportedSale(sold), true);
+    assert.equal(historicalClose({ stage_slug: 'pago_reportado', wa_last_interaction_at: '2026-08-01T00:00:00Z' }, old, now), null);
+    assert.equal(waReportedSale({ stage_slug: 'contactado' }), false);
+  });
+});
+

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { useSearchParams } from 'react-router-dom';
-import { Columns3, Download, Ellipsis, Link2, Plus, Save, UsersRound } from 'lucide-react';
+import { Columns3, Download, Ellipsis, Link2, Save, UsersRound } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { PageHeader } from '@/components/page-header';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
@@ -118,27 +118,6 @@ type SaleReadyPrompt = {
   dni: string;
 };
 
-type ManualLeadDraft = {
-  source_key: 'manual_call' | 'manual_historical' | 'manual_organic';
-  categoria: 'ca' | 'ep';
-  name: string;
-  last_name: string;
-  phone: string;
-  email: string;
-  dni: string;
-  curso: string;
-};
-
-const EMPTY_MANUAL_LEAD: ManualLeadDraft = {
-  source_key: 'manual_call',
-  categoria: 'ep',
-  name: '',
-  last_name: '',
-  phone: '',
-  email: '',
-  dni: '',
-  curso: '',
-};
 const FIXED_COLUMNS = [
   ['name', 'Nombre'], ['categoria', 'Categoría'], ['last_name', 'Apellido'],
   ['phone', 'Teléfono'], ['wa_identity', 'Usuario WhatsApp'], ['email', 'Email'], ['dni', 'DNI'],
@@ -265,15 +244,6 @@ export function CrmEducacionPage() {
   const [exporting, setExporting] = useState(false);
   const [saleReadyPrompt, setSaleReadyPrompt] = useState<SaleReadyPrompt | null>(null);
   const [saleReadySaving, setSaleReadySaving] = useState(false);
-  const [manualLeadOpen, setManualLeadOpen] = useState(false);
-  const [manualLeadDraft, setManualLeadDraft] = useState<ManualLeadDraft>(EMPTY_MANUAL_LEAD);
-  const [manualLeadSaving, setManualLeadSaving] = useState(false);
-  const [manualLeadExists, setManualLeadExists] = useState<{
-    contact_id: number;
-    cycle_id: number | null;
-    assigned_user_label: string | null;
-    lead_status_label: string | null;
-  } | null>(null);
   const [cycles, setCycles] = useState<EducationCycle[]>([]);
   const [cycleTotal, setCycleTotal] = useState(0);
   const [cyclePage, setCyclePage] = useState(1);
@@ -543,84 +513,6 @@ export function CrmEducacionPage() {
     }
     void updateManagement(contactId, { lead_status_id: statusId, lead_id: leadId });
   }, [managementCatalog.statuses, toast, updateManagement]);
-
-  async function importFromProspectia() {
-    if (!manualLeadDraft.phone.trim()) {
-      toast.error('Teléfono requerido para traer desde Prospectia');
-      return;
-    }
-    setManualLeadSaving(true);
-    try {
-      const result = await api.importCrmEducationProspectia({
-        phone: manualLeadDraft.phone.trim(),
-        category: manualLeadDraft.categoria,
-        name: manualLeadDraft.name.trim() || undefined,
-        last_name: manualLeadDraft.last_name.trim() || undefined,
-        email: manualLeadDraft.email.trim() || undefined,
-      });
-      if (!result.ok || !result.opportunity) {
-        toast.error(
-          result.match === 'missing'
-            ? 'No hay contacto en Prospectia con ese teléfono'
-            : 'No se pudo verificar Prospectia (unverified o API caída)',
-        );
-        return;
-      }
-      toast.success(`Oportunidad Prospectia en ONE (${result.opportunity.id.slice(0, 8)}…)`);
-      setManualLeadOpen(false);
-      setManualLeadDraft(EMPTY_MANUAL_LEAD);
-      setTab('opportunities');
-      setOpportunityView('solo_contacto');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Error al importar de Prospectia');
-    } finally {
-      setManualLeadSaving(false);
-    }
-  }
-
-  async function submitManualLead() {
-    if (!manualLeadDraft.name.trim()) {
-      toast.error('Nombre requerido');
-      return;
-    }
-    if (!manualLeadDraft.phone.trim() && !manualLeadDraft.email.trim() && !manualLeadDraft.dni.trim()) {
-      toast.error('Indica teléfono, DNI o email');
-      return;
-    }
-    setManualLeadSaving(true);
-    setManualLeadExists(null);
-    try {
-      const created = await api.createCrmEducationManualLead({
-        source_key: manualLeadDraft.source_key,
-        categoria: manualLeadDraft.categoria,
-        name: manualLeadDraft.name.trim(),
-        last_name: manualLeadDraft.last_name.trim() || undefined,
-        phone: manualLeadDraft.phone.trim() || undefined,
-        email: manualLeadDraft.email.trim() || undefined,
-        dni: manualLeadDraft.dni.trim() || undefined,
-        curso: manualLeadDraft.curso.trim() || undefined,
-      });
-      toast.success(`Lead registrado (#${created.contact_id})`);
-      setManualLeadOpen(false);
-      setManualLeadDraft(EMPTY_MANUAL_LEAD);
-      setTab('opportunities');
-      await Promise.all([loadContacts(), loadCycles()]);
-    } catch (error) {
-      if (error instanceof ApiRequestError && error.code === 'already_exists' && error.contact_id) {
-        setManualLeadExists({
-          contact_id: error.contact_id,
-          cycle_id: error.cycle_id ?? null,
-          assigned_user_label: error.assigned_user_label ?? null,
-          lead_status_label: error.lead_status_label ?? null,
-        });
-        toast.error(error.message);
-        return;
-      }
-      toast.error(error instanceof Error ? error.message : 'No se pudo registrar el lead');
-    } finally {
-      setManualLeadSaving(false);
-    }
-  }
 
   async function completeSaleReadyAndRetry() {
     if (!saleReadyPrompt) return;
@@ -1181,105 +1073,6 @@ export function CrmEducacionPage() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    <Dialog open={manualLeadOpen} onOpenChange={(open) => {
-      if (manualLeadSaving) return;
-      setManualLeadOpen(open);
-      if (!open) {
-        setManualLeadDraft(EMPTY_MANUAL_LEAD);
-        setManualLeadExists(null);
-      }
-    }}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Registrar lead</DialogTitle>
-          <DialogDescription>
-            Históricos, solo llamada u orgánicos sin chat. También puedes traer un lead que solo exista en Prospectia (maestro ONE).
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <Label>Tipo</Label>
-            <Select
-              value={manualLeadDraft.source_key}
-              onValueChange={(value) => setManualLeadDraft({
-                ...manualLeadDraft,
-                source_key: value as ManualLeadDraft['source_key'],
-              })}
-            >
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="manual_call">Llamada</SelectItem>
-                <SelectItem value="manual_historical">Histórico</SelectItem>
-                <SelectItem value="manual_organic">Orgánico</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label>Categoría</Label>
-            <Select
-              value={manualLeadDraft.categoria}
-              onValueChange={(value) => setManualLeadDraft({
-                ...manualLeadDraft,
-                categoria: value as 'ca' | 'ep',
-              })}
-            >
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ep">EP</SelectItem>
-                <SelectItem value="ca">CA</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {([
-            ['name', 'Nombre'],
-            ['last_name', 'Apellido'],
-            ['phone', 'Teléfono'],
-            ['email', 'Email'],
-            ['dni', 'DNI'],
-            ['curso', 'Curso / interés'],
-          ] as const).map(([key, label]) => (
-            <div key={key} className="space-y-1">
-              <Label>{label}</Label>
-              <Input
-                value={manualLeadDraft[key]}
-                disabled={manualLeadSaving}
-                onChange={(event) => setManualLeadDraft({
-                  ...manualLeadDraft,
-                  [key]: event.target.value,
-                })}
-              />
-            </div>
-          ))}
-        </div>
-        {manualLeadExists && (
-          <p className="text-sm text-muted-foreground">
-            Ya existe el contacto #{manualLeadExists.contact_id}
-            {manualLeadExists.lead_status_label ? ` · ${manualLeadExists.lead_status_label}` : ''}
-            {manualLeadExists.assigned_user_label ? ` · ${manualLeadExists.assigned_user_label}` : ''}.
-            Consulta su ciclo en la bandeja; no se creó un lead nuevo.
-          </p>
-        )}
-        <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-end">
-          <Button
-            variant="outline"
-            disabled={manualLeadSaving}
-            onClick={() => setManualLeadOpen(false)}
-          >
-            Cancelar
-          </Button>
-          <Button
-            variant="outline"
-            disabled={manualLeadSaving}
-            onClick={() => void importFromProspectia()}
-          >
-            Traer desde Prospectia
-          </Button>
-          <Button disabled={manualLeadSaving} onClick={() => void submitManualLead()}>
-            Registrar en WA
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
     <Dialog open={paymentDialogCycle !== null} onOpenChange={open => { if (!open) setPaymentDialogCycle(null); }}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
@@ -1304,7 +1097,8 @@ export function CrmEducacionPage() {
       </>}
     />
     {tab !== 'cola' && <h2 className="text-xl font-semibold">{CRM_TOOL_LABELS[tab]}</h2>}
-    <div className="flex flex-wrap items-end gap-3">
+    {/* En la cola, la categoría está dentro de «Filtros». */}
+    {tab !== 'cola' && <div className="flex flex-wrap items-end gap-3">
       <div className="w-56 space-y-1">
         <Label>Categoría</Label>
         <Select value={categoria} onValueChange={changeCategoria}>
@@ -1316,14 +1110,7 @@ export function CrmEducacionPage() {
           </SelectContent>
         </Select>
       </div>
-      <Button variant="outline" onClick={() => {
-        setManualLeadExists(null);
-        setManualLeadDraft(EMPTY_MANUAL_LEAD);
-        setManualLeadOpen(true);
-      }}>
-        <Plus className="mr-1 size-4" />Registrar lead
-      </Button>
-    </div>
+    </div>}
     <Tabs value={tab} onValueChange={(value) => setTab(value)}>
       <TabsContent value="bandeja" className="space-y-4">
         <CrmEducacionBandejaPanel
@@ -1335,7 +1122,7 @@ export function CrmEducacionPage() {
         />
       </TabsContent>
       <TabsContent value="cola" className="space-y-4">
-        <CrmEducacionColaPanel categoria={categoria} onAssociatePayment={setPaymentDialogCycle} onOpenLinks={() => setTab('links')}
+        <CrmEducacionColaPanel categoria="all" onAssociatePayment={setPaymentDialogCycle} onOpenLinks={() => setTab('links')}
           onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-4">
             <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
             {slaSummary}

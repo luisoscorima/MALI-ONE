@@ -19,7 +19,7 @@ import { QrExportFormat, QrService } from '../../core/qr/qr.service';
 import { RedisService } from '../../core/redis/redis.service';
 import { S3Service } from '../../core/s3/s3.service';
 import { UpdateQrStyleDto } from './dto/update-qr-style.dto';
-import { ensureWhatsappRef, stripWhatsappRef } from './whatsapp-ref.util';
+import { ensureWhatsappRef, stripWhatsappRef, normalizeWhatsappText } from './whatsapp-ref.util';
 import archiver from 'archiver';
 import type { Writable } from 'node:stream';
 
@@ -1208,12 +1208,7 @@ export class LinksService {
   }
 
   normalizeWhatsappText(text: string): string {
-    return String(text ?? '')
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/\p{M}/gu, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    return normalizeWhatsappText(text);
   }
 
   private async resolveSlug(customSlug?: string): Promise<string> {

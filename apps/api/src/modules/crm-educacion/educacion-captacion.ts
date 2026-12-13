@@ -1,3 +1,5 @@
+import { INACTIVITY_DAYS, INACTIVITY_DEFAULT_DAYS, normalizeEducacionStage } from './educacion-stages';
+
 /**
  * Captación: de dónde viene cada lead. Fuente → Medio → Campaña o Detalle, más «Recibido por».
  * Solo se agrupa la Fuente; Medio y Detalle se guardan tal como llegaron.
@@ -42,7 +44,7 @@ export type Captacion = {
   system: CaptacionSystem;
 };
 
-/** Fuente y campaña elegidas en cada enlace de ONE, por etiqueta (la primera etiqueta del enlace). */
+/** Fuente y campaña elegidas en cada enlace de ONE, por etiqueta (la primera del enlace) y por `ref:slug`. */
 export type LinkSourceMap = Map<string, { source: string | null; campaign: string | null }>;
 
 /**
@@ -86,6 +88,7 @@ export function classifyWaChannel(channel: string | null | undefined, sourceLabe
     case 'widget': return { ...base, source: 'web_mali', medium: 'formulario' };
     case 'web_button': return { ...base, source: 'web_mali', medium: 'boton_whatsapp' };
     case 'mali_one_link': {
+      if (label?.toLowerCase() === 'redireccionamiento') return { ...base, source: 'sin_dato', medium: 'enlace_one' };
       const link = label ? links.get(label.toLowerCase()) : undefined;
       return { ...base, source: link?.source || 'sin_dato', medium: 'enlace_one', campaign: link?.campaign ?? null };
     }
@@ -114,7 +117,22 @@ export function classifyOpportunity(opp: {
     case 'anura': return { ...one, source: 'directo', medium: 'llamada', system: 'anura' };
     case 'wa_mirror': {
       const payload = obj(opp.payload);
-      return classifyWaChannel(text(payload.channel), text(payload.source_label) ?? label, links);
+      const channel = text(payload.channel);
+      const c = classifyWaChannel(channel, text(payload.source_label) ?? label, links);
+      if (channel === 'mali_one_link' && c.detail?.toLowerCase() === 'redireccionamiento') return c;
+      // El enlace exacto (por slug) gana a su etiqueta; la llegada trae formulario, anuncio y campaña sin agrupar.
+      const slug = channel === 'mali_one_link' ? text(payload.source_key) : null;
+      const exact = slug ? links.get(`ref:${slug.toLowerCase()}`) : undefined;
+      const adId = text(payload.ad_id);
+      const source = exact ? exact.source || 'sin_dato' : c.source;
+      return {
+        ...c,
+        source,
+        medium: channel === 'mali_one_link' && source === 'tiktok' ? 'boton_whatsapp' : c.medium,
+        campaign: (exact ? exact.campaign : c.campaign) ?? text(payload.campaign),
+        detail: channel === 'mali_one_link' ? c.detail
+          : join(text(payload.form_name), text(payload.ad_headline), adId && `anuncio ${adId}`) ?? c.detail,
+      };
     }
     case 'manual': {
       const imported = opp.externalId.startsWith('manual:import:');
@@ -134,3 +152,50 @@ export function sourceForLinkTag(tag: string): string | null {
   // redireccionamiento: lo envía una asesora, no capta; prospectia: depende del enlace (se elige a mano).
   return null;
 }
+
+const WA_CLOSE_LABEL: Record<string, string> = {
+  expired: 'vencido', terminal_status: 'cerrado', lost: 'perdido',
+  superseded_duplicate: 'ciclo duplicado', superseded_by_category: 'reemplazado por otra categoría',
+};
+const DAY_MS = 86_400_000;
+const date = (value: unknown) => {
+  const d = typeof value === 'string' ? new Date(value) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+};
+
+/** Venta o pago reportado en mali-whatsapp: entra en «Pago reportado» y nunca se cierra por la migración. */
+export function waReportedSale(payload: Record<string, unknown>) {
+  return ['venta_exitosa', 'pago_reportado'].includes(normalizeEducacionStage(text(payload.stage_slug)));
+}
+
+/**
+ * Fase 4: cómo entra en ONE un ciclo histórico de mali-whatsapp. Solo se usa al crear el ciclo en ONE.
+ * Cerrado allá → cerrado. Abierto y sin actividad por los días de su categoría (EP 60, resto 30) → «Inactividad (migración)».
+ * Una llegada en vivo (dentro de esos días) y una venta nunca cierran: Inactividad es solo para quien no compró.
+ */
+export function historicalClose(payload: Record<string, unknown>, occurredAt: Date, now: Date, category?: string | null) {
+  if (waReportedSale(payload)) return null;
+  const closedAt = date(payload.wa_closed_at);
+  if (closedAt) {
+    const raw = text(payload.wa_close_reason);
+    return {
+      closeReason: raw === 'lost' ? 'no_interesado' as const : 'inactividad' as const,
+      closedAt,
+      source: 'migracion_wa_cerrado' as const,
+      note: `Cerrado en mali-whatsapp: ${(raw && WA_CLOSE_LABEL[raw]) ?? raw ?? 'sin motivo'} (migración)`,
+    };
+  }
+  // Mismos días que el cierre automático: 60 en Extensión profesional, 30 en el resto.
+  const limit = now.getTime() - (INACTIVITY_DAYS[category ?? ''] ?? INACTIVITY_DEFAULT_DAYS) * DAY_MS;
+  if (occurredAt.getTime() >= limit) return null;
+  const last = date(payload.wa_last_interaction_at);
+  if (last && last.getTime() >= limit) return null;
+  const days = last ? Math.floor((now.getTime() - last.getTime()) / DAY_MS) : null;
+  return {
+    closeReason: 'inactividad' as const,
+    closedAt: now,
+    source: 'migracion_inactividad' as const,
+    note: days == null ? 'Sin actividad registrada (migración)' : `${days} días sin actividad (migración)`,
+  };
+}
+

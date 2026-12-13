@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { LinkType } from '@prisma/client';
 import { isBackgroundProcess } from '../../core/process-role';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { normalizeWhatsappText, stripWhatsappRef, type WhatsappLinkCatalogItem } from '../links/whatsapp-ref.util';
 import {
   CAPTACION_MEDIUMS,
   CAPTACION_SYSTEMS,
@@ -12,6 +13,21 @@ import {
 } from './educacion-captacion';
 
 const LINKS_TTL_MS = 60_000;
+
+/** Texto prellenado de un enlace wa.me / api.whatsapp.com (parámetro text). */
+function prefilledText(url: string) {
+  try {
+    return new URL(url).searchParams.get('text') ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function validDate(value: unknown) {
+  if (typeof value !== 'string') return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
 
 /** Datos de captación listos para guardar en la llegada (EducacionCapture). */
 export function captureFields(c: Captacion, at: Date) {
@@ -32,25 +48,38 @@ export function opportunityCaptureFields(c: Captacion, at: Date) {
  */
 @Injectable()
 export class EducacionCaptacionService {
-  private links: { at: number; map: LinkSourceMap } | null = null;
+  private links: { at: number; map: LinkSourceMap; catalog: WhatsappLinkCatalogItem[] } | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
 
   /** Etiqueta del enlace → Fuente y Campaña elegidas en ONE. */
   async linkSources(): Promise<LinkSourceMap> {
-    if (this.links && Date.now() - this.links.at < LINKS_TTL_MS) return this.links.map;
+    return (await this.loadLinks()).map;
+  }
+
+  /** Enlaces de WhatsApp de ONE con su texto prellenado, para reconocerlos en el primer mensaje. */
+  async linkCatalog(): Promise<WhatsappLinkCatalogItem[]> {
+    return (await this.loadLinks()).catalog;
+  }
+
+  private async loadLinks() {
+    if (this.links && Date.now() - this.links.at < LINKS_TTL_MS) return this.links;
     const rows = await this.prisma.shortLink.findMany({
       where: { type: LinkType.WHATSAPP },
-      select: { slug: true, tags: true, leadSourceSlug: true, leadCampaign: true },
+      orderBy: { slug: 'asc' },
+      select: { slug: true, tags: true, targetUrl: true, leadSourceSlug: true, leadCampaign: true },
     });
     const map: LinkSourceMap = new Map();
+    const catalog: WhatsappLinkCatalogItem[] = [];
     for (const row of rows) {
       const key = (row.tags[0] ?? row.slug).trim().toLowerCase();
       // Varios enlaces comparten etiqueta: gana el que tiene Fuente elegida.
       if (!map.get(key)?.source) map.set(key, { source: row.leadSourceSlug, campaign: row.leadCampaign });
+      map.set(`ref:${row.slug.toLowerCase()}`, { source: row.leadSourceSlug, campaign: row.leadCampaign });
+      catalog.push({ slug: row.slug, tags: row.tags, text_normalized: normalizeWhatsappText(stripWhatsappRef(prefilledText(row.targetUrl))) });
     }
-    this.links = { at: Date.now(), map };
-    return map;
+    this.links = { at: Date.now(), map, catalog };
+    return this.links;
   }
 
   async classify(opp: Parameters<typeof classifyOpportunity>[0], chosenSource?: string | null) {
@@ -114,14 +143,18 @@ export class EducacionCaptacionService {
         payload: capture.payload,
         createdAt: capture.createdAt,
       }, capture.sourceSlug);
-      await this.prisma.educacionCapture.update({ where: { id: capture.id }, data: captureFields(c, capture.createdAt) });
+      // Llegada de mali-whatsapp: vale su fecha real, no la de recepción en ONE.
+      const at = capture.sourceChannel === 'wa_mirror'
+        ? validDate((capture.payload as Record<string, unknown> | null)?.occurred_at) ?? capture.createdAt
+        : capture.createdAt;
+      await this.prisma.educacionCapture.update({ where: { id: capture.id }, data: captureFields(c, at) });
     }
 
     const opps = await this.prisma.educacionOpportunity.findMany({
       where: { captureSourceSlug: null, ...(opts.opportunityIds ? { id: { in: opts.opportunityIds } } : {}) },
       select: {
         id: true, channel: true, externalId: true, sourceLabel: true, payload: true, createdAt: true,
-        captures: { where: { system: { not: null } }, orderBy: { createdAt: 'asc' }, take: 1 },
+        captures: { orderBy: { createdAt: 'asc' }, take: 1 },
       },
       orderBy: { createdAt: 'asc' },
       take: limit,
@@ -129,8 +162,9 @@ export class EducacionCaptacionService {
     for (const opp of opps) {
       const first = opp.captures[0];
       if (first) {
+        if (!first.system) continue; // La primera llegada aún espera su tanda de clasificación.
         await this.prisma.educacionOpportunity.update({
-          where: { id: opp.id },
+          where: { id: opp.id, captureSourceSlug: null },
           data: {
             captureSourceSlug: first.sourceSlug, captureMedium: first.medium, captureCampaign: first.campaign,
             captureDetail: first.detail, captureSystem: first.system, captureAt: first.arrivedAt ?? first.createdAt,

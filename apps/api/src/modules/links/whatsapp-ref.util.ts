@@ -43,3 +43,46 @@ export function extractWhatsappRefSlug(
   const match = String(text ?? '').match(/\bref:([a-zA-Z0-9_-]+)/i);
   return match?.[1] ? String(match[1]) : null;
 }
+
+/** Minúsculas, sin tildes y con espacios simples: así se compara el texto prellenado con lo que escribe el lead. */
+export function normalizeWhatsappText(text: string | undefined | null): string {
+  return String(text ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export type WhatsappLinkCatalogItem = { slug: string; tags: string[]; text_normalized: string };
+
+/**
+ * Reconoce un enlace de WhatsApp de ONE en el primer mensaje del lead (traído de mali-whatsapp, fase 3).
+ * 1) `ref:slug` en cualquier parte → ese enlace. 2) Texto prellenado igual o que empieza igual (12+ caracteres).
+ * Varios enlaces con el mismo texto → el de slug menor, marcado ambiguous.
+ */
+export function matchWhatsappLink(
+  body: string | undefined | null,
+  catalog: readonly WhatsappLinkCatalogItem[],
+): { slug: string; tags: string[]; match: 'ref' | 'text'; ambiguous: boolean } | null {
+  const text = String(body ?? '').trim();
+  if (!text || !catalog.length) return null;
+  const ref = extractWhatsappRefSlug(text);
+  if (ref) {
+    const link = catalog.find((item) => item.slug === ref);
+    return link ? { slug: link.slug, tags: link.tags, match: 'ref', ambiguous: false } : null;
+  }
+  const normalized = normalizeWhatsappText(stripWhatsappRef(text));
+  if (normalized.length < 12) return null;
+  const hits = catalog
+    .filter((item) => item.text_normalized.length >= 12 &&
+      (item.text_normalized === normalized || normalized.startsWith(item.text_normalized) || item.text_normalized.startsWith(normalized)))
+    .sort((a, b) => Number(a.text_normalized !== normalized) - Number(b.text_normalized !== normalized)
+      || b.text_normalized.length - a.text_normalized.length || a.slug.localeCompare(b.slug));
+  const best = hits[0];
+  if (!best) return null;
+  return {
+    slug: best.slug, tags: best.tags, match: 'text',
+    ambiguous: hits.filter((item) => item.text_normalized === best.text_normalized).length > 1,
+  };
+}

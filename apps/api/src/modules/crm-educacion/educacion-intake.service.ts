@@ -75,7 +75,11 @@ export class EducacionIntakeService {
     }
 
     const leadSource = input.leadSource?.trim() || undefined;
+    const waArrival = sourceChannel === 'wa_mirror' && !input.forceNewCycle;
     const result = await this.prisma.$transaction(async (tx) => {
+      // El enlace previo (linkCycle), el outbox y su reintento pueden concurrir.
+      // Compartimos el bloqueo de linkCycle hasta que queden guardados ciclo y llegada.
+      if (waArrival) await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261120, 1)`;
       const existingCapture = await tx.educacionCapture.findUnique({
         where: {
           sourceChannel_externalId: { sourceChannel, externalId },
@@ -93,6 +97,22 @@ export class EducacionIntakeService {
             opportunity: this.toOpportunityDto(opp),
             note: 'Reintento: se conserva un solo pendiente',
           };
+        }
+      }
+
+      if (waArrival && input.waCycleId) {
+        const linked = await tx.educacionOpportunity.findFirst({
+          where: { waCycleId: input.waCycleId }, orderBy: { createdAt: 'desc' },
+          include: { person: true, beneficiary: true },
+        });
+        if (linked) {
+          const capture = await tx.educacionCapture.create({
+            data: {
+              sourceChannel, externalId, personId: linked.personId, opportunityId: linked.id,
+              sourceLabel: input.sourceLabel, payload: (input.payload ?? {}) as Prisma.InputJsonValue,
+            },
+          });
+          return { created: false, joined: true, capture_id: capture.id, opportunity: this.toOpportunityDto(linked) };
         }
       }
 
@@ -135,13 +155,15 @@ export class EducacionIntakeService {
       }
 
       const category = input.category ?? 'general';
-      const openSameDecision = !input.forceNewCycle
+      const redirected = waArrival && input.payload?.channel === 'mali_one_link'
+        && input.sourceLabel?.toLowerCase() === 'redireccionamiento';
+      let openSameDecision = !input.forceNewCycle
         ? await tx.educacionOpportunity.findFirst({
             where: {
               personId: person.id,
               closedAt: null,
               category,
-              ...(input.interestCourse
+              ...(input.interestCourse && !redirected
                 ? { interestCourse: input.interestCourse.trim() }
                 : {}),
               // Otro participante para el mismo curso = otro ciclo del mismo lead.
@@ -154,6 +176,16 @@ export class EducacionIntakeService {
           })
         : null;
 
+      // Un cambio de número puede llegar por otra línea. Solo unir sin categoría
+      // cuando hay un único ciclo abierto de la persona.
+      if (redirected && !openSameDecision) {
+        const candidates = await tx.educacionOpportunity.findMany({
+          where: { personId: person.id, closedAt: null }, take: 2,
+          include: { person: true, beneficiary: true },
+        });
+        if (candidates.length === 1) openSameDecision = candidates[0];
+      }
+
       // Comparar cursos/sedes para la misma matrícula → un solo ciclo (amplía options).
       if (openSameDecision && !input.forceNewCycle) {
         const options = this.mergeInterestOptions(
@@ -165,6 +197,9 @@ export class EducacionIntakeService {
         const updated = await tx.educacionOpportunity.update({
           where: { id: openSameDecision.id },
           data: {
+            ...(waArrival && input.waCycleId && !openSameDecision.waCycleId
+              ? { waCycleId: input.waCycleId, waContactId: input.waContactId ?? openSameDecision.waContactId }
+              : {}),
             interestCourse: input.interestCourse?.trim() || openSameDecision.interestCourse,
             interestSede: input.interestSede?.trim() || openSameDecision.interestSede,
             interestOptions: options as Prisma.InputJsonValue,

@@ -117,6 +117,10 @@ export function commercialStagesCatalog() {
 }
 
 /** Zona horaria operativa Educación. */
+/** Días sin interacción de ningún lado antes de cerrar por Inactividad (otras categorías: 30). */
+export const INACTIVITY_DAYS: Record<string, number> = { ca: 30, ep: 60 };
+export const INACTIVITY_DEFAULT_DAYS = 30;
+
 export const EDUCACION_TZ = 'America/Lima';
 
 /** Día Lima YYYY-MM-DD. */

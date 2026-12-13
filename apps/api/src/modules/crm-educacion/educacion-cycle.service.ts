@@ -62,7 +62,8 @@ function waFlags(cycle: WaEducationQueueCycle) {
 }
 
 export type QueueBucket = 'pending' | 'active' | 'closed';
-const PENDING_STAGES = ['por_contactar', 'promesa_de_compra'];
+// Pendientes: por contactar, más los no leídos y las observaciones para hoy de cualquier etapa (decisión de Luis).
+const PENDING_STAGES = ['por_contactar'];
 const ACTIVE_STAGES = ['contactado', 'evaluando', 'interesado', 'promesa_de_compra', 'pago_reportado'];
 
 /** Una etapa y sus nombres antiguos aún guardados. */
@@ -605,12 +606,13 @@ export class EducacionCycleService {
         captures: { orderBy: { createdAt: 'desc' } },
         attemptLogs: { orderBy: { createdAt: 'desc' } },
         ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 10 },
-        conversations: { orderBy: { createdAt: 'asc' } },
+        conversations: { where: { system: { not: 'mali_whatsapp_cycle' } }, orderBy: { createdAt: 'asc' } },
       },
     });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
 
-    const linkedChat = row.waCycleId
+    const savedChat = row.conversations?.filter(c => c.system === 'mali_whatsapp').at(-1);
+    const linkedChat = savedChat ? Number(savedChat.externalId) : row.waCycleId
       ? (await this.waQueue?.read())?.rows.find(item => item.id === row.waCycleId)?.conversation_id
       : null;
     const waHistory = row.waCycleId ? await this.waQueue?.history(row.waCycleId) : null;
@@ -922,8 +924,16 @@ export class EducacionCycleService {
     const waCyclesWithActivity = activitySystem ? new Set((await this.prisma.educacionCrmActivity.findMany({
       where: { externalSystem: activitySystem, waCycleId: { not: null } }, select: { waCycleId: true }, distinct: ['waCycleId'],
     })).map(row => row.waCycleId!)) : null;
-    if (params.interaction === 'whatsapp') clauses.push({ waCycleId: { not: null } });
-    if (params.interaction === 'none') clauses.push({ waCycleId: null, prospectiaConversationId: null, conversations: { none: {} } });
+    if (params.interaction === 'whatsapp' || params.interaction === 'none') {
+      const withChat = waSnapshot?.rows.filter(c => c.conversation_id).map(c => c.id) ?? [];
+      if (params.interaction === 'whatsapp') clauses.push({ OR: [
+        { waCycleId: { in: withChat } }, { conversations: { some: { system: 'mali_whatsapp' } } },
+      ] });
+      else clauses.push({
+        OR: [{ waCycleId: null }, { waCycleId: { notIn: withChat } }],
+        prospectiaConversationId: null, conversations: { none: { system: { not: 'mali_whatsapp_cycle' } } },
+      });
+    }
     if (params.source) clauses.push({ captureSourceSlug: params.source });
     if (params.medium) clauses.push({ captureMedium: params.medium });
     if (params.campaign) clauses.push({ OR: [
@@ -971,6 +981,7 @@ export class EducacionCycleService {
     const pageOffset = (page - 1) * limit;
     const links = await this.captacion?.linkSources() ?? new Map();
     const waItems = wa.rows.filter(cycle => {
+      if (params.interaction === 'whatsapp' && !cycle.conversation_id) return false;
       if (params.interaction === 'none' && cycle.conversation_id) return false;
       if (params.source || params.medium || params.campaign) {
         const c = classifyWaChannel(cycle.channel, cycle.source_label, links);

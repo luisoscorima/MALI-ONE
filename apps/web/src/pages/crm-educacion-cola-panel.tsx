@@ -35,6 +35,7 @@ type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
 const pageSize = 25;
 const stageSystems: Record<string, string> = {
   mali_one: 'ONE', mali_whatsapp: 'MALI Whatsapp', prospectia: 'Prospectia', anura: 'Anura',
+  migracion_inactividad: 'Migración', migracion_wa_cerrado: 'Migración', migracion_venta: 'Migración',
 };
 /** «Primer nombre Primer apellido - Sistema» (o el correo si no se conoce el nombre); sin persona, solo el sistema. */
 function stageAuthor(entry: { actor?: string | null; actor_name?: string | null; system?: string }) {
@@ -103,7 +104,7 @@ type ListTab = {
 const kpiTones = {
   open: 'bg-primary/10 text-primary', done: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400', other: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
 };
-const pendingNote = 'No leídos, por contactar, promesas de compra y observaciones para hoy.';
+const pendingNote = 'Por contactar, no leídos y observaciones para hoy.';
 const activeNote = 'Contactado, evaluando, interesado, promesa de compra y pago reportado.';
 /** Pendientes / Activos / Cerrados; el coordinador suma «Por resolver». */
 const listTabs: Record<Exclude<View, 'management'>, ListTab[]> = {
@@ -494,17 +495,17 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- params se resume en paramsKey
   }, [paramsKey, page, ready, revision, live, display]);
 
-  // Contadores de las tarjetas superiores: misma cartera, sin búsqueda ni filtros.
+  // Contadores de las tarjetas superiores: misma cartera y categoría, sin búsqueda ni otros filtros.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
     void Promise.all(tabs.filter(item => item.kpi).map(item => api.listCrmEducationQueue({
-      ...item.params, categoria, limit: 1, advisor: owner,
+      ...item.params, categoria: filters.category !== 'all' ? filters.category : categoria, limit: 1, advisor: owner,
     }).then(result => [item.id, result.total] as const).catch(() => null))).then(results => {
       if (!cancelled) setCounts(Object.fromEntries(results.filter(Boolean) as [string, number][]));
     });
     return () => { cancelled = true; };
-  }, [owner, categoria, ready, revision, tabs, live]);
+  }, [owner, categoria, filters.category, ready, revision, tabs, live]);
 
   function resetList() {
     setPage(1);
@@ -1140,7 +1141,10 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const canReassign = canAssign && inOne && detail && !detail.closed_at && advisors.length > 0;
   const selectedStage = stageDraft || cycle.stage_slug;
   const whatsappChats = detail?.whatsapp_chats ?? [];
-  const whatsappUrl = detail?.whatsapp_url || whatsappChats.find(chat => chat.url)?.url || detail?.conversation_url;
+  // Solo chats de WhatsApp: conversation_url puede ser de Prospectia, que tiene su propio botón.
+  const whatsappUrl = detail?.whatsapp_url || whatsappChats.find(chat => chat.url)?.url;
+  // Antes de la línea de tiempo: las llegadas usan el catálogo.
+  const captacionCatalog = useCaptacionCatalog();
   const timeline: TimelineItem[] = [
     ...(detail?.stage_history ?? []).map(entry => ({
       id: `stage-${entry.id}`, date: entry.date, kind: 'etapas' as const,
@@ -1180,7 +1184,6 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
       title: 'Conversación de Prospectia', detail: detail.prospectia_last_at ? 'Última actividad' : null, url: detail.prospectia_url,
     }] : []),
   ].sort((a, b) => b.date.localeCompare(a.date));
-  const captacionCatalog = useCaptacionCatalog();
   const traceInfo = {
     ...captacionInfo(detail ? detail.captacion : row.captacion, captacionCatalog),
     conversations: [...new Set((detail?.conversations ?? []).map(item => labelOf(captacionCatalog?.systems, item.system)))].join(', ')

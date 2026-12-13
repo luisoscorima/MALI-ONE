@@ -1,12 +1,21 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { isBackgroundProcess } from '../../core/process-role';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
-import { EDUCACION_CLOSE_REASONS, normalizeEducacionStage } from './educacion-stages';
+import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, normalizeEducacionStage } from './educacion-stages';
 import { adoptAdvisor, validEmail } from './educacion-advisor';
+import { EducacionCaptacionService } from './educacion-captacion.service';
+import { historicalClose, waReportedSale } from './educacion-captacion';
+import { matchWhatsappLink } from '../links/whatsapp-ref.util';
+
+const str = (value: unknown) => (value == null ? null : String(value).trim() || null);
+const positiveInt = (value: unknown) => {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
 
 /**
  * Aplica hechos comerciales de EducacionChannelEvent de forma idempotente.
@@ -20,6 +29,7 @@ export class EducacionChannelApplyService {
     private readonly prisma: PrismaService,
     private readonly intake: EducacionIntakeService,
     private readonly shifts: EducacionShiftService,
+    @Optional() private readonly captacion?: EducacionCaptacionService,
   ) {}
 
   private draining = false;
@@ -95,6 +105,8 @@ export class EducacionChannelApplyService {
       case 'education.cycle.insert':
       case 'education.cycle.update':
         return this.applyWaCycleStage(payload, row.occurredAt ?? new Date());
+      case 'education.lead.arrival':
+        return this.applyWaArrival(payload, row.occurredAt ?? new Date());
       case 'wa.message.ambiguous':
       case 'message.ambiguous':
         // Queda sin processedAt hasta que el asesor decida (linkMessage).
@@ -168,6 +180,123 @@ export class EducacionChannelApplyService {
       },
     });
     return { applied: true, opportunity_id: opp.id, stage };
+  }
+
+  /**
+   * Fase 3: cada llegada registrada en mali-whatsapp crea o une un ciclo en ONE, con su captación.
+   * Hasta la fase 5 asigna mali-whatsapp: no hay rotación; ONE adopta la etapa y el asesor del ciclo de mali-whatsapp.
+   */
+  private async applyWaArrival(payload: Record<string, unknown>, occurredAt: Date) {
+    const area = str(payload.area);
+    const eventKey = str(payload.event_key);
+    if (!area || !eventKey) throw new Error('llegada sin area o event_key');
+    const externalId = `${area}:${eventKey}`;
+    const arrival: Record<string, unknown> = { ...payload, occurred_at: occurredAt.toISOString() };
+    // ONE reconoce sus enlaces en el primer mensaje cuando mali-whatsapp no lo hizo.
+    if (['organic_wa', 'other', ''].includes(str(arrival.channel) ?? '') && payload.first_message_text && this.captacion) {
+      const hit = matchWhatsappLink(str(payload.first_message_text), await this.captacion.linkCatalog());
+      if (hit && !hit.ambiguous) Object.assign(arrival, { channel: 'mali_one_link', source_key: hit.slug, source_label: hit.tags[0] ?? hit.slug, link_match: 'one' });
+    }
+    const waCycleId = positiveInt(payload.wa_cycle_id);
+    const waContactId = positiveInt(payload.wa_contact_id);
+    const sourceLabel = str(arrival.source_label) ?? 'mali-whatsapp';
+
+    const category = ['ca', 'ep'].includes(String(payload.category)) ? payload.category as 'ca' | 'ep' : 'general';
+    const result = await this.intake.ingestCapture({
+      sourceChannel: 'wa_mirror', externalId, category,
+      name: str(payload.name) ?? undefined, lastName: str(payload.last_name) ?? undefined,
+      phone: str(payload.phone) ?? undefined, email: str(payload.email) ?? undefined,
+      documentId: str(payload.document_id) ?? undefined, waUserId: str(payload.wa_user_id) ?? undefined,
+      waUsername: str(payload.wa_username) ?? undefined, waContactId, waCycleId,
+      interestCourse: sourceLabel.toLowerCase() === 'redireccionamiento' ? undefined : str(payload.course) ?? undefined,
+      sourceLabel, payload: arrival,
+    });
+    const opportunityId = String(result.opportunity.id);
+    const chat = positiveInt(payload.conversation_id);
+    if (chat) {
+      const key = { opportunityId, system: 'mali_whatsapp', externalId: String(chat) };
+      await this.prisma.educacionConversation.upsert({
+        where: { opportunityId_system_externalId: key },
+        create: { ...key, channel: 'whatsapp', createdAt: occurredAt },
+        update: {},
+      });
+    }
+    if (result.joined) {
+      const reopened = await this.reopenAfterMigration(opportunityId, payload, occurredAt);
+      return reopened ? { ...result, reopened } : result;
+    }
+    if (!waCycleId) return result;
+    const current = await this.prisma.educacionOpportunity.findUnique({ where: { id: opportunityId }, select: { waCycleId: true, category: true } });
+    if (current?.waCycleId !== waCycleId) {
+      // Se unió a un ciclo de ONE ya enlazado a otro ciclo de mali-whatsapp: se conserva el primero y se revisa.
+      await this.prisma.educacionOpportunity.update({ where: { id: opportunityId }, data: { requiresReview: true } });
+      return { ...result, wa_cycle_conflict: { kept: current?.waCycleId ?? null, incoming: waCycleId } };
+    }
+    const adopted = await this.applyWaCycleStage({
+      wa_cycle_id: waCycleId, to_stage_slug: payload.stage_slug, to_assigned_email: payload.assigned_email,
+    }, occurredAt);
+    // Último contacto real de mali-whatsapp, no la hora en que ONE recibió la llegada (cuenta para la inactividad).
+    const lastWa = str(payload.wa_last_interaction_at);
+    if (result.created && lastWa && !Number.isNaN(Date.parse(lastWa))) {
+      await this.prisma.educacionOpportunity.update({ where: { id: opportunityId }, data: { lastInteractionAt: new Date(lastWa) } });
+    }
+    if (waReportedSale(payload)) {
+      // Venta exitosa solo la fija Caja: la venta de mali-whatsapp pasa a «Pago reportado», a la espera de Caja.
+      // También si se unió a un ciclo abierto de ONE (decisión de Luis): uno cerrado o ya en pago no se toca.
+      await this.prisma.$transaction(async (tx) => {
+        const { count } = await tx.educacionOpportunity.updateMany({
+          where: { id: opportunityId, closedAt: null, stageSlug: { notIn: ['pago_reportado', 'venta_exitosa'] } },
+          data: {
+            stageSlug: 'pago_reportado', closedAt: null, closeReason: null,
+            stageChangeActor: 'migración', stageChangeSource: 'migracion_venta',
+            stageChangeNote: 'Venta o pago reportado en mali-whatsapp; falta que Caja confirme el pago (migración)',
+            nextActionType: null, nextActionAt: null,
+          },
+        });
+        // No baja a «Pago reportado» la venta en mali-whatsapp.
+        if (count || result.created) await tx.educacionWaStageSync.deleteMany({ where: { opportunityId } });
+      });
+      return { ...result, adopted, sale: 'pago_reportado' };
+    }
+    // shortcut: solo cierra al crear; si el proceso cae entre crear y cerrar, el reintento ya no cierra (revisar con el control de la fase 4).
+    const close = result.created ? historicalClose(payload, occurredAt, new Date(), current.category) : null;
+    if (!close) return { ...result, adopted };
+    await this.prisma.$transaction([
+      this.prisma.educacionOpportunity.update({
+        where: { id: opportunityId },
+        data: {
+          stageSlug: close.closeReason, closeReason: close.closeReason, closedAt: close.closedAt,
+          stageChangeActor: 'migración', stageChangeSource: close.source, stageChangeNote: close.note,
+          nextActionType: null, nextActionAt: null, nextActionOwnerEmail: null, deadlineStartedAt: null,
+        },
+      }),
+      // El cierre de la migración queda solo en ONE: no cierra el ciclo en mali-whatsapp.
+      this.prisma.educacionWaStageSync.deleteMany({ where: { opportunityId } }),
+    ]);
+    return { ...result, adopted, closed: close.note };
+  }
+
+  /** Un ciclo cerrado por inactividad en la migración se reabre solo si la persona vuelve a escribir. */
+  private async reopenAfterMigration(opportunityId: string, payload: Record<string, unknown>, occurredAt: Date) {
+    const opp = await this.prisma.educacionOpportunity.findUnique({
+      where: { id: opportunityId },
+      // El trigger de historial pasa el origen del cambio de etapa a EducacionCrmActivity.
+      select: { closedAt: true, activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { externalSystem: true } } },
+    });
+    if (!opp?.closedAt || opp.activities[0]?.externalSystem !== 'migracion_inactividad' || occurredAt <= opp.closedAt) return null;
+    const waStage = normalizeEducacionStage(str(payload.stage_slug) ?? '');
+    // La etapa abierta de mali-whatsapp evita un eco distinto al sincronizar.
+    const stageSlug = (EDUCACION_OPEN_STAGES as readonly string[]).includes(waStage) ? waStage : 'por_contactar';
+    await this.prisma.educacionOpportunity.update({
+      where: { id: opportunityId },
+      data: {
+        stageSlug, closedAt: null, closeReason: null,
+        stageChangeActor: 'mali-whatsapp', stageChangeSource: 'mali_whatsapp',
+        stageChangeNote: 'Volvió a escribir después de la migración',
+        nextActionType: 'primer_contacto', nextActionAt: occurredAt,
+      },
+    });
+    return stageSlug;
   }
 
   private async applyLeadgen(eventType: string, payload: Record<string, unknown>) {
