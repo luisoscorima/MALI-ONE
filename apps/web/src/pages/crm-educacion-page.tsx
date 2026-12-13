@@ -8,7 +8,7 @@ import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedba
 import { CopyableValue } from '@/components/copyable-value';
 import { useToast } from '@/contexts/toast-context';
 import {
-  api, ApiRequestError, type EducationArea, type EducationCatalog, type EducationCategoryScope,
+  api, ApiRequestError, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPaymentMethod, type EducationArea, type EducationCatalog, type EducationCategoryScope,
   type EducationContact, type EducationCycle, type EducationCycleCounts, type EducationCycleView,
   type EducationLead, type EducationManagementCatalog, type EducationPaymentLink,
   type EducationSlaReport,
@@ -1589,12 +1589,10 @@ export function CrmEducacionPage() {
       </TabsContent>
       <TabsContent value="payments" className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Post-venta Caja: validar CRM↔Treasury y boleteo. Flujo Venta desde ficha (`venta_exitosa`).
-          Desde la ficha del ciclo puedes abrir la asociación con el ciclo seleccionado.
+          Los pagos reportados se validan en Bandeja → «Ver como: Caja». La validación cierra el ciclo como Venta exitosa.
+          Desde la ficha del ciclo puedes reportar el pago del ciclo seleccionado.
         </p>
         <AssociatePaymentPanel initialCycleId={paymentCyclePrefill} />
-        <CajaPaymentPanel />
-        <BillingPanel />
       </TabsContent>
       <TabsContent value="tools" className="space-y-4">
         <p className="text-sm text-muted-foreground">
@@ -1773,6 +1771,9 @@ function AssociatePaymentPanel({
   const [cycleId, setCycleId] = useState(initialCycleId);
   const [provider, setProvider] = useState('all');
   const [code, setCode] = useState('');
+  const [amount, setAmount] = useState('');
+  const [withoutMethod, setWithoutMethod] = useState<CrmEducationPaymentMethod | ''>('');
+  const [note, setNote] = useState('');
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [hits, setHits] = useState<Array<{
@@ -1791,7 +1792,7 @@ function AssociatePaymentPanel({
     try {
       const data = await api.lookupCrmEducationPayment(code.trim(), provider);
       setHits(data.hits);
-      if (!data.hits.length) toast.error('Sin coincidencias');
+      if (!data.hits.length) toast.error('Sin coincidencias. Si no aparece, repórtalo sin operación en Treasury.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Error al buscar');
     } finally {
@@ -1806,74 +1807,104 @@ function AssociatePaymentPanel({
       toast.error('Indica el ID de oportunidad (ciclo WA)');
       return;
     }
-    if (!transactionCode) {
-      toast.error('Elige una coincidencia o escribe el código');
+    if (!(Number(amount) > 0)) {
+      toast.error('Indica el importe acordado');
+      return;
+    }
+    if ((!withoutMethod || withoutMethod === 'transferencia') && transactionCode.length < 4) {
+      toast.error(withoutMethod ? 'Indica el N° de operación de la transferencia' : 'Elige una coincidencia o escribe el código');
       return;
     }
     setBusy(true);
     try {
-      const result = await api.associateCrmEducationPayment({
+      await api.associateCrmEducationPayment({
         waCycleId,
-        transactionCode,
-      }) as { closesCycle?: boolean };
-      toast.success(
-        result?.closesCycle === false
-          ? 'Código asociado (pendiente confirmación). El ciclo no se cierra desde aquí.'
-          : selectedHit?.settlementKind === 'authorized'
-            ? 'Código asociado. Ciclo puede cerrar en WA; Caja valida la liquidación.'
-            : 'Código asociado a la venta',
-      );
+        amountAgreed: Number(amount),
+        transactionCode: transactionCode || undefined,
+        ...(withoutMethod ? { withoutTreasuryMethod: withoutMethod, note: note.trim() || undefined } : {}),
+      });
+      toast.success('Pago reportado. Queda en Pago reportado hasta que Caja lo valide.');
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo asociar');
+      toast.error(error instanceof Error ? error.message : 'No se pudo reportar el pago');
     } finally {
       setBusy(false);
     }
   }
 
   const selectedHit = hits.find((h) => h.transactionCode === selectedCode);
-  const selectedBlocked = selectedHit?.settlementKind === 'negative';
+  const selectedBlocked = !withoutMethod && selectedHit?.settlementKind === 'negative';
+  const needsCode = !withoutMethod || withoutMethod === 'transferencia';
 
   return <div className="max-w-xl space-y-4 rounded-md border p-4">
     {!fixedCycle && <>
-      <p className="text-sm font-medium">Asociar pago a oportunidad</p>
+      <p className="text-sm font-medium">Reportar pago de un ciclo de mali-whatsapp</p>
       <div className="space-y-1">
         <Label>ID oportunidad (ciclo WA)</Label>
         <Input value={cycleId} onChange={(e) => setCycleId(e.target.value)} placeholder="Ej. 1234" />
       </div>
     </>}
     <div className="space-y-1">
-      <Label>Fuente</Label>
-      <Select value={provider} onValueChange={setProvider}>
-        <SelectTrigger><SelectValue /></SelectTrigger>
-        <SelectContent>
-          {PAYMENT_PROVIDERS.map((p) =>
-            <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>)}
-        </SelectContent>
-      </Select>
+      <Label>Importe acordado (S/)</Label>
+      <Input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
     </div>
-    <div className="space-y-1">
-      <Label>Código / pedido / CIP (primeros dígitos)</Label>
-      <Input value={code} onChange={(e) => setCode(e.target.value)}
-        placeholder="Escribe ≥4 caracteres" onKeyDown={(e) => {
-          if (e.key === 'Enter') { e.preventDefault(); void lookup(); }
-        }} />
-    </div>
+    <label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={Boolean(withoutMethod)}
+        onChange={(e) => { setSelectedCode(null); setWithoutMethod(e.target.checked ? 'transferencia' : ''); }} />
+      No encuentro la operación en Treasury
+    </label>
+    {withoutMethod ? <div className="grid gap-3 sm:grid-cols-2">
+      <div className="space-y-1">
+        <Label>Medio de pago</Label>
+        <Select value={withoutMethod} onValueChange={(value) => setWithoutMethod(value as CrmEducationPaymentMethod)}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {CRM_EDUCATION_PAYMENT_METHODS.map(([id, label]) =>
+              <SelectItem key={id} value={id}>{label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <Label>N° de operación{needsCode ? '' : ' (opcional)'}</Label>
+        <Input value={code} onChange={(e) => setCode(e.target.value)} required={needsCode} />
+      </div>
+      <div className="space-y-1 sm:col-span-2">
+        <Label>Nota para Caja</Label>
+        <Input value={note} onChange={(e) => setNote(e.target.value)} />
+      </div>
+    </div> : <>
+      <div className="space-y-1">
+        <Label>Fuente</Label>
+        <Select value={provider} onValueChange={setProvider}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {PAYMENT_PROVIDERS.map((p) =>
+              <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <Label>Código / pedido / CIP (primeros dígitos)</Label>
+        <Input value={code} onChange={(e) => setCode(e.target.value)}
+          placeholder="Escribe ≥4 caracteres" onKeyDown={(e) => {
+            if (e.key === 'Enter') { e.preventDefault(); void lookup(); }
+          }} />
+      </div>
+    </>}
     <div className="flex gap-2">
-      <Button type="button" variant="outline" disabled={busy || code.trim().length < 4} onClick={() => void lookup()}>
+      {!withoutMethod && <Button type="button" variant="outline" disabled={busy || code.trim().length < 4} onClick={() => void lookup()}>
         Buscar
-      </Button>
+      </Button>}
       <Button type="button"
-        disabled={busy || selectedBlocked || (!selectedCode && code.trim().length < 4) || !cycleId}
+        disabled={busy || selectedBlocked || !cycleId || !(Number(amount) > 0)
+          || (needsCode && !selectedCode && code.trim().length < 4)}
         onClick={() => void associate()}>
-        Asociar a oportunidad
+        Reportar pago
       </Button>
     </div>
-    {hits.length > 0 && <div className="max-h-56 space-y-2 overflow-y-auto">
+    {!withoutMethod && hits.length > 0 && <div className="max-h-56 space-y-2 overflow-y-auto">
       {hits.map((hit) => {
         const active = selectedCode === hit.transactionCode;
         const blocked = hit.settlementKind === 'negative';
-        const authorized = hit.settlementKind === 'authorized';
-        const pending = hit.settlementKind === 'in_progress' || hit.settlementKind === 'unknown';
         return <button key={`${hit.provider}-${hit.transactionCode}`} type="button"
           disabled={blocked}
           className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
@@ -1893,23 +1924,14 @@ function AssociatePaymentPanel({
             {hit.amount} {hit.currency}
             {hit.customerName ? ` · ${hit.customerName}` : ''}
             {hit.customerEmail ? ` · ${hit.customerEmail}` : ''}
-            {blocked ? ' · No asociable'
-              : authorized ? ' · Asocia y cierra; Caja valida liquidación'
-              : pending ? ' · Se asocia sin cerrar el ciclo' : ''}
+            {blocked ? ' · No asociable' : ''}
           </span>
         </button>;
       })}
     </div>}
-    {selectedHit?.settlementKind === 'authorized' ? (
-      <p className="text-sm text-muted-foreground">
-        Autorizada/en liquidación: se asocia, el ciclo puede cerrar en WA y queda observación para que Caja confirme.
-      </p>
-    ) : null}
-    {selectedHit && (selectedHit.settlementKind === 'in_progress' || selectedHit.settlementKind === 'unknown') ? (
-      <p className="text-sm text-muted-foreground">
-        Cobro aún no pagado (p. ej. Por pagar): se asociará con observación; el ciclo no cierra hasta confirmación.
-      </p>
-    ) : null}
+    <p className="text-sm text-muted-foreground">
+      El ciclo pasa a Pago reportado. La Venta exitosa la confirma Caja.
+    </p>
   </div>;
 }
 
@@ -2391,133 +2413,5 @@ function ActivityPanel() {
         </li>)}
       </ul>}
     </div>
-  </div>;
-}
-
-function CajaPaymentPanel() {
-  const toast = useToast();
-  const [cycleId, setCycleId] = useState('');
-  const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function apply() {
-    const waCycleId = Number(cycleId);
-    if (!Number.isInteger(waCycleId) || waCycleId < 1) {
-      toast.error('Indica el ID de oportunidad');
-      return;
-    }
-    setBusy(true);
-    try {
-      const lookup = await api.lookupCrmEducationPayment(code.trim());
-      const hit = lookup.hits[0];
-      if (!hit) {
-        toast.error('Sin coincidencias');
-        return;
-      }
-      let sale = await api.getCrmEducationSaleByCycle(waCycleId);
-      if (!sale) {
-        await api.associateCrmEducationPayment({
-          waCycleId,
-          transactionCode: code.trim(),
-        });
-        sale = await api.getCrmEducationSaleByCycle(waCycleId);
-      }
-      if (!sale) {
-        toast.error('No hay venta para este ciclo');
-        return;
-      }
-      await api.applyCrmEducationPayment({
-        saleId: sale.id,
-        provider: hit.provider as 'niubiz' | 'paycash' | 'mercadopago',
-        providerPaymentId: hit.providerPaymentId,
-        transactionCode: hit.transactionCode,
-        amountApplied: hit.amount,
-        currency: hit.currency,
-      });
-      toast.success('Pago aplicado por Caja');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo aplicar');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <div className="max-w-xl space-y-4 rounded-md border p-4">
-    <h3 className="text-sm font-semibold">Caja — aplicar importe</h3>
-    <div className="space-y-1">
-      <Label>ID oportunidad</Label>
-      <Input value={cycleId} onChange={(e) => setCycleId(e.target.value)} />
-    </div>
-    <div className="space-y-1">
-      <Label>Código de pago</Label>
-      <Input value={code} onChange={(e) => setCode(e.target.value)} />
-    </div>
-    <Button type="button" disabled={busy || code.trim().length < 4} onClick={() => void apply()}>
-      Aplicar a venta
-    </Button>
-  </div>;
-}
-
-function BillingPanel() {
-  const toast = useToast();
-  const [cycleId, setCycleId] = useState('');
-  const [status, setStatus] = useState<'pending' | 'obs' | 'obs_asesor' | 'boleteado'>('obs');
-  const [note, setNote] = useState('');
-  const [enrollmentRef, setEnrollmentRef] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function save() {
-    const waCycleId = Number(cycleId);
-    if (!Number.isInteger(waCycleId) || waCycleId < 1) {
-      toast.error('Indica el ID de oportunidad');
-      return;
-    }
-    setBusy(true);
-    try {
-      const sale = await api.getCrmEducationSaleByCycle(waCycleId);
-      if (!sale) {
-        toast.error('Primero asocia una venta/pago a este ciclo');
-        return;
-      }
-      await api.patchCrmEducationSaleBilling(sale.id, {
-        billingStatus: status,
-        billingNote: note.trim() || undefined,
-        enrollmentRef: enrollmentRef.trim() || undefined,
-      });
-      toast.success('Boleteo / matrícula actualizado');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo guardar');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <div className="max-w-xl space-y-4 rounded-md border p-4">
-    <h3 className="text-sm font-semibold">Postventa — OBS / boleteado / matrícula</h3>
-    <div className="space-y-1">
-      <Label>ID oportunidad</Label>
-      <Input value={cycleId} onChange={(e) => setCycleId(e.target.value)} />
-    </div>
-    <div className="space-y-1">
-      <Label>Estado boleteo</Label>
-      <Select value={status} onValueChange={(value) => setStatus(value as typeof status)}>
-        <SelectTrigger><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="pending">Pendiente</SelectItem>
-          <SelectItem value="obs">Proceso OBS</SelectItem>
-          <SelectItem value="obs_asesor">OBS pendiente asesor</SelectItem>
-          <SelectItem value="boleteado">Boleteado</SelectItem>
-        </SelectContent>
-      </Select>
-    </div>
-    <div className="space-y-1">
-      <Label>Observación</Label>
-      <Input value={note} onChange={(e) => setNote(e.target.value)} />
-    </div>
-    <div className="space-y-1">
-      <Label>Ref. matrícula / SIGE</Label>
-      <Input value={enrollmentRef} onChange={(e) => setEnrollmentRef(e.target.value)} />
-    </div>
-    <Button type="button" disabled={busy} onClick={() => void save()}>Guardar</Button>
   </div>;
 }

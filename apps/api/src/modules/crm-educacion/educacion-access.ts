@@ -16,23 +16,21 @@ export function isEducacionBootstrap(user: EducacionAuthUser): boolean {
   );
 }
 
-/** Coordinador / jefe: visión de equipo y reasignación. */
-export function isEducacionCoordinator(user: EducacionAuthUser): boolean {
+/**
+ * shortcut: sin roles aún, todo usuario de CRM Educación hace lo del coordinador.
+ * Para activar los roles, pasar a true: entonces solo cuenta hasEducacionCoordinatorRole.
+ */
+export const EDUCACION_ROLES_ACTIVE = false;
+
+/** Rol real de coordinador / jefe: módulo crm_educacion_coordinator o administrador. */
+export function hasEducacionCoordinatorRole(user: EducacionAuthUser): boolean {
   if (isEducacionBootstrap(user)) return true;
   return userHasModule(user, AppModule.crm_educacion_coordinator);
 }
 
-/**
- * Caja confirma dinero con el permiso Treasury de App Users.
- * Acceso solo a CRM Educación no basta.
- */
-export function isEducacionCaja(user: EducacionAuthUser): boolean {
-  if (isEducacionBootstrap(user)) return true;
-  if (userHasModule(user, AppModule.treasury)) return true;
-  if (Array.isArray(user.modules) && user.modules.includes(AppModule.treasury)) {
-    return true;
-  }
-  return false;
+/** Puede asignar, reasignar, mover etapas ajenas, importar y revisar vínculos. */
+export function isEducacionCoordinator(user: EducacionAuthUser, rolesActive = EDUCACION_ROLES_ACTIVE): boolean {
+  return rolesActive ? hasEducacionCoordinatorRole(user) : true;
 }
 
 export function educacionActorEmail(user: EducacionAuthUser): string {

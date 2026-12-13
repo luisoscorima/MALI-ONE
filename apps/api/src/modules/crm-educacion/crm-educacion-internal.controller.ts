@@ -11,23 +11,30 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  IsBoolean, IsEmail, IsInt, IsNumber, IsObject, IsOptional, IsString, MaxLength, Min,
+  IsBoolean, IsEmail, IsInt, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { Public } from '../../core/guards/public.decorator';
 import { EducacionSaleService } from './educacion-sale.service';
+import { AssociatePaymentBody } from './crm-educacion.controller';
+import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 import { EducacionChannelEventService } from './educacion-channel-event.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 
-class InternalAssociateBody {
-  @IsInt() @Min(1) waCycleId!: number;
-  @IsOptional() @IsInt() @Min(1) waContactId?: number;
-  @IsString() @MaxLength(120) transactionCode!: string;
-  @IsOptional() @IsNumber() amountAgreed?: number;
-  @IsOptional() @IsString() @MaxLength(200) itemLabel?: string;
+class WaContactSnapshot {
+  @IsOptional() @IsString() @MaxLength(150) name?: string;
+  @IsOptional() @IsString() @MaxLength(150) lastName?: string;
+  @IsOptional() @IsString() @MaxLength(180) email?: string;
+  @IsOptional() @IsString() @MaxLength(20) documentId?: string;
+}
+
+class InternalAssociateBody extends AssociatePaymentBody {
   @IsOptional() @IsString() @MaxLength(200) actorEmail?: string;
+  /** Datos del contacto en mali-whatsapp para completar los vacíos en ONE. */
+  @IsOptional() @ValidateNested() @Type(() => WaContactSnapshot) contact?: WaContactSnapshot;
 }
 
 class InternalLinkCycleBody {
@@ -36,6 +43,10 @@ class InternalLinkCycleBody {
   @IsOptional() @IsInt() @Min(1) waContactId?: number;
   @IsOptional() @IsString() @MaxLength(32) phone?: string;
   @IsOptional() @IsEmail() @MaxLength(255) email?: string;
+  /** BSUID de WhatsApp (contactos con @usuario pueden no tener teléfono). */
+  @IsOptional() @IsString() @MaxLength(132) waUserId?: string;
+  @IsOptional() @IsString() @MaxLength(100) waUsername?: string;
+  @IsOptional() @IsString() @MaxLength(32) documentId?: string;
   @IsOptional() @IsBoolean() markInbound?: boolean;
 }
 
@@ -59,6 +70,7 @@ export class CrmEducacionInternalController {
     private readonly channelApply: EducacionChannelApplyService,
     private readonly intake: EducacionIntakeService,
     private readonly waStageSync: EducacionWaStageSyncService,
+    private readonly paymentFlow: EducacionPaymentFlowService,
     private readonly config: ConfigService,
   ) {}
 
@@ -130,13 +142,15 @@ export class CrmEducacionInternalController {
     @Headers('authorization') authorization?: string,
   ) {
     this.assertServiceToken(headerToken, authorization);
-    return this.sales.associateCode({
+    return this.paymentFlow.reportFromWaCycle({
       waCycleId: body.waCycleId,
       waContactId: body.waContactId,
       transactionCode: body.transactionCode,
       amountAgreed: body.amountAgreed,
+      withoutTreasury: body.withoutTreasuryMethod ? { method: body.withoutTreasuryMethod, note: body.note } : undefined,
       itemLabel: body.itemLabel,
-      actorEmail: body.actorEmail || 'mali-whatsapp@system',
+      contact: body.contact,
+      actorEmail: body.actorEmail?.trim().toLowerCase() || 'mali-whatsapp@system',
     });
   }
 
@@ -171,6 +185,9 @@ export class CrmEducacionInternalController {
       waContactId: body.waContactId,
       phone: body.phone,
       email: body.email,
+      waUserId: body.waUserId,
+      waUsername: body.waUsername,
+      documentId: body.documentId,
       markInbound: body.markInbound !== false,
     });
   }

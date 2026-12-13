@@ -1,193 +1,338 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { EducacionIntakeService } from './educacion-intake.service';
+import { toCategory } from './educacion-lead-entry.service';
+import { normalizeEducacionStage } from './educacion-stages';
+import { EducacionWaQueueService } from './educacion-wa-queue.service';
+import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 import {
-  classifyTreasurySettlementStatus,
-  settlementAwaitsCaja,
-  settlementNeedsConfirmationNote,
-} from './treasury-settlement.util';
+  DOCUMENT_PATTERN,
+  missingSaleData,
+  PAYMENT_METHODS_WITHOUT_TREASURY,
+  type PaymentMethodWithoutTreasury,
+} from './educacion-sale-data';
+import { classifyTreasurySettlementStatus } from './treasury-settlement.util';
 
-const CONTACT_REQUIRED = ['name', 'lastName', 'phone'] as const;
-const BENEFICIARY_REQUIRED = ['name', 'lastName'] as const;
+/** Caja valida sin operación de Treasury: solo para pagos reportados así. */
+export const SIN_OPERACION = 'sin_operacion' as const;
+export type CajaProvider = 'niubiz' | 'paycash' | 'mercadopago' | typeof SIN_OPERACION;
+
+type TreasuryHit = {
+  provider: 'niubiz' | 'paycash' | 'mercadopago';
+  providerPaymentId: string;
+  transactionCode: string;
+  amount: number;
+  currency: string;
+  status: string;
+  customerName: string | null;
+  transactedAt: Date | null;
+};
+
+const sum = (rows: Array<{ amountApplied: Prisma.Decimal | number }>) =>
+  rows.reduce((total, row) => total + Number(row.amountApplied), 0);
+
+/** Lo vendido: programa (Extensión Profesional) o curso del catálogo. */
+export type SoldItem = {
+  catalogRef: string;
+  version?: string | null;
+  modality?: string | null;
+  schedule?: string | null;
+  sede?: string | null;
+};
+
+function missingDataError(missing: string[], hint: string) {
+  return new BadRequestException({
+    code: 'missing_fields',
+    message: `Faltan datos del participante: ${missing.join(', ')}. ${hint}`,
+    missing_fields: missing,
+  });
+}
 
 @Injectable()
 export class EducacionPaymentFlowService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly waQueue?: EducacionWaQueueService,
+    @Optional() private readonly opportunities?: EducacionOpportunityService,
+    @Optional() private readonly intake?: EducacionIntakeService,
+  ) {}
 
   /**
-   * Reporta comprobante en el ciclo: guarda código, marca pago reportado,
-   * calcula datos faltantes. No cierra como venta (eso lo confirma Caja).
+   * Único camino para reportar un pago (ficha de ONE y mali-whatsapp).
+   * Deja el ciclo en «Pago reportado» y en la lista de Caja. Nunca cierra la venta: eso lo hace Caja.
    */
   async reportPayment(input: {
     opportunityId: string;
-    transactionCode: string;
-    amountAgreed?: number;
-    modality?: 'pago_unico' | 'cuotas';
-    firstInstallmentAmount?: number;
-    actorEmail: string;
+    amountAgreed: number;
+    transactionCode?: string | null;
+    withoutTreasury?: { method: PaymentMethodWithoutTreasury; note?: string | null };
     itemLabel?: string;
+    actorEmail: string;
+    source?: 'mali_one' | 'mali_whatsapp';
   }) {
-    const code = String(input.transactionCode ?? '').trim();
-    if (code.length < 4) throw new BadRequestException('Código demasiado corto');
+    if (!(Number(input.amountAgreed) > 0)) throw new BadRequestException('Indica el importe acordado');
+    const code = String(input.transactionCode ?? '').trim() || null;
+    const without = input.withoutTreasury;
+    if (without && !PAYMENT_METHODS_WITHOUT_TREASURY[without.method]) throw new BadRequestException('Medio de pago inválido');
+    // La transferencia llegará a Treasury: con su número Caja la encuentra cuando aparezca.
+    if ((!without || without.method === 'transferencia') && (!code || code.length < 4)) {
+      throw new BadRequestException(without
+        ? 'Indica el N° de operación de la transferencia'
+        : 'Indica el código de la operación o repórtalo sin operación en Treasury');
+    }
+    const notes = without
+      ? `Sin operación en Treasury · ${PAYMENT_METHODS_WITHOUT_TREASURY[without.method]}${without.note?.trim() ? `: ${without.note.trim()}` : ''}`
+      : null;
 
     const opp = await this.prisma.educacionOpportunity.findUnique({
       where: { id: input.opportunityId },
       include: { person: true, beneficiary: true },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
+    // Un ciclo ganado acepta más pagos (cuotas); uno cerrado sin venta no.
+    if (opp.closedAt && opp.closeReason !== 'venta_exitosa') throw new ConflictException('El ciclo está cerrado');
 
-    const missingContact = CONTACT_REQUIRED.filter((f) => !opp.person[f]);
+    const missing = missingSaleData(opp.person, opp.beneficiary);
+    if (missing.length) throw missingDataError(missing, 'Complétalos antes de reportar el pago.');
     const beneficiary = opp.beneficiary ?? opp.person;
-    const missingBeneficiary = BENEFICIARY_REQUIRED.filter((f) => !beneficiary[f]);
-
-    const amount = input.amountAgreed && input.amountAgreed > 0
-      ? input.amountAgreed
-      : 0;
+    const amount = new Prisma.Decimal(input.amountAgreed);
+    const label = input.itemLabel?.trim() || opp.interestCourse || 'Curso';
 
     const sale = await this.prisma.$transaction(async (tx) => {
-      let existing = await tx.educacionSale.findFirst({
-        where: { opportunityId: opp.id },
+      // La venta puede haber nacido desde mali-whatsapp con solo el ciclo de WA.
+      const existing = await tx.educacionSale.findFirst({
+        where: { OR: [{ opportunityId: opp.id }, ...(opp.waCycleId ? [{ waCycleId: opp.waCycleId }] : [])] },
+        include: { applications: { where: { reversedAt: null } } },
       });
+      const data = {
+        opportunityId: opp.id,
+        waCycleId: opp.waCycleId ?? existing?.waCycleId ?? null,
+        waContactId: opp.waContactId ?? existing?.waContactId ?? null,
+        amountAgreed: amount,
+        reportedTxnCode: code,
+        reportedMethod: without?.method ?? null,
+        notes,
+        buyerName: [opp.person.name, opp.person.lastName].filter(Boolean).join(' ') || null,
+        studentName: [beneficiary.name, beneficiary.lastName].filter(Boolean).join(' ') || null,
+      };
+      let saved;
       if (!existing) {
-        existing = await tx.educacionSale.create({
+        saved = await tx.educacionSale.create({
           data: {
-            opportunityId: opp.id,
-            waCycleId: opp.waCycleId,
-            waContactId: opp.waContactId,
-            advisorEmail: input.actorEmail,
-            amountAgreed: new Prisma.Decimal(amount || 1),
-            currency: 'PEN',
-            buyerName: [opp.person.name, opp.person.lastName].filter(Boolean).join(' ') || null,
-            studentName: [beneficiary.name, beneficiary.lastName].filter(Boolean).join(' ') || null,
-            reportedTxnCode: code,
+            ...data,
+            advisorEmail: opp.advisorEmail ?? input.actorEmail,
             paymentStatus: 'sin_verificar',
-            items: {
-              create: [{
-                label: input.itemLabel?.trim() || opp.interestCourse || 'Curso',
-                amount: new Prisma.Decimal(amount || 1),
-              }],
-            },
+            items: { create: [{ label, amount }] },
           },
         });
       } else {
-        existing = await tx.educacionSale.update({
+        const applied = sum(existing.applications);
+        if (Number(amount) < applied - 0.009) {
+          throw new BadRequestException(`El importe acordado no puede ser menor a lo ya validado por Caja (S/ ${applied.toFixed(2)})`);
+        }
+        // Conserva lo vendido que registró Caja; solo cambia el importe.
+        const items = await tx.educacionSaleItem.updateMany({ where: { saleId: existing.id }, data: { amount } });
+        if (!items.count) await tx.educacionSaleItem.create({ data: { saleId: existing.id, label, amount } });
+        saved = await tx.educacionSale.update({
           where: { id: existing.id },
           data: {
-            reportedTxnCode: code,
-            ...(amount > 0 ? { amountAgreed: new Prisma.Decimal(amount) } : {}),
-            paymentStatus: 'sin_verificar',
+            ...data,
+            paymentStatus: applied <= 0.009 ? 'sin_verificar' : applied >= Number(amount) - 0.009 ? 'pagado' : 'parcial',
           },
         });
       }
-
-      await tx.educacionOpportunity.update({
-        where: { id: opp.id },
-        data: {
-          paymentReportedAt: new Date(),
-          paymentReviewPending: true,
-          paymentModality: input.modality ?? opp.paymentModality,
-          firstInstallmentAmount: input.firstInstallmentAmount != null
-            ? new Prisma.Decimal(input.firstInstallmentAmount)
-            : opp.firstInstallmentAmount,
-          missingContactFields: missingContact as unknown as Prisma.InputJsonValue,
-          missingBeneficiaryFields: missingBeneficiary as unknown as Prisma.InputJsonValue,
-          inactivitySide: 'caja',
-          ...(opp.closedAt ? {} : { stageSlug: 'pago_reportado', stageChangeActor: input.actorEmail }),
-        },
-      });
-
-      return existing;
+      await this.markReported(tx, opp, input);
+      return saved;
     });
-
-    // Intentar match Treasury; si no hay, queda el código para reintento.
-    const match = await this.tryAutoLinkTreasury(sale.id, code);
 
     return {
       sale_id: sale.id,
+      opportunity_id: opp.id,
       reported_txn_code: code,
+      without_treasury: Boolean(without),
       payment_review_pending: true,
-      missing_contact_fields: missingContact,
-      missing_beneficiary_fields: missingBeneficiary,
-      treasury_match: match,
-      note: missingContact.length || missingBeneficiary.length
-        ? 'Pago reportado; completar ficha para facturación (fase posterior)'
-        : 'Pago reportado; pendiente confirmación de Caja',
     };
   }
 
-  /** Reintenta vincular códigos reportados cuando Treasury se actualiza. */
-  async retryPendingTreasuryLinks(limit = 50) {
-    const sales = await this.prisma.educacionSale.findMany({
-      where: {
-        reportedTxnCode: { not: null },
-        paymentStatus: 'sin_verificar',
-        applications: { none: { reversedAt: null } },
-      },
-      take: limit,
-      orderBy: { updatedAt: 'asc' },
-    });
-    const results = [];
-    for (const sale of sales) {
-      if (!sale.reportedTxnCode) continue;
-      results.push(await this.tryAutoLinkTreasury(sale.id, sale.reportedTxnCode));
-    }
-    return { checked: sales.length, results };
-  }
-
-  private async tryAutoLinkTreasury(saleId: string, code: string) {
-    const sale = await this.prisma.educacionSale.findUnique({ where: { id: saleId } });
-    if (!sale) return { linked: false, reason: 'sale_missing' };
-
-    const hits = await this.lookupExact(code);
-    if (!hits.length) return { linked: false, reason: 'not_in_treasury_yet' };
-
-    const amount = Number(sale.amountAgreed);
-    const currency = sale.currency || 'PEN';
-    const exact = hits.filter(
-      (h) =>
-        h.transactionCode.toLowerCase() === code.toLowerCase()
-        && Math.abs(h.amount - amount) < 0.02
-        && h.currency.toUpperCase() === currency.toUpperCase(),
-    );
-    if (exact.length !== 1) {
-      return {
-        linked: false,
-        reason: exact.length === 0 ? 'no_unequivocal_match' : 'ambiguous_match',
-        candidates: hits.length,
-      };
-    }
-    const hit = exact[0];
-    const kind = classifyTreasurySettlementStatus(hit.status);
-    if (kind === 'negative') {
-      return { linked: false, reason: 'negative_status', status: hit.status };
-    }
-
-    // Solo deja pendiente de Caja; NO cierra por autorización del proveedor.
-    await this.prisma.educacionSale.update({
-      where: { id: saleId },
+  private markReported(
+    tx: Prisma.TransactionClient,
+    opp: { id: string; closedAt: Date | null },
+    input: { actorEmail: string; source?: 'mali_one' | 'mali_whatsapp' },
+  ) {
+    return tx.educacionOpportunity.update({
+      where: { id: opp.id },
       data: {
-        reportedTxnCode: hit.transactionCode,
-        billingNote: settlementNeedsConfirmationNote(kind)
-          ? `Match Treasury «${hit.status}» — pendiente validación Caja`
-          : sale.billingNote,
+        paymentReportedAt: new Date(),
+        paymentReviewPending: true,
+        inactivitySide: 'caja',
+        ...(opp.closedAt ? {} : {
+          stageSlug: 'pago_reportado',
+          stageChangeActor: input.actorEmail,
+          stageChangeSource: input.source ?? 'mali_one',
+        }),
       },
     });
+  }
+
+  /**
+   * Pago reportado desde un ciclo de mali-whatsapp. Todo pago termina en un ciclo de ONE:
+   * el ya vinculado, uno que coincide sin ambigüedad o uno nuevo con los datos del ciclo de WA.
+   */
+  async reportFromWaCycle(input: Omit<Parameters<EducacionPaymentFlowService['reportPayment']>[0], 'opportunityId'> & {
+    waCycleId: number;
+    waContactId?: number;
+    /** Datos del contacto en mali-whatsapp: completan lo que falte en ONE. */
+    contact?: { name?: string | null; lastName?: string | null; email?: string | null; documentId?: string | null };
+  }) {
+    const { waCycleId, waContactId, contact, ...report } = input;
+    const opportunityId = await this.opportunityForWaCycle(waCycleId, waContactId);
+    if (contact) await this.fillContactBlanks(opportunityId, contact);
+    return this.reportPayment({ ...report, opportunityId, source: report.source ?? 'mali_whatsapp' });
+  }
+
+  /** Solo llena lo vacío: ONE nunca pisa un dato que ya tiene. */
+  private async fillContactBlanks(
+    opportunityId: string,
+    contact: NonNullable<Parameters<EducacionPaymentFlowService['reportFromWaCycle']>[0]['contact']>,
+  ) {
+    const opp = await this.prisma.educacionOpportunity.findUnique({ where: { id: opportunityId }, include: { person: true } });
+    if (!opp) return;
+    const person = opp.person;
+    const documentId = contact.documentId?.trim();
+    const email = contact.email?.trim().toLowerCase();
+    const data = {
+      ...(!person.name?.trim() && contact.name?.trim() ? { name: contact.name.trim() } : {}),
+      ...(!person.lastName?.trim() && contact.lastName?.trim() ? { lastName: contact.lastName.trim() } : {}),
+      ...(!person.email?.trim() && email?.includes('@') ? { email } : {}),
+      ...(!DOCUMENT_PATTERN.test(person.documentId ?? '') && documentId && DOCUMENT_PATTERN.test(documentId) ? { documentId } : {}),
+    };
+    if (Object.keys(data).length) await this.prisma.educacionPerson.update({ where: { id: person.id }, data });
+  }
+
+  private async opportunityForWaCycle(waCycleId: number, waContactId?: number): Promise<string> {
+    const linked = await this.prisma.educacionOpportunity.findFirst({
+      where: { waCycleId }, orderBy: { createdAt: 'desc' }, select: { id: true },
+    });
+    if (linked) return linked.id;
+    if (!this.waQueue || !this.opportunities || !this.intake) throw new Error('Servicios de vinculación no disponibles');
+    let row = (await this.waQueue.read()).rows.find(cycle => cycle.id === waCycleId);
+    if (!row) {
+      this.waQueue.invalidate(); // un ciclo recién creado puede no estar en la copia de 90 s
+      row = (await this.waQueue.read()).rows.find(cycle => cycle.id === waCycleId);
+    }
+    if (!row) throw new NotFoundException('No se encontró el ciclo en mali-whatsapp');
+    const category = toCategory(row.category);
+    const contactId = waContactId ?? row.contact_id;
+    const link = await this.opportunities.linkCycle({
+      waCycleId, waContactId: contactId, phone: row.phone ?? undefined, email: row.email ?? undefined, category,
+      waUserId: row.whatsapp_user_id ?? undefined, waUsername: row.wa_username ?? undefined, documentId: row.dni ?? undefined,
+    });
+    if (link.linked && link.opportunity) return link.opportunity.id;
+    const created = await this.intake.ingestCapture({
+      sourceChannel: 'wa_mirror',
+      externalId: `wa-cycle:${waCycleId}`,
+      category,
+      name: row.name ?? undefined,
+      lastName: row.last_name ?? undefined,
+      phone: row.phone ?? undefined,
+      email: row.email ?? undefined,
+      interestCourse: row.interest_course ?? undefined,
+      forceNewCycle: true,
+      sourceLabel: row.source_label ?? 'mali-whatsapp',
+      advisorEmail: row.advisor_email,
+      waCycleId,
+      waContactId: contactId,
+      waUserId: row.whatsapp_user_id ?? undefined,
+      waUsername: row.wa_username ?? undefined,
+      documentId: row.dni ?? undefined,
+    });
+    return created.opportunity.id;
+  }
+
+  /** Lista de Caja: ciclos con pago reportado por validar, con las operaciones de Treasury del mismo código. */
+  async listPending() {
+    const rows = await this.prisma.educacionOpportunity.findMany({
+      where: { paymentReviewPending: true },
+      include: {
+        person: true,
+        beneficiary: true,
+        sales: { include: { items: true, applications: { where: { reversedAt: null } } } },
+      },
+      orderBy: { paymentReportedAt: { sort: 'asc', nulls: 'last' } },
+      take: 200,
+    });
+    const hitsByCode = new Map<string, TreasuryHit[]>();
+    for (const code of new Set(rows.flatMap(row => row.sales[0]?.reportedTxnCode ?? []))) {
+      hitsByCode.set(code, await this.lookupExact(code));
+    }
+    const allHits = [...hitsByCode.values()].flat();
+    const used = allHits.length ? await this.prisma.educacionPaymentApplication.groupBy({
+      by: ['provider', 'providerPaymentId'],
+      where: { reversedAt: null, providerPaymentId: { in: allHits.map(hit => hit.providerPaymentId) } },
+      _sum: { amountApplied: true },
+    }) : [];
+    const usedOf = (hit: TreasuryHit) => Number(used.find(row =>
+      row.provider === hit.provider && row.providerPaymentId === hit.providerPaymentId)?._sum.amountApplied ?? 0);
+    const personOf = (p: { id: string; name: string | null; lastName: string | null; phone: string | null; email: string | null; documentId: string | null }) =>
+      ({ id: p.id, name: p.name, last_name: p.lastName, phone: p.phone, email: p.email, document_id: p.documentId });
+
     return {
-      linked: true,
-      provider: hit.provider,
-      providerPaymentId: hit.providerPaymentId,
-      status: hit.status,
-      settlementKind: kind,
-      awaits_caja: true,
+      items: rows.map(row => {
+        const sale = row.sales[0] ?? null;
+        const applied = sale ? sum(sale.applications) : 0;
+        const agreed = sale ? Number(sale.amountAgreed) : 0;
+        const code = sale?.reportedTxnCode ?? null;
+        const item = sale?.items[0] ?? null;
+        return {
+          opportunity_id: row.id,
+          sale_id: sale?.id ?? null,
+          reported_at: row.paymentReportedAt?.toISOString() ?? null,
+          stage_slug: normalizeEducacionStage(row.stageSlug),
+          closed: Boolean(row.closedAt),
+          category: row.category,
+          interest_course: row.interestCourse,
+          interest_sede: row.interestSede,
+          advisor_email: row.advisorEmail,
+          person: personOf(row.person),
+          beneficiary: row.beneficiary ? personOf(row.beneficiary) : null,
+          missing_fields: missingSaleData(row.person, row.beneficiary),
+          item: item ? {
+            catalog_ref: item.catalogRef, label: item.label, version: item.version,
+            modality: item.modality, schedule: item.schedule, sede: item.sede,
+          } : null,
+          currency: sale?.currency ?? 'PEN',
+          amount_agreed: agreed,
+          amount_applied: applied,
+          balance: Math.max(0, agreed - applied),
+          reported_txn_code: code,
+          reported_method: sale?.reportedMethod ?? null,
+          without_treasury_note: sale?.notes ?? null,
+          candidates: (code ? hitsByCode.get(code) ?? [] : []).map(hit => ({
+            provider: hit.provider,
+            provider_payment_id: hit.providerPaymentId,
+            transaction_code: hit.transactionCode,
+            amount: hit.amount,
+            currency: hit.currency,
+            status: hit.status,
+            settlement_kind: classifyTreasurySettlementStatus(hit.status),
+            available: Number((hit.amount - usedOf(hit)).toFixed(2)),
+            customer_name: hit.customerName,
+            transacted_at: hit.transactedAt?.toISOString() ?? null,
+          })),
+        };
+      }),
     };
   }
 
-  private async lookupExact(code: string) {
+  private async lookupExact(code: string): Promise<TreasuryHit[]> {
     const q = code.trim();
     const [niubiz, paycash, mp] = await Promise.all([
       this.prisma.treasuryPayment.findMany({
@@ -216,6 +361,8 @@ export class EducacionPaymentFlowService {
         amount: Number(p.amount),
         currency: String(p.currency),
         status: p.status,
+        customerName: p.customerName,
+        transactedAt: p.transactedAt,
       })),
       ...paycash.map((p) => ({
         provider: 'paycash' as const,
@@ -224,6 +371,8 @@ export class EducacionPaymentFlowService {
         amount: Number(p.amount),
         currency: String(p.currency),
         status: p.status,
+        customerName: null,
+        transactedAt: p.paidAt ?? p.purchasedAt,
       })),
       ...mp.map((p) => ({
         provider: 'mercadopago' as const,
@@ -232,6 +381,8 @@ export class EducacionPaymentFlowService {
         amount: Number(p.grossAmount),
         currency: String(p.currency || 'PEN'),
         status: p.status,
+        customerName: p.payerName,
+        transactedAt: p.createdAtMp,
       })),
     ];
   }
@@ -253,8 +404,8 @@ export class EducacionPaymentFlowService {
     if (!(input.amountTotal > 0)) throw new BadRequestException('amountTotal > 0');
 
     const allocations = input.allocations ?? [];
-    const sum = allocations.reduce((s, a) => s + a.amount, 0);
-    if (allocations.length && sum > input.amountTotal + 0.009) {
+    const total = allocations.reduce((s, a) => s + a.amount, 0);
+    if (allocations.length && total > input.amountTotal + 0.009) {
       throw new BadRequestException('La suma asignada supera el importe recibido');
     }
 
@@ -305,7 +456,7 @@ export class EducacionPaymentFlowService {
         });
       }
 
-      const status = Math.abs(sum - input.amountTotal) < 0.02
+      const status = Math.abs(total - input.amountTotal) < 0.02
         ? 'allocated'
         : 'partial';
       await tx.educacionPaymentPool.update({
@@ -313,46 +464,51 @@ export class EducacionPaymentFlowService {
         data: { status },
       });
 
-      return { pool_id: pool.id, status, allocated: sum };
+      return { pool_id: pool.id, status, allocated: total };
     });
   }
 
   /**
-   * Caja confirma aplicación → venta exitosa si cubre total (pago único)
-   * o primera cuota (plan autorizado). Autorización del proveedor sola NO cierra.
-   * Valida operación Treasury, estado confirmable y remanente del depósito.
+   * Caja valida un pago reportado: pago + datos completos + N° de comprobante = «Venta exitosa».
+   * El primer pago validado cierra el ciclo; el saldo queda en la venta y cada cuota lleva su comprobante.
+   * Con operación de Treasury se controla estado, moneda y remanente; «sin_operacion» solo para pagos
+   * reportados sin Treasury (permisivo mientras faltan fuentes).
    */
   async confirmByCaja(input: {
     saleId: string;
-    provider: 'niubiz' | 'paycash' | 'mercadopago';
-    providerPaymentId: string;
-    transactionCode: string;
+    provider: CajaProvider;
+    providerPaymentId?: string;
     amountApplied: number;
-    currency?: string;
+    receiptNumber: string;
+    /** Obligatoria sin Treasury; con Treasury se toma de la operación. */
+    paidAt?: Date;
+    item: SoldItem;
     actorEmail: string;
   }) {
     if (!(input.amountApplied > 0)) {
       throw new BadRequestException('amountApplied debe ser > 0');
     }
+    const receiptNumber = input.receiptNumber?.trim().toUpperCase();
+    if (!receiptNumber || receiptNumber.length < 3) throw new BadRequestException('Indica el N° de comprobante');
+    const item = await this.soldItem(input.item);
+    const withTreasury = input.provider !== SIN_OPERACION;
+    if (!withTreasury && !input.paidAt) throw new BadRequestException('Indica la fecha de pago');
+    const providerPaymentId = withTreasury ? input.providerPaymentId?.trim() : `${SIN_OPERACION}:${randomUUID()}`;
+    if (!providerPaymentId) throw new BadRequestException('Elige la operación de Treasury');
 
-    const treasury = await this.loadTreasuryOperation(
-      input.provider,
-      input.providerPaymentId,
-    );
-    if (!treasury) {
+    const treasury = withTreasury
+      ? await this.loadTreasuryOperation(input.provider as Exclude<CajaProvider, typeof SIN_OPERACION>, providerPaymentId)
+      : null;
+    if (withTreasury && !treasury) {
       throw new NotFoundException('Operación Treasury no encontrada');
     }
-    const settlementKind = classifyTreasurySettlementStatus(treasury.status);
-    if (!settlementAwaitsCaja(settlementKind) && settlementKind !== 'positive') {
-      throw new BadRequestException(
-        `Operación Treasury en estado no confirmable («${treasury.status}»)`,
-      );
-    }
-    if (
-      input.currency
-      && treasury.currency.toUpperCase() !== input.currency.toUpperCase()
-    ) {
-      throw new BadRequestException('La moneda no coincide con Treasury');
+    if (treasury) {
+      const kind = classifyTreasurySettlementStatus(treasury.status);
+      if (kind === 'negative' || kind === 'unknown') {
+        throw new BadRequestException(
+          `Operación Treasury en estado no confirmable («${treasury.status}»)`,
+        );
+      }
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -362,7 +518,7 @@ export class EducacionPaymentFlowService {
       await tx.$queryRaw`
         SELECT id FROM "EducacionPaymentApplication"
         WHERE provider = ${input.provider}
-          AND "providerPaymentId" = ${input.providerPaymentId}
+          AND "providerPaymentId" = ${providerPaymentId}
           AND "reversedAt" IS NULL
         FOR UPDATE`;
 
@@ -374,138 +530,106 @@ export class EducacionPaymentFlowService {
         },
       });
       if (!sale) throw new NotFoundException('Venta no encontrada');
+      if (!withTreasury && !sale.reportedMethod) {
+        throw new BadRequestException('Este pago se reportó con código: elige su operación de Treasury u obsérvalo');
+      }
+      const opp = sale.opportunityId
+        ? await tx.educacionOpportunity.findUnique({
+            where: { id: sale.opportunityId }, include: { person: true, beneficiary: true },
+          })
+        : null;
+      if (opp) {
+        const missing = missingSaleData(opp.person, opp.beneficiary);
+        if (missing.length) throw missingDataError(missing, 'Obsérvalo para que el asesor los complete.');
+      }
       if (sale.distributionPending) {
         throw new BadRequestException(
           'Depósito con distribución pendiente; confirma el reparto antes de validar',
         );
       }
+      if (treasury && treasury.currency.toUpperCase() !== (sale.currency || 'PEN').toUpperCase()) {
+        throw new BadRequestException('La moneda no coincide con Treasury');
+      }
 
       const already = sale.applications.find(
-        (a) => a.provider === input.provider && a.providerPaymentId === input.providerPaymentId,
+        (a) => a.provider === input.provider && a.providerPaymentId === providerPaymentId,
       );
       if (already) {
         throw new BadRequestException('Esta operación ya está aplicada a esta venta');
       }
 
-      const depositApplied = await tx.educacionPaymentApplication.aggregate({
-        where: {
-          provider: input.provider,
-          providerPaymentId: input.providerPaymentId,
-          reversedAt: null,
-        },
-        _sum: { amountApplied: true },
-      });
-      const depositUsed = Number(depositApplied._sum.amountApplied ?? 0);
-      const depositRemaining = Number(treasury.amount) - depositUsed;
-      if (input.amountApplied > depositRemaining + 0.009) {
-        throw new BadRequestException(
-          `El importe supera el remanente del depósito (disponible ${depositRemaining.toFixed(2)})`,
-        );
+      let depositRemaining: number | null = null;
+      if (treasury) {
+        const depositApplied = await tx.educacionPaymentApplication.aggregate({
+          where: {
+            provider: input.provider,
+            providerPaymentId,
+            reversedAt: null,
+          },
+          _sum: { amountApplied: true },
+        });
+        depositRemaining = Number(treasury.amount) - Number(depositApplied._sum.amountApplied ?? 0);
+        if (input.amountApplied > depositRemaining + 0.009) {
+          throw new BadRequestException(
+            `El importe supera el remanente del depósito (disponible ${depositRemaining.toFixed(2)})`,
+          );
+        }
       }
 
-      const applied = sale.applications.reduce(
-        (sum, row) => sum + Number(row.amountApplied),
-        0,
-      );
-      const next = applied + input.amountApplied;
+      const next = sum(sale.applications) + input.amountApplied;
       const agreed = Number(sale.amountAgreed);
       if (next > agreed + 0.009) {
         throw new BadRequestException('El importe aplicado supera el saldo de la venta');
       }
 
+      const transactionCode = treasury?.transactionCode ?? sale.reportedTxnCode ?? 'SIN-OPERACION';
       await tx.educacionPaymentApplication.create({
         data: {
           saleId: sale.id,
           provider: input.provider,
-          providerPaymentId: input.providerPaymentId,
-          transactionCode: input.transactionCode || treasury.transactionCode,
+          providerPaymentId,
+          transactionCode,
           amountApplied: new Prisma.Decimal(input.amountApplied),
-          currency: input.currency ?? sale.currency,
+          currency: sale.currency,
           validatedByEmail: input.actorEmail,
+          receiptNumber,
+          paidAt: treasury?.transactedAt ?? input.paidAt ?? null,
+          method: withTreasury ? input.provider : sale.reportedMethod,
         },
       });
+      const items = await tx.educacionSaleItem.updateMany({ where: { saleId: sale.id }, data: item });
+      if (!items.count) await tx.educacionSaleItem.create({ data: { ...item, saleId: sale.id, amount: sale.amountAgreed } });
 
       const paymentStatus = next >= agreed - 0.009 ? 'pagado' : 'parcial';
-
       let closedAsWon = false;
-      // Conservar won si ya lo era (p. ej. 2.ª cuota con saldo restante).
-      let saleStatus: 'open' | 'won' = sale.status === 'won' ? 'won' : 'open';
-      if (sale.opportunityId) {
-        const opp = await tx.educacionOpportunity.findUnique({
-          where: { id: sale.opportunityId },
+      if (opp && !opp.closedAt) {
+        await tx.educacionOpportunity.update({
+          where: { id: opp.id },
+          data: {
+            stageSlug: 'venta_exitosa',
+            stageChangeActor: input.actorEmail,
+            stageChangeSource: 'mali_one',
+            closeReason: 'venta_exitosa',
+            closedAt: new Date(),
+            paymentReviewPending: false,
+            nextActionType: null,
+            nextActionAt: null,
+            nextActionOwnerEmail: null,
+            inactivitySide: null,
+          },
         });
-        if (opp && !opp.closedAt) {
-          const modality = opp.paymentModality ?? 'pago_unico';
-          const firstQuota = opp.firstInstallmentAmount
-            ? Number(opp.firstInstallmentAmount)
-            : null;
-          // Pago único: won solo con total. Cuotas: won al cubrir 1.ª cuota pactada.
-          const covers =
-            modality === 'cuotas' && firstQuota != null
-              ? next >= firstQuota - 0.009
-              : next >= agreed - 0.009;
-
-          if (covers) {
-            saleStatus = 'won';
-            const missingContact = Array.isArray(opp.missingContactFields)
-              ? opp.missingContactFields
-              : [];
-            const missingBenef = Array.isArray(opp.missingBeneficiaryFields)
-              ? opp.missingBeneficiaryFields
-              : [];
-            const needsFicha = missingContact.length > 0 || missingBenef.length > 0;
-
-            await tx.educacionOpportunity.update({
-              where: { id: opp.id },
-              data: {
-                stageSlug: 'venta_exitosa',
-                stageChangeActor: input.actorEmail,
-                closeReason: 'venta_exitosa',
-                closedAt: new Date(),
-                paymentReviewPending: false,
-                nextActionType: needsFicha ? 'completar_ficha' : null,
-                nextActionAt: needsFicha ? new Date() : null,
-                nextActionOwnerEmail: needsFicha ? opp.advisorEmail : null,
-                inactivitySide: needsFicha ? 'team' : null,
-              },
-            });
-            closedAsWon = true;
-          } else {
-            // Abono parcial: ciclo abierto; venta no marcada won.
-            await tx.educacionOpportunity.update({
-              where: { id: opp.id },
-              data: {
-                paymentReviewPending: false,
-                inactivitySide: 'lead',
-              },
-            });
-          }
-        } else if (
-          opp?.closedAt
-          && (opp.stageSlug === 'venta_exitosa'
-            || opp.closeReason === 'venta_exitosa'
-            || sale.status === 'won')
-        ) {
-          // Cuota posterior: saldo/vencimientos sí; resultado comercial sigue won.
-          saleStatus = 'won';
-          await tx.educacionOpportunity.update({
-            where: { id: opp.id },
-            data: {
-              paymentReviewPending: false,
-            },
-          });
-        }
-      } else if (paymentStatus === 'pagado' || sale.status === 'won') {
-        saleStatus = 'won';
+        closedAsWon = true;
+      } else if (opp) {
+        // Cuota posterior de una venta ya ganada: solo baja de la lista de Caja.
+        await tx.educacionOpportunity.update({
+          where: { id: opp.id },
+          data: { paymentReviewPending: false },
+        });
       }
 
       const updatedSale = await tx.educacionSale.update({
         where: { id: sale.id },
-        data: {
-          paymentStatus,
-          reportedTxnCode: input.transactionCode || treasury.transactionCode,
-          status: saleStatus,
-        },
+        data: { paymentStatus, reportedTxnCode: transactionCode, status: 'won', billingStatus: 'boleteado' },
         include: { items: true, applications: { orderBy: { createdAt: 'desc' } } },
       });
 
@@ -513,9 +637,62 @@ export class EducacionPaymentFlowService {
         sale: updatedSale,
         closed_as_venta_exitosa: closedAsWon,
         payment_status: paymentStatus,
-        deposit_remaining: Number((depositRemaining - input.amountApplied).toFixed(2)),
+        deposit_remaining: depositRemaining == null ? null : Number((depositRemaining - input.amountApplied).toFixed(2)),
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }
+
+  /** Caja observa el pago: vuelve al asesor en «Pago reportado» con la observación visible. */
+  async observeByCaja(input: { opportunityId: string; note: string; actorEmail: string }) {
+    const note = input.note.trim();
+    if (!note) throw new BadRequestException('Escribe la observación');
+    const opp = await this.prisma.educacionOpportunity.findUnique({ where: { id: input.opportunityId } });
+    if (!opp) throw new NotFoundException('Oportunidad no encontrada');
+    const updated = await this.prisma.educacionOpportunity.updateMany({
+      where: { id: opp.id, paymentReviewPending: true },
+      data: {
+        paymentReviewPending: false,
+        inactivitySide: 'team',
+        nextActionType: 'observacion',
+        nextActionAt: new Date(),
+        nextActionOwnerEmail: opp.advisorEmail,
+      },
+    });
+    if (!updated.count) throw new ConflictException('Este pago ya no está pendiente de Caja');
+    await this.prisma.educacionCrmActivity.create({
+      data: {
+        opportunityId: opp.id,
+        waCycleId: opp.waCycleId,
+        channel: 'observation',
+        result: 'observation',
+        occurredAt: new Date(),
+        actorEmail: input.actorEmail,
+        notes: `Caja: ${note}`,
+        externalSystem: 'mali_one',
+        payload: { stage: normalizeEducacionStage(opp.stageSlug), from: 'caja' },
+      },
+    });
+    return { opportunity_id: opp.id, observed: true };
+  }
+
+  /** Lo vendido debe existir en el catálogo: programa para Extensión Profesional, curso para el resto. */
+  private async soldItem(input: SoldItem) {
+    const [kind, id] = String(input?.catalogRef ?? '').split(':');
+    const found = kind === 'programa'
+      ? await this.prisma.educacionCatalogPrograma.findUnique({ where: { id: id ?? '' }, select: { nombre: true } })
+      : kind === 'curso'
+        ? await this.prisma.educacionCatalogCurso.findUnique({ where: { id: id ?? '' }, select: { nombre: true } })
+        : null;
+    if (!found) throw new BadRequestException('Elige el programa o curso vendido del catálogo');
+    const text = (value?: string | null) => value?.trim() || null;
+    return {
+      catalogRef: `${kind}:${id}`,
+      label: found.nombre,
+      version: text(input.version),
+      modality: text(input.modality),
+      schedule: text(input.schedule),
+      sede: text(input.sede),
+    };
   }
 
   private async loadTreasuryOperation(
@@ -526,6 +703,7 @@ export class EducacionPaymentFlowService {
     currency: string;
     status: string;
     transactionCode: string;
+    transactedAt: Date | null;
   } | null> {
     if (provider === 'niubiz') {
       const row = await this.prisma.treasuryPayment.findUnique({
@@ -537,6 +715,7 @@ export class EducacionPaymentFlowService {
         currency: String(row.currency),
         status: row.status,
         transactionCode: row.transactionCode,
+        transactedAt: row.transactedAt,
       };
     }
     if (provider === 'paycash') {
@@ -549,6 +728,7 @@ export class EducacionPaymentFlowService {
         currency: String(row.currency),
         status: row.status,
         transactionCode: row.cip,
+        transactedAt: row.paidAt ?? row.purchasedAt,
       };
     }
     const row = await this.prisma.mercadoPagoPayment.findUnique({
@@ -560,6 +740,7 @@ export class EducacionPaymentFlowService {
       currency: String(row.currency || 'PEN'),
       status: row.status,
       transactionCode: row.externalReference || row.paymentId,
+      transactedAt: row.createdAtMp,
     };
   }
 }

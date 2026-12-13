@@ -6,6 +6,11 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { resolveUserModules } from '../../core/permissions/user-modules';
 import { PrismaService } from '../../core/prisma/prisma.service';
 
+/** Entrada sin Google: solo con LOCAL_DEV_AUTH=1 y fuera de producción. */
+export function isLocalDevAuth(config: ConfigService): boolean {
+  return config.get<string>('LOCAL_DEV_AUTH') === '1' && config.get<string>('NODE_ENV') !== 'production';
+}
+
 /** No escribir lastSeenAt en cada request autenticado. */
 const LAST_SEEN_THROTTLE_MS = 60_000;
 
@@ -17,6 +22,8 @@ export interface JwtPayload {
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
+  private readonly localDevAuth: boolean;
+
   constructor(
     config: ConfigService,
     private readonly prisma: PrismaService,
@@ -28,6 +35,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       ignoreExpiration: false,
       secretOrKey: config.getOrThrow<string>('JWT_SECRET'),
     });
+    this.localDevAuth = isLocalDevAuth(config);
   }
 
   async validate(payload: JwtPayload) {
@@ -35,7 +43,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       where: { id: payload.sub },
       include: { moduleAccess: true },
     });
-    if (!user || user.googleId.startsWith('local-dev:')) {
+    if (!user || (user.googleId.startsWith('local-dev:') && !this.localDevAuth)) {
       return null;
     }
 

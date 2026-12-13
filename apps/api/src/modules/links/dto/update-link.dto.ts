@@ -1,4 +1,4 @@
-import { IsArray, IsOptional, IsString, IsUrl, MinLength } from 'class-validator';
+import { IsArray, IsOptional, IsString, IsUrl, MinLength, MaxLength } from 'class-validator';
 
 export class UpdateLinkDto {
   @IsOptional()
@@ -30,4 +30,15 @@ export class UpdateLinkDto {
   @IsOptional()
   @IsString()
   catalogSedeId?: string | null;
+
+  /** Fuente de los leads que llegan por este enlace (lista de fuentes de CRM Educación). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  leadSourceSlug?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  leadCampaign?: string | null;
 }

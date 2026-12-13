@@ -13,6 +13,9 @@ import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { REASSIGN_DAYS, toReassignWhere } from './educacion-shift.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
+import { missingSaleData } from './educacion-sale-data';
+import { EducacionCaptacionService } from './educacion-captacion.service';
+import { classifyWaChannel, type Captacion, type LinkSourceMap } from './educacion-captacion';
 import {
   EDUCACION_LEGACY_STAGE_MAP,
   limaDayKey,
@@ -35,7 +38,7 @@ export const EDUCACION_ORIGIN_CHANNELS = {
 export type EducacionOrigin = keyof typeof EDUCACION_ORIGIN_CHANNELS;
 
 /** Canales por los que se interactúa con el lead (chats, llamadas, gestiones). */
-export const EDUCACION_INTERACTION_CHANNELS = ['whatsapp', 'prospectia', 'anura', 'manual'] as const;
+export const EDUCACION_INTERACTION_CHANNELS = ['whatsapp', 'prospectia', 'anura', 'manual', 'none'] as const;
 export type EducacionInteraction = (typeof EDUCACION_INTERACTION_CHANNELS)[number];
 const historicalReview: Prisma.EducacionOpportunityWhereInput = {
   closedAt: null,
@@ -93,10 +96,15 @@ function waOwner(cycle: WaEducationQueueCycle) {
   return cycle.advisor_email?.trim().toLowerCase() || null;
 }
 
-function whatsappConversationUrl(id?: number | null) {
+export function whatsappConversationUrl(id?: number | null) {
   if (!id) return null;
   const base = process.env.WHATSAPP_CRM_PUBLIC_URL || 'https://whatsapp.mali.pe';
   return new URL(`/conversations/${id}`, base).href;
+}
+
+export function prospectiaConversationUrl(id?: number | null) {
+  if (!id) return null;
+  return `https://prospectia.attachmedia.com/app/accounts/${encodeURIComponent(process.env.PROSPECTIA_ACCOUNT_ID?.trim() || '21')}/conversations/${id}`;
 }
 
 function asIso(value: string | Date | null | undefined) {
@@ -108,7 +116,17 @@ function asIso(value: string | Date | null | undefined) {
   return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString();
 }
 
-function waQueueItem(cycle: WaEducationQueueCycle, email: string, coordinator: boolean) {
+/** Captación de un ciclo que solo está en mali-whatsapp: su primera llegada (canal y etiqueta del enlace). */
+function waCaptacion(cycle: WaEducationQueueCycle, links: LinkSourceMap) {
+  return captacionDto(classifyWaChannel(cycle.channel, cycle.source_label, links), cycle.started_at);
+}
+
+export function captacionDto(c: Pick<Captacion, 'source' | 'medium' | 'campaign' | 'detail' | 'system'> | null, at?: Date | string | null) {
+  if (!c?.source) return null;
+  return { source: c.source, medium: c.medium, campaign: c.campaign, detail: c.detail, system: c.system, at: asIso(at ?? null) };
+}
+
+function waQueueItem(cycle: WaEducationQueueCycle, email: string, coordinator: boolean, links: LinkSourceMap = new Map()) {
   const owner = waOwner(cycle);
   const { stage, actionDate, review } = waFlags(cycle);
   return {
@@ -132,11 +150,23 @@ function waQueueItem(cycle: WaEducationQueueCycle, email: string, coordinator: b
     close_reason: null,
     last_contact_at: asIso(cycle.last_interaction_at ?? cycle.updated_at),
     unread: Boolean(cycle.unread),
+    captacion: waCaptacion(cycle, links),
     requires_review_for_action: review,
     created_at: cycle.started_at,
     updated_at: cycle.updated_at,
     person: { id: `wa-cycle-${cycle.id}`, name: cycle.name, last_name: cycle.last_name, phone: null, email: null },
     beneficiary: null,
+  };
+}
+
+/** Ficha de la persona con los datos que Caja necesita para boletear. */
+function saleFicha(person: {
+  id: string; name: string | null; lastName: string | null; phone: string | null; email: string | null;
+  documentId: string | null; birthDate: Date | null; district: string | null;
+}) {
+  return {
+    id: person.id, name: person.name, last_name: person.lastName, phone: person.phone, email: person.email,
+    document_id: person.documentId, birth_date: person.birthDate?.toISOString().slice(0, 10) ?? null, district: person.district,
   };
 }
 
@@ -146,6 +176,7 @@ export class EducacionCycleService {
     private readonly prisma: PrismaService,
     private readonly waQueue?: EducacionWaQueueService,
     private readonly prospectia?: ProspectiaClientService,
+    private readonly captacion?: EducacionCaptacionService,
   ) {}
 
   private async readStandaloneWa() {
@@ -534,7 +565,7 @@ export class EducacionCycleService {
 
   /** Cursos y sedes presentes en los ciclos (ONE y solo-WA), de más a menos frecuente. */
   async queueFilterOptions() {
-    const [courses, sedes, wa] = await Promise.all([
+    const [courses, sedes, wa, campaigns] = await Promise.all([
       this.prisma.educacionOpportunity.groupBy({
         by: ['interestCourse'], where: { interestCourse: { not: null } },
         _count: { _all: true }, orderBy: { _count: { interestCourse: 'desc' } }, take: 300,
@@ -544,12 +575,17 @@ export class EducacionCycleService {
         _count: { _all: true }, orderBy: { _count: { interestSede: 'desc' } }, take: 100,
       }),
       this.readStandaloneWa(),
+      this.prisma.educacionOpportunity.groupBy({
+        by: ['captureCampaign'], where: { captureCampaign: { not: null } },
+        _count: { _all: true }, orderBy: { _count: { captureCampaign: 'desc' } }, take: 100,
+      }),
     ]);
     const courseSet = new Set(courses.flatMap(row => row.interestCourse?.trim() ? [row.interestCourse] : []));
     for (const cycle of wa.rows) if (cycle.interest_course?.trim()) courseSet.add(cycle.interest_course);
     return {
       courses: [...courseSet].slice(0, 400),
       sedes: sedes.flatMap(row => row.interestSede?.trim() ? [row.interestSede] : []),
+      campaigns: campaigns.flatMap(row => row.captureCampaign?.trim() ? [row.captureCampaign] : []),
     };
   }
 
@@ -569,6 +605,7 @@ export class EducacionCycleService {
         captures: { orderBy: { createdAt: 'desc' } },
         attemptLogs: { orderBy: { createdAt: 'desc' } },
         ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 10 },
+        conversations: { orderBy: { createdAt: 'asc' } },
       },
     });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
@@ -577,8 +614,7 @@ export class EducacionCycleService {
       ? (await this.waQueue?.read())?.rows.find(item => item.id === row.waCycleId)?.conversation_id
       : null;
     const waHistory = row.waCycleId ? await this.waQueue?.history(row.waCycleId) : null;
-    const prospectiaUrl = row.prospectiaConversationId
-      ? `https://prospectia.attachmedia.com/app/accounts/${encodeURIComponent(process.env.PROSPECTIA_ACCOUNT_ID?.trim() || '21')}/conversations/${row.prospectiaConversationId}` : null;
+    const prospectiaUrl = prospectiaConversationUrl(row.prospectiaConversationId);
     const payload = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload) ? row.payload : {};
     const conversation = payload.conversation;
     const lastActivity = conversation && typeof conversation === 'object' && !Array.isArray(conversation) ? conversation.last_activity_at : null;
@@ -618,6 +654,16 @@ export class EducacionCycleService {
       interest_course: row.interestCourse,
       interest_sede: row.interestSede,
       interest_options: row.interestOptions,
+      /** Primera llegada (Fuente, Medio, Campaña), cada llegada y las conversaciones del ciclo. */
+      captacion: captacionDto(row.captureSourceSlug ? {
+        source: row.captureSourceSlug, medium: row.captureMedium as Captacion['medium'], campaign: row.captureCampaign,
+        detail: row.captureDetail, system: row.captureSystem as Captacion['system'],
+      } : null, row.captureAt),
+      arrivals: (row.captures ?? []).filter(c => c.sourceSlug && c.medium).map(c => ({
+        id: c.id, date: (c.arrivedAt ?? c.createdAt).toISOString(), source: c.sourceSlug, medium: c.medium,
+        campaign: c.campaign, detail: c.detail, system: c.system, external_id: c.externalId,
+      })),
+      conversations: (row.conversations ?? []).map(c => ({ id: c.id, channel: c.channel, system: c.system, external_id: c.externalId, date: c.createdAt.toISOString() })),
       advisor_email: row.advisorEmail,
       next_action_type: row.nextActionType,
       next_action_at: row.nextActionAt?.toISOString() ?? null,
@@ -660,22 +706,9 @@ export class EducacionCycleService {
       ].sort((a, b) => b.date.localeCompare(a.date))
         .map(item => ({ ...item, actor_name: advisorNames.get(item.actor?.toLowerCase()) ?? null })),
       wa_cycle_id: row.waCycleId,
-      person: {
-        id: row.person.id,
-        name: row.person.name,
-        last_name: row.person.lastName,
-        phone: row.person.phone,
-        email: row.person.email,
-      },
-      beneficiary: row.beneficiary
-        ? {
-            id: row.beneficiary.id,
-            name: row.beneficiary.name,
-            last_name: row.beneficiary.lastName,
-            phone: row.beneficiary.phone,
-            email: row.beneficiary.email,
-          }
-        : null,
+      person: saleFicha(row.person),
+      beneficiary: row.beneficiary ? saleFicha(row.beneficiary) : null,
+      missing_fields: missingSaleData(row.person, row.beneficiary),
       sale: sale
         ? {
             id: sale.id,
@@ -736,7 +769,8 @@ export class EducacionCycleService {
     const { rows } = await this.readStandaloneWa();
     const cycle = rows.find(row => row.id === waId);
     if (!cycle) throw new NotFoundException('Ciclo no encontrado');
-    const item = waQueueItem(cycle, access?.actorEmail.trim().toLowerCase() ?? '', Boolean(access?.isCoordinator));
+    const item = waQueueItem(cycle, access?.actorEmail.trim().toLowerCase() ?? '', Boolean(access?.isCoordinator),
+      await this.captacion?.linkSources());
     const waHistory = await this.waQueue?.history(waId);
     const advisorNames = await this.waQueue?.advisorLabels() ?? new Map<string, string>();
     const activities = await this.prisma.educacionCrmActivity.findMany({
@@ -748,6 +782,10 @@ export class EducacionCycleService {
       conversation_url: whatsappConversationUrl(cycle.conversation_id),
       whatsapp_url: whatsappConversationUrl(cycle.conversation_id),
       whatsapp_history_unavailable: !waHistory,
+      arrivals: [],
+      conversations: cycle.conversation_id
+        ? [{ id: `wa-${cycle.conversation_id}`, channel: 'whatsapp', system: 'mali_whatsapp', external_id: String(cycle.conversation_id), date: cycle.started_at }]
+        : [],
       whatsapp_chats: (waHistory?.chats ?? []).map(chat => ({
         id: chat.id,
         date: asIso(chat.date) ?? '',
@@ -792,8 +830,12 @@ export class EducacionCycleService {
     system?: 'one' | 'wa';
     /** Canal de origen (por dónde llegó), para trazabilidad. */
     origin?: EducacionOrigin;
-    /** Canal de interacción: hay chat, llamada o gestión del ciclo por ese canal. */
+    /** Canal de interacción: hay chat, llamada o gestión del ciclo por ese canal; none = sin conversación. */
     interaction?: EducacionInteraction;
+    /** Captación: Fuente, Medio y Campaña o Detalle de la primera llegada. */
+    source?: string;
+    medium?: string;
+    campaign?: string;
     actorEmail?: string;
     isCoordinator?: boolean;
     /** Pendientes (por contactar, promesa, no leídos, observación para hoy) · Activos · Cerrados. */
@@ -881,6 +923,13 @@ export class EducacionCycleService {
       where: { externalSystem: activitySystem, waCycleId: { not: null } }, select: { waCycleId: true }, distinct: ['waCycleId'],
     })).map(row => row.waCycleId!)) : null;
     if (params.interaction === 'whatsapp') clauses.push({ waCycleId: { not: null } });
+    if (params.interaction === 'none') clauses.push({ waCycleId: null, prospectiaConversationId: null, conversations: { none: {} } });
+    if (params.source) clauses.push({ captureSourceSlug: params.source });
+    if (params.medium) clauses.push({ captureMedium: params.medium });
+    if (params.campaign) clauses.push({ OR: [
+      { captureCampaign: { contains: params.campaign, mode: 'insensitive' } },
+      { captureDetail: { contains: params.campaign, mode: 'insensitive' } },
+    ] });
     if (params.interaction === 'prospectia') clauses.push({ prospectiaConversationId: { not: null } });
     if (activitySystem) clauses.push({ OR: [
       { activities: { some: { externalSystem: activitySystem } } }, { waCycleId: { in: [...waCyclesWithActivity!] } },
@@ -920,7 +969,15 @@ export class EducacionCycleService {
     }
     const where = { AND: clauses };
     const pageOffset = (page - 1) * limit;
+    const links = await this.captacion?.linkSources() ?? new Map();
     const waItems = wa.rows.filter(cycle => {
+      if (params.interaction === 'none' && cycle.conversation_id) return false;
+      if (params.source || params.medium || params.campaign) {
+        const c = classifyWaChannel(cycle.channel, cycle.source_label, links);
+        const campaign = params.campaign?.toLowerCase();
+        if ((params.source && c.source !== params.source) || (params.medium && c.medium !== params.medium)) return false;
+        if (campaign && !`${c.campaign ?? ''} ${c.detail ?? ''}`.toLowerCase().includes(campaign)) return false;
+      }
       if (waCyclesWithActivity && !waCyclesWithActivity.has(cycle.id)) return false;
       if (params.categoria === 'otros' ? ['ca', 'ep'].includes(cycle.category)
         : params.categoria && params.categoria !== 'all' && params.categoria !== cycle.category) return false;
@@ -961,7 +1018,7 @@ export class EducacionCycleService {
       const name = `${cycle.name ?? ''} ${cycle.last_name ?? ''}`.toLowerCase();
       return query.split(/\s+/).every(part => name.includes(part))
         || Boolean(cycle.interest_course?.toLowerCase().includes(query));
-    }).map(cycle => waQueueItem(cycle, email, isCoordinator));
+    }).map(cycle => waQueueItem(cycle, email, isCoordinator, links));
     const desc = params.order !== 'asc';
     const sortField = params.sort === 'created' ? 'createdAt' : 'lastInteractionAt';
     const [oneTotal, rows] = params.system === 'wa' ? [0, []] as const : await Promise.all([
@@ -995,6 +1052,10 @@ export class EducacionCycleService {
         unread: (row.waCycleId != null && waUnread.has(row.waCycleId))
           || (row.prospectiaConversationId != null && prospectiaUnread.has(row.prospectiaConversationId)),
         requires_review_for_action: !row.closedAt && !row.nextActionType && stagesToReview.includes(row.stageSlug),
+        captacion: captacionDto(row.captureSourceSlug ? {
+          source: row.captureSourceSlug, medium: row.captureMedium as Captacion['medium'], campaign: row.captureCampaign,
+          detail: row.captureDetail, system: row.captureSystem as Captacion['system'],
+        } : null, row.captureAt),
         payment_review_pending: row.paymentReviewPending,
         total_attempts: row.totalCallAttempts + row.totalMessageAttempts,
         created_at: row.createdAt.toISOString(),

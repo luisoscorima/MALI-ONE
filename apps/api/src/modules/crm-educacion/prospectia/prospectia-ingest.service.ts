@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BackgroundJobType, Prisma } from '@prisma/client';
 import { BackgroundJobsService } from '../../../core/background-jobs/background-jobs.service';
@@ -12,10 +12,15 @@ import {
 import {
   enrichFromProspectiaConversation,
   prospectiaSourceLabel,
+  prospectiaWhatsappUserId,
 } from './prospectia-mapping';
+import { rememberSignals, resolvePersonBySignals } from '../educacion-person-identity';
+import { EducacionCaptacionService } from '../educacion-captacion.service';
 
 const CURSOR_ID = 'default';
 const CHANNEL = 'prospectia';
+/** Actividad que llega poco después de cerrar (despedida, etiqueta) no es «volvió a escribir». */
+export const RETURN_GRACE_MS = 24 * 60 * 60 * 1000;
 const PAGE_DELAY_MS = 600;
 const MAX_PAGES_PER_RUN = 20;
 /** Primera pasada incremental sin marca previa: 14 días hacia atrás. */
@@ -24,15 +29,6 @@ const WATERMARK_MARGIN_MS = 10 * 60_000;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function mergePhonesJson(existing: unknown, phone: string | null | undefined): Prisma.InputJsonValue | typeof Prisma.JsonNull {
-  const next = String(phone ?? '').trim();
-  const list = Array.isArray(existing)
-    ? existing.map((item) => String(item)).filter(Boolean)
-    : [];
-  if (next && !list.includes(next)) list.push(next);
-  return list.length ? (list as Prisma.InputJsonValue) : Prisma.JsonNull;
 }
 
 @Injectable()
@@ -44,6 +40,7 @@ export class ProspectiaIngestService {
     private readonly prisma: PrismaService,
     private readonly prospectia: ProspectiaClientService,
     private readonly jobs: BackgroundJobsService,
+    @Optional() private readonly captacion?: EducacionCaptacionService,
   ) {}
 
   async status() {
@@ -224,7 +221,9 @@ export class ProspectiaIngestService {
       ? this.prospectia.normalizePhone(contact.phone_number)
       : null;
     const email = contact.email?.trim().toLowerCase() || null;
-    if (!phone && !email) return 'skipped';
+    // WhatsApp con @usuario puede llegar sin teléfono: el BSUID basta para reconocerlo.
+    const waUserId = prospectiaWhatsappUserId(contact);
+    if (!phone && !email && !waUserId) return 'skipped';
 
     const { name, lastName } = this.prospectia.splitName(contact.name);
     const conversation = await this.prospectia.primaryConversation(contact.id);
@@ -271,10 +270,14 @@ export class ProspectiaIngestService {
       enrichment,
     } as unknown as Prisma.InputJsonValue;
 
-    const existing = await this.prisma.educacionOpportunity.findUnique({
-      where: { channel_externalId: { channel: CHANNEL, externalId } },
+    const latest = await this.prisma.educacionOpportunity.findFirst({
+      where: { channel: CHANNEL, externalId },
+      orderBy: { createdAt: 'desc' },
       include: { person: true },
     });
+    // Ciclo cerrado y la persona vuelve: ciclo nuevo. Abierto: el mismo ciclo, aunque cambie el curso.
+    const returned = Boolean(latest?.closedAt && isReturn(latest.closedAt, lastInteractionAt));
+    const existing = returned ? null : latest;
 
     /** Solo contacto Prospectia = sin conversación Chatwoot. No mira mali-whatsapp. */
     const hasProspectiaChat = Boolean(conversation?.id);
@@ -296,39 +299,17 @@ export class ProspectiaIngestService {
       stageSlug: enrichment.stageSlug,
       advisorEmail: enrichment.advisorEmail,
       interestCourse: enrichment.interestCourse,
-      // venta_exitosa_* histórica = comprobante enviado → Pago reportado (no cierra).
-      ...(enrichment.paymentReportedOnly
-        ? {
-            paymentReportedAt: lastInteractionAt,
-            paymentReviewPending: true,
-            inactivitySide: 'caja' as const,
-            closedAt: null,
-            closeReason: null,
-          }
-        : enrichment.stageSlug === 'venta_exitosa'
-          ? {
-              closedAt: lastInteractionAt,
-              closeReason: 'venta_exitosa',
-            }
-          : {}),
     };
 
     if (existing) {
+      const course = courseChange(existing, enrichment.interestCourse);
+      await rememberSignals(this.prisma, existing.personId, {
+        phone, email, name, lastName, waUserId, prospectiaContactId: externalId,
+      });
       await this.prisma.$transaction([
-        this.prisma.educacionPerson.update({
-          where: { id: existing.personId },
-          data: {
-            phone: phone ?? existing.person.phone,
-            email: email ?? existing.person.email,
-            name: name ?? existing.person.name,
-            lastName: lastName ?? existing.person.lastName,
-            prospectiaContactId: externalId,
-            phones: mergePhonesJson(existing.person.phones, phone),
-          },
-        }),
         this.prisma.educacionOpportunity.update({
           where: { id: existing.id },
-          data: { ...channelData, ...(hasProspectiaChat ? { cameWithInbound: true } : {}) },
+          data: { ...channelData, ...course, ...(hasProspectiaChat ? { cameWithInbound: true } : {}) },
         }),
         this.prisma.educacionOpportunity.updateMany({
           where: { id: existing.id, OR: [{ lastInteractionAt: null }, { lastInteractionAt: { lt: lastInteractionAt } }] },
@@ -342,16 +323,16 @@ export class ProspectiaIngestService {
       return 'updated';
     }
 
-    const person = await this.findOrCreatePerson({
-      phone,
-      email,
-      name,
-      lastName,
-      prospectiaContactId: externalId,
-    });
-    await this.prisma.educacionOpportunity.create({
+    const person = latest ? { personId: latest.personId } : await resolvePersonBySignals(this.prisma, {
+      phone, email, name, lastName, waUserId, prospectiaContactId: externalId,
+    }, { channel: CHANNEL, externalId });
+    // La conversación pasa al ciclo nuevo: la etapa se sincroniza con un solo ciclo por conversación.
+    if (latest && linkedConversation && latest.prospectiaConversationId === linkedConversation) {
+      await this.prisma.educacionOpportunity.update({ where: { id: latest.id }, data: { prospectiaConversationId: null } });
+    }
+    const created = await this.prisma.educacionOpportunity.create({
       data: {
-        personId: person.id,
+        personId: person.personId,
         channel: CHANNEL,
         externalId,
         commercialAuthority: 'one',
@@ -362,6 +343,7 @@ export class ProspectiaIngestService {
         lastInteractionAt,
       },
     });
+    await this.captacion?.fillOne(created.id).catch(error => this.logger.warn(`Captación: ${error}`));
     return 'created';
   }
 
@@ -393,91 +375,18 @@ export class ProspectiaIngestService {
       name: input.name || result.contact.name,
       email: input.email || result.contact.email,
       phone_number: input.phone || result.contact.phone_number,
+      whatsapp_user_id: input.whatsapp_user_id || result.contact.whatsapp_user_id,
     };
     await this.upsertFromProspectiaContact(contact, {
       advisorEmail: result.advisorEmail,
       category: input.category ?? 'general',
     });
-    const opportunity = await this.prisma.educacionOpportunity.findUnique({
-      where: {
-        channel_externalId: {
-          channel: CHANNEL,
-          externalId: String(result.contact.id),
-        },
-      },
+    const opportunity = await this.prisma.educacionOpportunity.findFirst({
+      where: { channel: CHANNEL, externalId: String(result.contact.id) },
+      orderBy: { createdAt: 'desc' },
       include: { person: true },
     });
     return { ok: true as const, match: result.match, opportunity };
-  }
-
-  private async findOrCreatePerson(input: {
-    phone: string | null;
-    email: string | null;
-    name: string | null;
-    lastName: string | null;
-    prospectiaContactId?: string | null;
-  }) {
-    if (input.prospectiaContactId) {
-      const byPx = await this.prisma.educacionPerson.findFirst({
-        where: { prospectiaContactId: input.prospectiaContactId },
-      });
-      if (byPx) {
-        return this.prisma.educacionPerson.update({
-          where: { id: byPx.id },
-          data: {
-            phone: input.phone ?? byPx.phone,
-            email: input.email ?? byPx.email,
-            name: input.name ?? byPx.name,
-            lastName: input.lastName ?? byPx.lastName,
-            phones: mergePhonesJson(byPx.phones, input.phone),
-          },
-        });
-      }
-    }
-    if (input.phone) {
-      const byPhone = await this.prisma.educacionPerson.findFirst({
-        where: { phone: input.phone },
-      });
-      if (byPhone) {
-        return this.prisma.educacionPerson.update({
-          where: { id: byPhone.id },
-          data: {
-            email: input.email ?? byPhone.email,
-            name: input.name ?? byPhone.name,
-            lastName: input.lastName ?? byPhone.lastName,
-            prospectiaContactId: input.prospectiaContactId ?? byPhone.prospectiaContactId,
-            phones: mergePhonesJson(byPhone.phones, input.phone),
-          },
-        });
-      }
-    }
-    if (input.email) {
-      const byEmail = await this.prisma.educacionPerson.findFirst({
-        where: { email: input.email },
-      });
-      if (byEmail) {
-        return this.prisma.educacionPerson.update({
-          where: { id: byEmail.id },
-          data: {
-            phone: input.phone ?? byEmail.phone,
-            name: input.name ?? byEmail.name,
-            lastName: input.lastName ?? byEmail.lastName,
-            prospectiaContactId: input.prospectiaContactId ?? byEmail.prospectiaContactId,
-            phones: mergePhonesJson(byEmail.phones, input.phone),
-          },
-        });
-      }
-    }
-    return this.prisma.educacionPerson.create({
-      data: {
-        phone: input.phone,
-        email: input.email,
-        name: input.name,
-        lastName: input.lastName,
-        prospectiaContactId: input.prospectiaContactId ?? null,
-        phones: input.phone ? ([input.phone] as Prisma.InputJsonValue) : Prisma.JsonNull,
-      },
-    });
   }
 
   private async ensureCursor() {
@@ -487,4 +396,26 @@ export class ProspectiaIngestService {
       update: {},
     });
   }
+}
+
+export function isReturn(closedAt: Date, lastInteractionAt: Date) {
+  return lastInteractionAt.getTime() > closedAt.getTime() + RETURN_GRACE_MS;
+}
+
+/**
+ * Curso que cambió en Prospectia con el ciclo abierto: se actualiza y el anterior queda en las opciones.
+ * Solo si cambió allá (no pisa un curso que el asesor corrigió en ONE).
+ */
+export function courseChange(
+  opp: { closedAt: Date | null; interestCourse: string | null; interestOptions: unknown; payload: unknown },
+  incoming: string | null | undefined,
+): { interestCourse?: string; interestOptions?: Prisma.InputJsonValue } {
+  const next = incoming?.trim();
+  const payload = opp.payload && typeof opp.payload === 'object' ? opp.payload as { enrichment?: { interestCourse?: string | null } } : {};
+  const before = payload.enrichment?.interestCourse?.trim();
+  if (opp.closedAt || !next || next === before || next === opp.interestCourse?.trim()) return {};
+  const options = Array.isArray(opp.interestOptions) ? opp.interestOptions as Array<{ course?: string; sede?: string }> : [];
+  const seen = new Set(options.map(item => item.course?.trim().toLowerCase()));
+  const add = [opp.interestCourse?.trim(), next].filter((c): c is string => Boolean(c) && !seen.has(c!.toLowerCase()));
+  return { interestCourse: next, interestOptions: [...options, ...add.map(course => ({ course }))] };
 }

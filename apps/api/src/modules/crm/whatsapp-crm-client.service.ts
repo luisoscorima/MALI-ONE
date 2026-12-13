@@ -1011,6 +1011,9 @@ export interface WaEducationQueueCycle {
   last_name: string | null;
   phone?: string | null;
   wa_username?: string | null;
+  /** Versiones anteriores de mali-whatsapp no los envían. */
+  whatsapp_user_id?: string | null;
+  dni?: string | null;
   email?: string | null;
   stage_slug: string;
   source_label: string | null;

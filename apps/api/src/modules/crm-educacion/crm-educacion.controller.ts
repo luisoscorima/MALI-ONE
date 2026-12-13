@@ -8,6 +8,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -20,7 +21,7 @@ import type { Request, Response } from 'express';
 import { EducacionLiveService } from './educacion-live.service';
 import { EducacionLeadEntryService } from './educacion-lead-entry.service';
 import {
-  ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested,
+  ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { RequireModule } from '../../core/guards/module.decorator';
@@ -38,16 +39,19 @@ import {
   type EducacionInteraction, type EducacionOrigin,
 } from './educacion-cycle.service';
 import { EducacionShiftService } from './educacion-shift.service';
-import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
+import { EducacionPaymentFlowService, SIN_OPERACION } from './educacion-payment-flow.service';
+import { DOCUMENT_PATTERN, PAYMENT_METHODS_WITHOUT_TREASURY, type PaymentMethodWithoutTreasury } from './educacion-sale-data';
+import { CatalogEducacionService } from '../catalog-educacion/catalog-educacion.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { commercialStagesCatalog } from './educacion-stages';
 import {
   educacionActorEmail,
-  isEducacionCaja,
   isEducacionCoordinator,
   type EducacionAuthUser,
 } from './educacion-access';
+import { EducacionFamilyService } from './educacion-family.service';
+import { EducacionCaptacionService } from './educacion-captacion.service';
 
 class WaLinkBody {
   @IsString() @MaxLength(64) opportunity_id!: string;
@@ -153,7 +157,6 @@ class CreateOneOpportunityBody {
   @IsOptional() @IsString() @MaxLength(200) interest_course?: string;
   @IsOptional() @IsEmail() advisor_email?: string;
   @IsOptional() @IsString() @MaxLength(120) source_label?: string;
-  @IsOptional() @IsString() @MaxLength(64) stage_slug?: string;
 }
 
 class AddLeadBody {
@@ -165,6 +168,8 @@ class AddLeadBody {
   @IsOptional() @IsString() @MaxLength(200) course?: string;
   @IsOptional() @IsString() @MaxLength(200) sede?: string;
   @IsIn(['llamada', 'mali_whatsapp', 'prospectia', 'manual']) channel!: 'llamada' | 'mali_whatsapp' | 'prospectia' | 'manual';
+  /** Fuente elegida por el asesor (slug o nombre de la lista de fuentes). */
+  @IsOptional() @IsString() @MaxLength(60) source?: string;
 }
 
 class ImportLeadRow {
@@ -175,6 +180,18 @@ class ImportLeadRow {
   @IsOptional() @IsString() @MaxLength(20) category?: string;
   @IsOptional() @IsString() @MaxLength(200) course?: string;
   @IsOptional() @IsString() @MaxLength(200) sede?: string;
+  @IsOptional() @IsString() @MaxLength(60) source?: string;
+}
+
+class LeadSourceBody {
+  @IsOptional() @IsString() @MaxLength(40) slug?: string;
+  @IsString() @MaxLength(60) label!: string;
+  @IsOptional() @IsBoolean() active?: boolean;
+  @IsOptional() @IsInt() @Min(0) sort_order?: number;
+}
+
+class FillCaptacionBody {
+  @IsOptional() @IsInt() @Min(1) @Max(5000) limit?: number;
 }
 
 class ImportLeadsBody {
@@ -234,27 +251,41 @@ class ActivityBody {
   @IsOptional() @IsString() @MaxLength(40) externalSystem?: string;
 }
 
-class AssociatePaymentBody {
+export class AssociatePaymentBody {
   @IsInt() @Min(1) waCycleId!: number;
   @IsOptional() @IsInt() @Min(1) waContactId?: number;
-  @IsString() @MaxLength(120) transactionCode!: string;
-  @IsOptional() @IsNumber() amountAgreed?: number;
+  @IsOptional() @IsString() @MaxLength(120) transactionCode?: string;
+  @IsNumber() @Min(0.01) amountAgreed!: number;
+  /** Sin operación en Treasury: medio de pago (la transferencia exige su N° de operación). */
+  @IsOptional() @IsIn(Object.keys(PAYMENT_METHODS_WITHOUT_TREASURY)) withoutTreasuryMethod?: PaymentMethodWithoutTreasury;
+  @IsOptional() @IsString() @MaxLength(500) note?: string;
   @IsOptional() @IsString() @MaxLength(200) itemLabel?: string;
 }
 
-class ApplyPaymentBody {
-  @IsString() saleId!: string;
-  @IsIn(['niubiz', 'paycash', 'mercadopago']) provider!: 'niubiz' | 'paycash' | 'mercadopago';
-  @IsString() providerPaymentId!: string;
-  @IsString() transactionCode!: string;
-  @IsNumber() amountApplied!: number;
-  @IsOptional() @IsString() currency?: string;
+class PatchPersonBody {
+  @IsOptional() @IsString() @MaxLength(150) name?: string;
+  @IsOptional() @IsString() @MaxLength(150) last_name?: string;
+  @IsOptional() @IsEmail() email?: string;
+  @IsOptional() @Matches(DOCUMENT_PATTERN, { message: 'Documento: 8 a 12 letras o números' }) document_id?: string;
+  @IsOptional() @IsDateString() birth_date?: string | null;
+  @IsOptional() @IsString() @MaxLength(80) district?: string | null;
 }
 
-class BillingBody {
-  @IsIn(['pending', 'obs', 'obs_asesor', 'boleteado']) billingStatus!: 'pending' | 'obs' | 'obs_asesor' | 'boleteado';
-  @IsOptional() @IsString() @MaxLength(2000) billingNote?: string;
-  @IsOptional() @IsString() @MaxLength(120) enrollmentRef?: string;
+class NewParticipantBody {
+  @IsString() @MaxLength(150) name!: string;
+  @IsOptional() @IsString() @MaxLength(150) last_name?: string;
+  @IsOptional() @Matches(DOCUMENT_PATTERN, { message: 'Documento: 8 a 12 letras o números' }) document_id?: string;
+}
+
+/** Uno de los tres: el mismo contacto, una persona existente o una nueva. */
+class ParticipantBody {
+  @IsOptional() @IsBoolean() same_as_contact?: boolean;
+  @IsOptional() @IsString() @MaxLength(64) person_id?: string;
+  @IsOptional() @ValidateNested() @Type(() => NewParticipantBody) person?: NewParticipantBody;
+}
+
+class JoinFamilyBody {
+  @IsString() @MaxLength(64) person_id!: string;
 }
 
 class ReversePaymentBody {
@@ -300,10 +331,10 @@ class ConfirmAnuraBody {
 }
 
 class ReportPaymentBody {
-  @IsString() @MaxLength(120) transaction_code!: string;
-  @IsOptional() @IsNumber() amount_agreed?: number;
-  @IsOptional() @IsIn(['pago_unico', 'cuotas']) modality?: 'pago_unico' | 'cuotas';
-  @IsOptional() @IsNumber() first_installment_amount?: number;
+  @IsOptional() @IsString() @MaxLength(120) transaction_code?: string;
+  @IsNumber() @Min(0.01) amount_agreed!: number;
+  @IsOptional() @IsIn(Object.keys(PAYMENT_METHODS_WITHOUT_TREASURY)) without_treasury_method?: PaymentMethodWithoutTreasury;
+  @IsOptional() @IsString() @MaxLength(500) note?: string;
   @IsOptional() @IsString() @MaxLength(200) item_label?: string;
 }
 
@@ -322,13 +353,29 @@ class SharedDepositBody {
   allocations?: SharedDepositAllocBody[];
 }
 
+class SoldItemBody {
+  /** programa:<id> (Extensión Profesional) | curso:<id> (Cursos) */
+  @IsString() @MaxLength(80) catalog_ref!: string;
+  @IsOptional() @IsString() @MaxLength(80) version?: string;
+  @IsOptional() @IsIn(['presencial', 'virtual', 'hibrida']) modality?: string;
+  @IsOptional() @IsString() @MaxLength(120) schedule?: string;
+  @IsOptional() @IsString() @MaxLength(120) sede?: string;
+}
+
 class ConfirmCajaBody {
-  @IsString() sale_id!: string;
-  @IsIn(['niubiz', 'paycash', 'mercadopago']) provider!: 'niubiz' | 'paycash' | 'mercadopago';
-  @IsString() provider_payment_id!: string;
-  @IsString() transaction_code!: string;
-  @IsNumber() amount_applied!: number;
-  @IsOptional() @IsString() currency?: string;
+  @IsString() @MaxLength(64) sale_id!: string;
+  @IsIn(['niubiz', 'paycash', 'mercadopago', SIN_OPERACION]) provider!: 'niubiz' | 'paycash' | 'mercadopago' | typeof SIN_OPERACION;
+  @IsOptional() @IsString() @MaxLength(64) provider_payment_id?: string;
+  @IsNumber() @Min(0.01) amount_applied!: number;
+  @IsString() @MaxLength(40) receipt_number!: string;
+  /** Obligatoria sin operación de Treasury. */
+  @IsOptional() @IsDateString() paid_at?: string;
+  @ValidateNested() @Type(() => SoldItemBody) item!: SoldItemBody;
+}
+
+class ObservePaymentBody {
+  @IsString() @MaxLength(64) opportunity_id!: string;
+  @IsString() @MaxLength(1000) note!: string;
 }
 
 class CaptureBeneficiaryBody {
@@ -394,7 +441,30 @@ export class CrmEducacionController {
     private readonly waStageSync: EducacionWaStageSyncService,
     private readonly live: EducacionLiveService,
     private readonly leadEntry: EducacionLeadEntryService,
+    private readonly catalog: CatalogEducacionService,
+    private readonly families: EducacionFamilyService,
+    private readonly captacion: EducacionCaptacionService,
   ) {}
+
+  /** Fuentes, medios y sistemas de la captación (para filtros, ficha y formularios). */
+  @Get('captacion/catalog')
+  captacionCatalog() {
+    return this.captacion.catalog();
+  }
+
+  /** Coordinación agrega o edita una fuente (la lista es editable sin cambiar código). */
+  @Post('captacion/sources')
+  saveLeadSource(@Body() body: LeadSourceBody, @Req() req: Request) {
+    if (!isEducacionCoordinator(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación edita fuentes');
+    return this.captacion.saveSource({ slug: body.slug, label: body.label, active: body.active, sortOrder: body.sort_order });
+  }
+
+  /** Coordinación rellena la captación de los ciclos que aún no la tienen (también corre cada minuto). */
+  @Post('captacion/fill')
+  fillCaptacion(@Body() body: FillCaptacionBody, @Req() req: Request) {
+    if (!isEducacionCoordinator(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación rellena la captación');
+    return this.captacion.fill({ limit: body.limit ?? 5000 });
+  }
 
   /** ¿El número ya existe en ONE? Devuelve la persona y sus ciclos abiertos. */
   @Get('leads/lookup')
@@ -407,7 +477,7 @@ export class CrmEducacionController {
   addLead(@Body() body: AddLeadBody, @Req() req: Request) {
     return this.leadEntry.add({
       phone: body.phone, name: body.name, lastName: body.last_name, email: body.email, category: body.category,
-      course: body.course, sede: body.sede, channel: body.channel,
+      course: body.course, sede: body.sede, channel: body.channel, source: body.source,
     }, educacionActorEmail(req.user as EducacionAuthUser));
   }
 
@@ -434,6 +504,12 @@ export class CrmEducacionController {
     const user = req.user as EducacionAuthUser;
     if (!isEducacionCoordinator(user)) throw new ForbiddenException('Solo coordinación revisa vínculos');
     return educacionActorEmail(user);
+  }
+
+  /** Sin roles aún: todo usuario de CRM Educación puede actuar como Caja; queda registrado quién validó. */
+  private cajaEmail(req: Request) {
+    const user = req.user as EducacionAuthUser;
+    return educacionActorEmail(user) || user.email;
   }
 
   @Get('wa-links/review')
@@ -597,7 +673,6 @@ export class CrmEducacionController {
       interestCourse: body.interest_course,
       advisorEmail: body.advisor_email,
       sourceLabel: body.source_label,
-      stageSlug: body.stage_slug,
     });
   }
 
@@ -660,7 +735,6 @@ export class CrmEducacionController {
         email: body.email,
         interestCourse: body.curso,
         sourceLabel: body.source_key,
-        stageSlug: 'por_contactar',
         waCycleId: typeof (wa as { cycle_id?: number })?.cycle_id === 'number'
           ? (wa as { cycle_id: number }).cycle_id
           : undefined,
@@ -740,19 +814,18 @@ export class CrmEducacionController {
     return this.sales.lookupTransaction(code, selected);
   }
 
+  /** Pago reportado sobre un ciclo de mali-whatsapp (mismo camino que la ficha). */
   @Post('payments/associate')
   associatePayment(@Body() body: AssociatePaymentBody, @Req() req: Request) {
-    return this.sales.associateCode({
-      ...body,
-      actorEmail: (req.user as User).email,
-    });
-  }
-
-  @Post('payments/apply')
-  applyPayment(@Body() body: ApplyPaymentBody, @Req() req: Request) {
-    return this.sales.applyPayment({
-      ...body,
-      actorEmail: (req.user as User).email,
+    return this.paymentFlow.reportFromWaCycle({
+      waCycleId: body.waCycleId,
+      waContactId: body.waContactId,
+      transactionCode: body.transactionCode,
+      amountAgreed: body.amountAgreed,
+      withoutTreasury: body.withoutTreasuryMethod ? { method: body.withoutTreasuryMethod, note: body.note } : undefined,
+      itemLabel: body.itemLabel,
+      actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
+      source: 'mali_one',
     });
   }
 
@@ -763,14 +836,59 @@ export class CrmEducacionController {
     @Req() req: Request,
   ) {
     return this.sales.reverseApplication(id, {
-      actorEmail: (req.user as User).email,
+      actorEmail: this.cajaEmail(req),
       reason: body.reason,
     });
   }
 
-  @Patch('sales/:id/billing')
-  patchBilling(@Param('id') id: string, @Body() body: BillingBody) {
-    return this.sales.patchBilling(id, body);
+  @Patch('persons/:id')
+  patchPerson(@Param('id') id: string, @Body() body: PatchPersonBody) {
+    return this.opportunities.patchPerson(id, {
+      name: body.name,
+      lastName: body.last_name,
+      email: body.email,
+      documentId: body.document_id,
+      birthDate: body.birth_date,
+      district: body.district,
+    });
+  }
+
+  /** Familia: buscar a quién unir (teléfono en cualquier formato, DNI o nombre). */
+  @Get('persons/search')
+  searchPersons(@Query('q') q = '') {
+    return this.families.search(q.slice(0, 80));
+  }
+
+  /** Miembros de la familia y todos sus ciclos (trazabilidad de cada participante). */
+  @Get('persons/:id/family')
+  personFamily(@Param('id') id: string) {
+    return this.families.family(id);
+  }
+
+  @Post('persons/:id/family/join')
+  joinFamily(@Param('id') id: string, @Body() body: JoinFamilyBody, @Req() req: Request) {
+    return this.families.joinManual(id, body.person_id, educacionActorEmail(req.user as EducacionAuthUser));
+  }
+
+  @Post('persons/:id/family/leave')
+  leaveFamily(@Param('id') id: string, @Req() req: Request) {
+    return this.families.leave(id, educacionActorEmail(req.user as EducacionAuthUser));
+  }
+
+  /** Participante del ciclo; une contacto y participante en una familia. */
+  @Put('opportunities/:id/participant')
+  setParticipant(@Param('id') id: string, @Body() body: ParticipantBody, @Req() req: Request) {
+    return this.families.setParticipant(id, {
+      sameAsContact: body.same_as_contact,
+      personId: body.person_id,
+      person: body.person ? { name: body.person.name, lastName: body.person.last_name, documentId: body.person.document_id } : undefined,
+    }, educacionActorEmail(req.user as EducacionAuthUser));
+  }
+
+  /** Lo vendido: programas (Extensión Profesional), cursos y sedes del catálogo. */
+  @Get('sale-options')
+  saleOptions() {
+    return this.catalog.options();
   }
 
   // ─── CRM Educación v2: cola, gestión, turnos, pagos ─────────────────
@@ -790,6 +908,9 @@ export class CrmEducacionController {
     @Query('system') system?: string,
     @Query('origin') origin?: string,
     @Query('interaction') interaction?: string,
+    @Query('source') source?: string,
+    @Query('medium') medium?: string,
+    @Query('campaign') campaign?: string,
     @Query('bucket') bucket?: string,
     @Query('stage') stage?: string,
     @Query('course') course?: string,
@@ -824,6 +945,9 @@ export class CrmEducacionController {
       origin: origin && Object.hasOwn(EDUCACION_ORIGIN_CHANNELS, origin) ? origin as EducacionOrigin : undefined,
       interaction: (EDUCACION_INTERACTION_CHANNELS as readonly string[]).includes(interaction ?? '')
         ? interaction as EducacionInteraction : undefined,
+      source: source?.trim().slice(0, 40) || undefined,
+      medium: medium?.trim().slice(0, 40) || undefined,
+      campaign: campaign?.trim().slice(0, 120) || undefined,
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
       bucket: bucket === 'pending' || bucket === 'active' || bucket === 'closed' ? bucket : undefined,
@@ -965,15 +1089,21 @@ export class CrmEducacionController {
       opportunityId: id,
       transactionCode: body.transaction_code,
       amountAgreed: body.amount_agreed,
-      modality: body.modality,
-      firstInstallmentAmount: body.first_installment_amount,
+      withoutTreasury: body.without_treasury_method ? { method: body.without_treasury_method, note: body.note } : undefined,
       itemLabel: body.item_label,
-      actorEmail: (req.user as User).email,
+      actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
     });
+  }
+
+  /** Lista de Caja: pagos reportados por validar. Por ahora la ve todo el CRM; validar pide Treasury. */
+  @Get('payments/pending')
+  pendingPayments() {
+    return this.paymentFlow.listPending();
   }
 
   @Post('payments/shared-deposit')
   sharedDeposit(@Body() body: SharedDepositBody, @Req() req: Request) {
+    this.cajaEmail(req);
     return this.paymentFlow.reportSharedDeposit({
       transactionCode: body.transaction_code,
       amountTotal: body.amount_total,
@@ -990,20 +1120,31 @@ export class CrmEducacionController {
 
   @Post('payments/confirm-caja')
   confirmCaja(@Body() body: ConfirmCajaBody, @Req() req: Request) {
-    const user = req.user as EducacionAuthUser;
-    if (!isEducacionCaja(user)) {
-      throw new ForbiddenException(
-        'Solo Caja (módulo Treasury o rol de caja) puede confirmar el pago',
-      );
-    }
     return this.paymentFlow.confirmByCaja({
       saleId: body.sale_id,
       provider: body.provider,
       providerPaymentId: body.provider_payment_id,
-      transactionCode: body.transaction_code,
       amountApplied: body.amount_applied,
-      currency: body.currency,
-      actorEmail: educacionActorEmail(user) || user.email,
+      receiptNumber: body.receipt_number,
+      paidAt: body.paid_at ? new Date(body.paid_at) : undefined,
+      item: {
+        catalogRef: body.item.catalog_ref,
+        version: body.item.version,
+        modality: body.item.modality,
+        schedule: body.item.schedule,
+        sede: body.item.sede,
+      },
+      actorEmail: this.cajaEmail(req),
+    });
+  }
+
+  /** Caja devuelve el pago al asesor con una observación. */
+  @Post('payments/observe')
+  observePayment(@Body() body: ObservePaymentBody, @Req() req: Request) {
+    return this.paymentFlow.observeByCaja({
+      opportunityId: body.opportunity_id,
+      note: body.note,
+      actorEmail: this.cajaEmail(req),
     });
   }
 
@@ -1088,11 +1229,6 @@ export class CrmEducacionController {
   @Post('channel-events/apply')
   applyChannelEvents(@Query('limit') limit?: string) {
     return this.channelApply.applyPending(limit ? Number(limit) : 50);
-  }
-
-  @Post('payments/retry-treasury-links')
-  retryTreasuryLinks() {
-    return this.paymentFlow.retryPendingTreasuryLinks();
   }
 
   @Post('automations/run')

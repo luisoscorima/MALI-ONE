@@ -4,18 +4,15 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { normalizeEducacionStage } from './educacion-stages';
 import { recordTouch, type TouchChannel } from './educacion-touch';
+import { findPersonIdsByPhone, phoneKey } from './educacion-person-phone';
 
-/** Últimos 9 dígitos: así se reconoce un número con o sin +51 (la misma regla que la vinculación). */
-export function phoneKey(phone?: string | null): string | null {
-  const digits = String(phone ?? '').replace(/\D/g, '');
-  return digits.length >= 9 ? digits.slice(-9) : null;
-}
+export { phoneKey };
 
 type Category = 'ca' | 'ep' | 'general';
 
 export type ImportRow = {
   phone?: string; name?: string; last_name?: string; email?: string;
-  category?: string; course?: string; sede?: string;
+  category?: string; course?: string; sede?: string; source?: string;
 };
 
 @Injectable()
@@ -48,7 +45,7 @@ export class EducacionLeadEntryService {
    */
   async add(input: {
     phone: string; name?: string; lastName?: string; email?: string; category: Category;
-    course?: string; sede?: string; channel: TouchChannel;
+    course?: string; sede?: string; channel: TouchChannel; source?: string;
   }, actorEmail: string) {
     const key = phoneKey(input.phone);
     if (!key) throw new BadRequestException('Escribe un teléfono de al menos 9 dígitos');
@@ -70,16 +67,17 @@ export class EducacionLeadEntryService {
       }
       // Un asesor por lead: el ciclo nuevo hereda el de los demás ciclos abiertos.
       const advisor = open.find(cycle => cycle.advisorEmail)?.advisorEmail ?? actorEmail;
-      const created = await this.create({ ...input, course }, advisor, true);
+      const created = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, advisor, true);
       return { action: 'new_cycle' as const, opportunity_id: created.opportunity.id };
     }
-    const created = await this.create({ ...input, course }, actorEmail, false);
+    const created = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, actorEmail, false);
     return { action: 'new_lead' as const, opportunity_id: created.opportunity.id };
   }
 
   /** Coordinador: importa filas. Un número que ya existe en ONE se ignora; los nuevos quedan sin asesor (para repartir). */
   async import(rows: ImportRow[]) {
     const result = { created: 0, skipped_existing: 0, invalid: [] as Array<{ row: number; reason: string }> };
+    const sources = await this.prisma.educacionLeadSource.findMany();
     const seen = new Set<string>();
     for (const [index, row] of rows.entries()) {
       const line = index + 2; // fila 1 = encabezados
@@ -96,6 +94,7 @@ export class EducacionLeadEntryService {
         phone: row.phone!.trim(), email: row.email?.trim() || undefined,
         interestCourse: row.course?.trim() || undefined, interestSede: row.sede?.trim() || undefined,
         sourceLabel: 'Importación',
+        leadSource: matchSource(row.source, sources),
         advisorEmail: null,
       });
       result.created += 1;
@@ -105,6 +104,7 @@ export class EducacionLeadEntryService {
 
   private create(input: {
     phone: string; name?: string; lastName?: string; email?: string; category: Category; course?: string; sede?: string;
+    source?: string;
   }, advisorEmail: string, forceNewCycle: boolean) {
     return this.intake.ingestCapture({
       sourceChannel: 'manual',
@@ -114,21 +114,31 @@ export class EducacionLeadEntryService {
       phone: input.phone.trim(), email: input.email?.trim() || undefined,
       interestCourse: input.course, interestSede: input.sede?.trim() || undefined,
       sourceLabel: 'Añadido por asesor',
+      leadSource: input.source,
       advisorEmail,
       forceNewCycle,
     });
   }
 
+  private async sourceSlug(value?: string) {
+    return value?.trim() ? matchSource(value, await this.prisma.educacionLeadSource.findMany()) : undefined;
+  }
+
   private async findPerson(key: string) {
-    const [row] = await this.prisma.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM "EducacionPerson"
-      WHERE right(regexp_replace(COALESCE(phone, ''), '\\D', '', 'g'), 9) = ${key}
-      ORDER BY "createdAt" ASC LIMIT 1`;
-    return row ? this.prisma.educacionPerson.findUnique({ where: { id: row.id } }) : null;
+    const [id] = await findPersonIdsByPhone(this.prisma, key, 1);
+    return id ? this.prisma.educacionPerson.findUnique({ where: { id } }) : null;
   }
 }
 
 export function toCategory(value?: string | null): Category {
   const text = String(value ?? '').trim().toLowerCase();
   return text === 'ca' || text === 'ep' ? text : 'general';
+}
+
+/** Fuente escrita por el asesor o en el archivo: se acepta el código o el nombre; si no existe, «Sin dato». */
+export function matchSource(value: string | null | undefined, sources: Array<{ slug: string; label: string }>) {
+  const wanted = value?.trim().toLowerCase();
+  if (!wanted) return undefined;
+  const fold = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return sources.find(s => s.slug === wanted || fold(s.label) === fold(wanted))?.slug ?? 'sin_dato';
 }

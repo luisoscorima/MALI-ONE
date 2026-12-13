@@ -1216,6 +1216,8 @@ export interface ShortLinkDto {
   catalogCurso?: { id: string; nombre: string } | null;
   catalogPrograma?: { id: string; nombre: string } | null;
   catalogSede?: { id: string; nombre: string } | null;
+  leadSourceSlug?: string | null;
+  leadCampaign?: string | null;
   qrStyle?: QrStyleDto | null;
   qrLogoKey?: string | null;
   qrBase64?: string;
@@ -1238,6 +1240,8 @@ export interface UpdateShortLinkDto {
   catalogCursoId?: string | null;
   catalogProgramaId?: string | null;
   catalogSedeId?: string | null;
+  leadSourceSlug?: string | null;
+  leadCampaign?: string | null;
 }
 
 export interface BulkLinkRowError {

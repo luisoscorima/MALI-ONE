@@ -25,7 +25,7 @@ test('ONE guarda la etapa, reintenta el reflejo y conserva la gestión ante una 
     id, email: `prospectia-${id}@example.test`, name: 'Contacto de prueba',
     last_activity_at: 1_795_000_000,
   };
-  const where = { channel_externalId: { channel: 'prospectia', externalId: String(id) } };
+  const where = { channel: 'prospectia', externalId: String(id) };
   const legacyAttributes = { cursos_arte_y_taller: 'Cerámica', estados_atc: 'Solo información' };
   let attributes: Record<string, unknown> = { ...legacyAttributes };
   let sender = id;
@@ -78,7 +78,7 @@ test('ONE guarda la etapa, reintenta el reflejo y conserva la gestión ante una 
   });
   try {
     assert.equal(await ingest.upsertFromProspectiaContact(contact), 'created');
-    const cycle = await prisma.educacionOpportunity.findUniqueOrThrow({ where });
+    const cycle = await prisma.educacionOpportunity.findFirstOrThrow({ where });
     opportunityId = cycle.id;
     const task = { opportunityId };
     assert.equal(cycle.prospectiaConversationId, conversationId);
@@ -100,7 +100,7 @@ test('ONE guarda la etapa, reintenta el reflejo y conserva la gestión ante una 
     const failed = await prisma.educacionProspectiaStageSync.findUniqueOrThrow({ where: task });
     assert.equal(failed.attempts, 1);
     assert.equal(failed.lastError, 'Prospectia HTTP 503');
-    assert.equal((await prisma.educacionOpportunity.findUniqueOrThrow({ where })).stageSlug, 'promesa_de_compra');
+    assert.equal((await prisma.educacionOpportunity.findFirstOrThrow({ where })).stageSlug, 'promesa_de_compra');
 
     failWrite = false;
     await prisma.educacionProspectiaStageSync.update({ where: task, data: { nextAttemptAt: new Date(0) } });
@@ -112,14 +112,14 @@ test('ONE guarda la etapa, reintenta el reflejo y conserva la gestión ante una 
     assert.equal(await prisma.educacionProspectiaStageSync.count({ where: task }), 0);
 
     assert.equal(await ingest.upsertFromProspectiaContact(contact, { advisorEmail: 'otro@example.test' }), 'updated');
-    const unchanged = await prisma.educacionOpportunity.findUniqueOrThrow({ where });
+    const unchanged = await prisma.educacionOpportunity.findFirstOrThrow({ where });
     assert.equal(unchanged.stageSlug, 'promesa_de_compra');
     assert.equal(unchanged.advisorEmail, actor.actorEmail);
     assert.equal(unchanged.paymentReviewPending, false);
     assert.equal(unchanged.closedAt, null);
 
     await opportunities.patchCommercial(cycle.id, { stageSlug: 'no_interesado' }, actor);
-    assert.equal((await prisma.educacionOpportunity.findUniqueOrThrow({ where })).closeReason, 'no_interesado');
+    assert.equal((await prisma.educacionOpportunity.findFirstOrThrow({ where })).closeReason, 'no_interesado');
     sender = id + 2;
     await sync.drain();
     assert.equal(posts, 2);

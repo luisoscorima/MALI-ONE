@@ -5,13 +5,18 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import {
   Activity, ArrowDownUp, ArrowLeft, ArrowRight, Check, ChevronRight, ClipboardList, Clock, Columns3, Download, ExternalLink,
-  GripVertical, Inbox, Layers3, List, MessageCircle, Phone, Search, SlidersHorizontal, Upload, UserRound, UserRoundPlus, Wallet,
+  GripVertical, Inbox, Layers3, List, MessageCircle, Phone, Search, SlidersHorizontal, Upload, UserRound, UserRoundPlus, UsersRound, Wallet,
 } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
-import { api, type EducationCategoryScope } from '@/lib/api';
+import {
+  api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPaymentMethod, type EducationCategoryScope,
+} from '@/lib/api';
 import { CALL_RESULT_LABELS } from '@/lib/crm-educacion-labels';
+import { CrmEducacionCajaPanel } from './crm-educacion-caja-panel';
+import { SaleDataForm } from './crm-educacion-sale-data-form';
+import { FamilyPanel } from './crm-educacion-family-panel';
 import { downloadLeadsTemplate, readLeadsFile } from '@/lib/crm-educacion-leads-import';
 import {
   Badge, Button, Card, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
@@ -24,7 +29,7 @@ type Advisor = Awaited<ReturnType<typeof api.listCrmEducationAdvisors>>[number];
 type Queue = Awaited<ReturnType<typeof api.listCrmEducationQueue>>;
 type QueueItem = Queue['items'][number];
 type Detail = Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
-type Mode = 'advisor' | 'team';
+type Mode = 'advisor' | 'team' | 'caja';
 type View = 'cycles' | 'queue' | 'management';
 type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
 const pageSize = 25;
@@ -53,18 +58,34 @@ const editableStages = [
   'no_interesado', 'sin_respuesta', 'inactividad',
 ];
 const callStatuses = CALL_RESULT_LABELS;
+/** Valores que guardaba el antiguo menú «Ver como» en la misma clave que el asesor. */
 const TEAM = '__team__';
-/** Canal de origen (por dónde llegó) según EducacionOpportunity.channel. */
-const originLabels: Record<string, string> = {
-  wa_mirror: 'mali-whatsapp', prospectia: 'Prospectia', widget: 'Formulario web', web: 'Formulario web',
-  meta: 'Meta Lead Ads', tiktok: 'TikTok Lead Ads', anura: 'Anura', manual: 'Registro manual',
-};
-
-/** Trazabilidad: dónde está guardado el ciclo y por dónde llegó. */
-function trace(origin: 'one' | 'wa' | undefined, channel?: string | null) {
-  const stored = origin === 'wa' ? 'mali-whatsapp' : 'MALI ONE';
-  const arrived = origin === 'wa' ? 'mali-whatsapp' : originLabels[channel ?? ''] ?? (channel || 'Sin canal');
-  return { stored, arrived };
+const CAJA = '__caja__';
+/** Sin roles todavía: todo usuario del CRM ve las tres pestañas; con roles, se ocultan las que no le tocan. */
+const MODES: [Mode, string][] = [['advisor', 'Asesor'], ['team', 'Coordinador'], ['caja', 'Caja']];
+type CaptacionCatalog = Awaited<ReturnType<typeof api.getCrmCaptacionCatalog>>;
+let captacionCatalogRequest: Promise<CaptacionCatalog> | undefined;
+/** Fuentes, medios y sistemas de captación: se piden una vez y se comparten. */
+function useCaptacionCatalog() {
+  const [catalog, setCatalog] = useState<CaptacionCatalog>();
+  useEffect(() => {
+    let alive = true;
+    (captacionCatalogRequest ??= api.getCrmCaptacionCatalog())
+      .then(data => { if (alive) setCatalog(data); })
+      .catch(() => { captacionCatalogRequest = undefined; });
+    return () => { alive = false; };
+  }, []);
+  return catalog;
+}
+const labelOf = (list: Array<{ slug: string; label: string }> | undefined, slug: string | null | undefined) =>
+  slug ? list?.find(item => item.slug === slug)?.label ?? slug : null;
+/** Captación de la ficha: Fuente, Medio y Campaña o Detalle de la primera llegada. */
+function captacionInfo(c: Detail['captacion'] | QueueItem['captacion'], catalog?: CaptacionCatalog) {
+  return {
+    source: labelOf(catalog?.sources, c?.source) ?? 'Sin dato',
+    medium: labelOf(catalog?.mediums, c?.medium) ?? 'Sin dato',
+    campaign: [c?.campaign, c?.detail].filter(Boolean).join(' · ') || 'Sin campaña',
+  };
 }
 const activityLabels: Record<string, string> = { call: 'Llamada', whatsapp: 'WhatsApp', email: 'Correo', observation: 'Observación' };
 const activityResults: Record<string, string> = {
@@ -198,6 +219,7 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
   const [refreshDirectory, setRefreshDirectory] = useState(0);
   const email = user?.email.toLowerCase() ?? '';
   const viewAsKey = `crm-educacion:ver-como:${email}`;
+  const modeKey = `crm-educacion:vista:${email}`;
   const restoredViewAs = useRef(false);
   const viewAsOptions: [string, string][] = (advisors ?? []).map(item => [item.email, item.name]);
   if (advisor && !viewAsOptions.some(([id]) => id === advisor)) viewAsOptions.unshift([advisor, advisor]);
@@ -224,15 +246,14 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
     if (restoredViewAs.current || !email) return setAdvisor(current => current || email);
     restoredViewAs.current = true;
     const saved = localStorage.getItem(viewAsKey);
-    if (saved === TEAM) {
-      setAdvisor(current => current || email);
-      openMode('team');
-    } else {
-      setAdvisor(current => current || saved || email);
-    }
+    const legacy = saved === TEAM ? 'team' : saved === CAJA ? 'caja' : null;
+    const savedMode = MODES.find(([id]) => id === localStorage.getItem(modeKey))?.[0] ?? legacy;
+    setAdvisor(current => current || (legacy ? '' : saved) || email);
+    if (savedMode) openMode(savedMode);
   }
 
   function openMode(next: Mode) {
+    localStorage.setItem(modeKey, next);
     setMode(next);
     setView(next === 'advisor' ? 'cycles' : 'queue');
   }
@@ -243,22 +264,27 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
 
 
   return <div className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="min-w-64">
-        <Picker label="Ver como" value={mode === 'team' ? TEAM : advisor}
-          options={[[TEAM, 'Coordinador · todo el equipo'], ...viewAsOptions]}
-          onChange={value => {
-            localStorage.setItem(viewAsKey, value);
-            if (value === TEAM) return openMode('team');
-            setAdvisor(value);
-            openMode('advisor');
-          }} />
+    <div className="flex flex-wrap items-end justify-between gap-2">
+      <div className="flex flex-wrap items-end gap-3">
+        <Tabs value={mode} onValueChange={value => openMode(value as Mode)}>
+          <TabsList aria-label="Vista">
+            {MODES.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
+          </TabsList>
+        </Tabs>
+        {mode === 'advisor' && <div className="min-w-64">
+          <Picker label="Asesor" value={advisor} options={viewAsOptions}
+            onChange={value => {
+              localStorage.setItem(viewAsKey, value);
+              setAdvisor(value);
+            }} />
+        </div>}
       </div>
       <CommercialStageLegend />
     </div>
     {advisorError && <AlertBanner variant="error">
       No se pudo cargar la lista de asesores. <Button type="button" variant="ghost" onClick={() => setRefreshDirectory(value => value + 1)}>Reintentar</Button>
     </AlertBanner>}
+    {mode === 'caja' ? <CrmEducacionCajaPanel /> : <>
     <div className="flex flex-wrap items-end justify-between gap-3">
       <h2 className="text-2xl font-semibold tracking-tight">
         {mode === 'team' ? 'Equipo de Educación' : advisor ? `Bandeja de ${advisorName(advisors ?? [], advisor)}` : 'Bandeja del asesor'}
@@ -280,6 +306,7 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
             onOwnersChanged={() => setRefreshDirectory(value => value + 1)} />
         </TabsContent>}
     </Tabs>
+    </>}
   </div>;
 }
 
@@ -363,8 +390,8 @@ function useLiveRefresh() {
   return tick;
 }
 
-type Filters = { category: string; stage: string; course: string; sede: string; from: string; to: string };
-const noFilters: Filters = { category: 'all', stage: 'all', course: '', sede: '', from: '', to: '' };
+type Filters = { category: string; stage: string; course: string; sede: string; from: string; to: string; campaign: string };
+const noFilters: Filters = { category: 'all', stage: 'all', course: '', sede: '', from: '', to: '', campaign: '' };
 const sortOptions: [string, string][] = [
   ['last_contact:desc', 'Último contacto: reciente'], ['last_contact:asc', 'Último contacto: antiguo'],
   ['created:desc', 'Llegada: reciente'], ['created:asc', 'Llegada: antigua'],
@@ -398,11 +425,12 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const [tab, setTab] = useState(tabs[0].id);
   const [query, setQuery] = useState('');
   const [teamAdvisor, setTeamAdvisor] = useState('all');
-  const [system, setSystem] = useState('all');
-  const [origin, setOrigin] = useState('all');
+  const [source, setSource] = useState('all');
+  const [medium, setMedium] = useState('all');
+  const catalog = useCaptacionCatalog();
   const [interaction, setInteraction] = useState('all');
   const [filters, setFilters] = useState(noFilters);
-  const [options, setOptions] = useState<{ courses: string[]; sedes: string[] }>();
+  const [options, setOptions] = useState<{ courses: string[]; sedes: string[]; campaigns?: string[] }>();
   const [sort, setSort] = useState('last_contact:desc');
   const [display, setDisplay] = useState<'list' | 'board'>('list');
   const [page, setPage] = useState(1);
@@ -426,8 +454,9 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const params: QueueParams = {
     ...active.params, categoria: filters.category !== 'all' ? filters.category : categoria,
     advisor: owner, query: query || undefined,
-    system: system === 'all' ? undefined : system as QueueParams['system'],
-    origin: origin === 'all' ? undefined : origin as QueueParams['origin'],
+    source: source === 'all' ? undefined : source,
+    medium: medium === 'all' ? undefined : medium,
+    campaign: filters.campaign.trim() || undefined,
     interaction: interaction === 'all' ? undefined : interaction as QueueParams['interaction'],
     stage: filters.stage === 'all' ? undefined : filters.stage,
     course: filters.course.trim() || undefined, sede: filters.sede.trim() || undefined,
@@ -437,8 +466,8 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     sort: sortField, order,
   };
   const paramsKey = JSON.stringify(params);
-  const advanced = [system, origin, interaction, filters.category, filters.stage].filter(value => value !== 'all').length
-    + [filters.course, filters.sede].filter(Boolean).length + (filters.from || filters.to ? 1 : 0);
+  const advanced = [source, medium, interaction, filters.category, filters.stage].filter(value => value !== 'all').length
+    + [filters.course, filters.sede, filters.campaign].filter(Boolean).length + (filters.from || filters.to ? 1 : 0);
   const boardStages = active.params.bucket === 'closed' || active.params.view === 'closed' ? closedBoardStages
     : filters.stage !== 'all' ? [filters.stage] : openBoardStages;
 
@@ -588,15 +617,21 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
                   <Input type="date" className="bg-card" value={filters.to} min={filters.from || undefined} onChange={event => setFilter({ to: event.target.value })} />
                 </Label>
               </fieldset>
-              <Picker label="Sistema" value={system} onChange={value => { setSystem(value); resetList(); }}
-                options={[['all', 'Todos'], ['one', 'MALI ONE'], ['wa', 'mali-whatsapp']]} />
-              <Picker label="Canal de origen" value={origin} onChange={value => { setOrigin(value); resetList(); }}
-                options={[['all', 'Todos'], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['web', 'Formulario web'],
-                  ['meta', 'Meta Lead Ads'], ['tiktok', 'TikTok Lead Ads'], ['anura', 'Anura'], ['manual', 'Registro manual']]} />
-              <Picker label="Canal de interacción" value={interaction} onChange={value => { setInteraction(value); resetList(); }}
-                options={[['all', 'Todos'], ['whatsapp', 'mali-whatsapp'], ['prospectia', 'Prospectia'], ['anura', 'Anura'], ['manual', 'Gestión manual']]} />
+              <div className="grid grid-cols-2 gap-3">
+                <Picker label="Fuente" value={source} onChange={value => { setSource(value); resetList(); }}
+                  options={[['all', 'Todas'], ...(catalog?.sources ?? []).map(item => [item.slug, item.label] as [string, string])]} />
+                <Picker label="Medio" value={medium} onChange={value => { setMedium(value); resetList(); }}
+                  options={[['all', 'Todos'], ...(catalog?.mediums ?? []).map(item => [item.slug, item.label] as [string, string])]} />
+              </div>
+              <Label className="grid gap-1.5 text-xs text-muted-foreground">Campaña o detalle
+                <Input list="crm-campanas" className="bg-card" value={filters.campaign} placeholder="Todas" onChange={event => setFilter({ campaign: event.target.value })} />
+              </Label>
+              <datalist id="crm-campanas">{options?.campaigns?.map(campaign => <option key={campaign} value={campaign} />)}</datalist>
+              <Picker label="Conversación" value={interaction} onChange={value => { setInteraction(value); resetList(); }}
+                options={[['all', 'Todas'], ['whatsapp', 'Con chat de mali-whatsapp'], ['prospectia', 'Con chat de Prospectia'], ['anura', 'Con llamada de Anura'],
+                  ['manual', 'Con gestión manual'], ['none', 'Sin conversación']]} />
               {advanced > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => {
-                setSystem('all'); setOrigin('all'); setInteraction('all'); setFilters(noFilters); resetList();
+                setSource('all'); setMedium('all'); setInteraction('all'); setFilters(noFilters); resetList();
               }}>Quitar filtros</Button>}
             </PopoverContent>
           </Popover>
@@ -787,10 +822,11 @@ function BoardCard({ item, advisors, onOpen }: { item: QueueItem; advisors?: Adv
 const touchChannels: [string, string][] = [
   ['llamada', 'Llamada'], ['mali_whatsapp', 'WhatsApp (mali-whatsapp)'], ['prospectia', 'WhatsApp (Prospectia)'], ['manual', 'Otro'],
 ];
-const emptyLead = { name: '', last_name: '', category: 'ca', course: '', sede: '', channel: 'llamada' };
+const emptyLead = { name: '', last_name: '', category: 'ca', course: '', sede: '', channel: 'llamada', source: 'sin_dato' };
 
 /** Añadir lead por teléfono: si ya existe registra un toque; si es otro curso abre otro ciclo del mismo lead. */
 function AddLeadDialog({ onDone }: { onDone: () => void }) {
+  const captacionCatalog = useCaptacionCatalog();
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [phone, setPhone] = useState('');
@@ -821,6 +857,7 @@ function AddLeadDialog({ onDone }: { onDone: () => void }) {
         phone, name: form.name || undefined, last_name: form.last_name || undefined,
         category: form.category as 'ca' | 'ep' | 'general', course: form.course || undefined, sede: form.sede || undefined,
         channel: form.channel as 'llamada' | 'mali_whatsapp' | 'prospectia' | 'manual',
+        source: found?.person ? undefined : form.source,
       });
       toast.success(result.action === 'touch' ? 'El lead ya existía: se registró el toque.'
         : result.action === 'new_cycle' ? 'Se abrió otro ciclo en el mismo lead.' : 'Lead creado a tu nombre.');
@@ -867,6 +904,9 @@ function AddLeadDialog({ onDone }: { onDone: () => void }) {
               : <Label className="grid gap-1.5">Sede<Input value={form.sede} onChange={event => update({ sede: event.target.value })} /></Label>}
           </div>
           <Label className="grid gap-1.5">Curso<Input value={form.course} placeholder="Por definir" onChange={event => update({ course: event.target.value })} /></Label>
+          {!found.person && <Picker label="Fuente (de dónde viene el lead)" value={form.source} onChange={value => update({ source: value })}
+            options={(captacionCatalog?.sources ?? [{ slug: 'sin_dato', label: 'Sin dato' }]).filter(item => !('active' in item) || item.active)
+              .map(item => [item.slug, item.label] as [string, string])} />}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setFound(undefined)}>Cambiar número</Button>
             <Button type="submit" disabled={busy}>{found.person ? 'Registrar' : 'Crear lead'}</Button>
@@ -1056,6 +1096,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const [showPayment, setShowPayment] = useState(false);
   const [code, setCode] = useState('');
   const [amount, setAmount] = useState('');
+  const [withoutMethod, setWithoutMethod] = useState<CrmEducationPaymentMethod | ''>('');
+  const [paymentNote, setPaymentNote] = useState('');
   useEffect(() => {
     if (!row.can_open) return;
     let cancelled = false;
@@ -1088,6 +1130,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const canManage = Boolean(inOne && detail && !detail.closed_at && actor && [
     detail.advisor_email?.toLowerCase(), detail.next_action_owner_email?.toLowerCase(),
   ].includes(actor));
+  // La familia vive en las personas de ONE: los ciclos que solo existen en WhatsApp no tienen.
+  const hasFamily = Boolean(inOne && detail?.person?.id && !row.id.startsWith('wa-cycle-'));
   const canRegisterFirstContact = canManage
     && (cycle.stage_slug === 'por_contactar' || cycle.stage_slug === 'contactado');
   // La etapa se sincroniza con WA y Prospectia: se cambia en cualquier ciclo guardado en ONE.
@@ -1122,8 +1166,10 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
       id: `owner-${index}`, date: entry.created_at, kind: 'asesor' as const,
       title: 'Cambio de asesor', detail: advisorName(advisors, entry.to_email),
     })),
-    ...(detail?.captures ?? []).map(entry => ({
-      id: entry.id, date: entry.created_at, kind: 'mensajes' as const, title: 'Captación de WhatsApp', detail: entry.source,
+    ...(detail?.arrivals ?? []).map(entry => ({
+      id: entry.id, date: entry.date, kind: 'mensajes' as const,
+      title: `Llegada · ${labelOf(captacionCatalog?.sources, entry.source)} · ${labelOf(captacionCatalog?.mediums, entry.medium)}`,
+      detail: [entry.campaign, entry.detail].filter(Boolean).join(' · ') || null, author: labelOf(captacionCatalog?.systems, entry.system) ?? undefined,
     })),
     ...whatsappChats.map(chat => ({
       id: `chat-${chat.id}`, date: chat.date ?? '', kind: 'mensajes' as const,
@@ -1134,7 +1180,12 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
       title: 'Conversación de Prospectia', detail: detail.prospectia_last_at ? 'Última actividad' : null, url: detail.prospectia_url,
     }] : []),
   ].sort((a, b) => b.date.localeCompare(a.date));
-  const traceInfo = trace(row.origin, detail?.channel ?? row.channel);
+  const captacionCatalog = useCaptacionCatalog();
+  const traceInfo = {
+    ...captacionInfo(detail ? detail.captacion : row.captacion, captacionCatalog),
+    conversations: [...new Set((detail?.conversations ?? []).map(item => labelOf(captacionCatalog?.systems, item.system)))].join(', ')
+      || (detail ? 'Sin conversación' : '…'),
+  };
 
   return <Card className="gap-0 py-0" aria-label={`Ficha de ${personName(cycle.person) || 'contacto sin nombre'}`}>
     <header className="space-y-4 border-b p-5">
@@ -1177,6 +1228,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
           <TabsTrigger value="resumen"><ClipboardList aria-hidden="true" /> Resumen</TabsTrigger>
           <TabsTrigger value="actividad"><Activity aria-hidden="true" /> Actividad</TabsTrigger>
           <TabsTrigger value="pago"><Wallet aria-hidden="true" /> Pago y matrícula</TabsTrigger>
+          {hasFamily && <TabsTrigger value="familia"><UsersRound aria-hidden="true" /> Familia</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="resumen" className="space-y-5 p-5">
@@ -1270,6 +1322,11 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             : <Timeline items={timeline.filter(item => activityFilter === 'todo' || item.kind === activityFilter)} />}
         </TabsContent>
 
+        {hasFamily && detail && <TabsContent value="familia" className="p-5">
+          <FamilyPanel opportunityId={row.id} contactId={detail.person.id} participantId={detail.beneficiary?.id ?? null}
+            canEdit={canManage} stageLabel={slug => stages[slug] || 'Etapa sin clasificar'} onChanged={() => { setRevision(value => value + 1); onSaved(); }} />
+        </TabsContent>}
+
         <TabsContent value="pago" className="space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="font-semibold">Pago y matrícula</h4>
@@ -1296,22 +1353,40 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             {detail.sale.amount_applied != null && <div><dt className="text-xs text-muted-foreground">Pagado</dt><dd>S/ {detail.sale.amount_applied.toFixed(2)}</dd></div>}
             <div><dt className="text-xs text-muted-foreground">Saldo</dt><dd>S/ {detail.sale.balance.toFixed(2)}</dd></div>
           </dl>}
+          {canManage && showPayment && detail && <SaleDataForm key={`${revision}`}
+            participant={detail.beneficiary ?? detail.person} isContact={!detail.beneficiary}
+            missing={detail.missing_fields ?? []} disabled={busy} onSaved={() => setRevision(value => value + 1)} />}
           {canManage && showPayment && <form className="flex flex-wrap items-end gap-2 rounded-lg border p-3" onSubmit={event => {
             event.preventDefault();
-            if (!code.trim()) return;
+            const needsCode = !withoutMethod || withoutMethod === 'transferencia';
+            if (!(Number(amount) > 0) || (needsCode && code.trim().length < 4)) return;
             void save(async () => {
               await api.reportCrmEducationPayment(row.id, {
-                transaction_code: code.trim(),
-                amount_agreed: amount ? Number(amount) : undefined,
+                amount_agreed: Number(amount),
+                transaction_code: code.trim() || undefined,
+                ...(withoutMethod ? { without_treasury_method: withoutMethod, note: paymentNote.trim() || undefined } : {}),
               });
               setCode('');
               setAmount('');
+              setWithoutMethod('');
+              setPaymentNote('');
               setShowPayment(false);
-            }, 'Pago reportado.');
+            }, 'Pago reportado. Caja lo validará.');
           }}>
-            <Label className="grid gap-1">Código de operación<Input value={code} onChange={event => setCode(event.target.value)} required /></Label>
-            <Label className="grid gap-1">Importe acordado<Input type="number" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} /></Label>
-            <Button type="submit" disabled={busy}>Guardar</Button>
+            <Label className="grid gap-1">Importe acordado<Input type="number" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} required /></Label>
+            {withoutMethod && <Picker label="Medio de pago" options={CRM_EDUCATION_PAYMENT_METHODS} value={withoutMethod}
+              onChange={value => setWithoutMethod(value as CrmEducationPaymentMethod)} />}
+            <Label className="grid gap-1">
+              {withoutMethod ? `N° de operación${withoutMethod === 'transferencia' ? '' : ' (opcional)'}` : 'Código de operación'}
+              <Input value={code} onChange={event => setCode(event.target.value)} required={!withoutMethod || withoutMethod === 'transferencia'} />
+            </Label>
+            {withoutMethod && <Label className="grid gap-1">Nota para Caja<Input value={paymentNote} onChange={event => setPaymentNote(event.target.value)} /></Label>}
+            <label className="flex items-center gap-2 self-center text-sm">
+              <input type="checkbox" checked={Boolean(withoutMethod)}
+                onChange={event => setWithoutMethod(event.target.checked ? 'transferencia' : '')} />
+              No encuentro la operación en Treasury
+            </label>
+            <Button type="submit" disabled={busy || Boolean(detail?.missing_fields?.length)}>Guardar</Button>
           </form>}
         </TabsContent>
       </Tabs>}
@@ -1355,14 +1430,16 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
 function SummaryData({ cycle, advisors, traceInfo }: {
   cycle: { advisor_email?: string | null; interest_sede: string | null; beneficiary: { name: string | null; last_name: string | null } | null };
   advisors: Advisor[];
-  traceInfo: { stored: string; arrived: string };
+  traceInfo: { source: string; medium: string; campaign: string; conversations: string };
 }) {
   return <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
     {[
       ['Asesor comercial', advisorName(advisors, cycle.advisor_email)],
-      ['Canal de ingreso', traceInfo.arrived],
       ['Sede', cycle.interest_sede || 'Por definir'],
-      ['Sistema', traceInfo.stored],
+      ['Fuente', traceInfo.source],
+      ['Medio', traceInfo.medium],
+      ['Campaña o detalle', traceInfo.campaign],
+      ['Conversaciones', traceInfo.conversations],
     ].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-medium">{value}</dd></div>)}
   </dl>;
 }

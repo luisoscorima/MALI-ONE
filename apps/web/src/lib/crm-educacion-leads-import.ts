@@ -3,13 +3,13 @@ import * as XLSX from 'xlsx';
 /** Columnas de la plantilla → campo que espera la API. */
 const COLUMNS: Record<string, string> = {
   telefono: 'phone', nombre: 'name', apellido: 'last_name', correo: 'email',
-  categoria: 'category', curso: 'course', sede: 'sede',
+  categoria: 'category', curso: 'course', sede: 'sede', fuente: 'source',
 };
 
 export function downloadLeadsTemplate() {
   const ws = XLSX.utils.json_to_sheet([{
     telefono: '51987654321', nombre: 'Ana', apellido: 'Pérez', correo: 'ana@correo.com',
-    categoria: 'CA', curso: 'Fotografía', sede: 'Lima',
+    categoria: 'CA', curso: 'Fotografía', sede: 'Lima', fuente: 'Impresos',
   }]);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Leads');

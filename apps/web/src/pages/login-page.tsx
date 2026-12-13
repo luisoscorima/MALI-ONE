@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth-context';
 import { api } from '@/lib/api';
@@ -9,6 +9,11 @@ import { FullPageLoading } from '@/components/feedback';
 export function LoginPage() {
   const { user, loading } = useAuth();
   const [redirecting, setRedirecting] = useState(false);
+  const [devUsers, setDevUsers] = useState<{ email: string; name: string }[]>([]);
+
+  useEffect(() => {
+    api.devLoginUsers().then(setDevUsers).catch(() => setDevUsers([]));
+  }, []);
 
   if (loading) {
     return <FullPageLoading />;
@@ -68,6 +73,28 @@ export function LoginPage() {
         <div className="login-card-enter login-stagger-2">
           <LoginForm onGoogleLogin={handleGoogleLogin} redirecting={redirecting} />
         </div>
+
+        {devUsers.length > 0 && (
+          <form
+            action="/api/auth/dev-login"
+            method="get"
+            className="flex items-center gap-2 rounded-lg border border-dashed bg-background/80 p-3 text-xs"
+          >
+            <label htmlFor="dev-login-email" className="shrink-0 font-medium">Local</label>
+            <select
+              id="dev-login-email"
+              name="email"
+              className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2"
+            >
+              {devUsers.map((u) => (
+                <option key={u.email} value={u.email}>{u.email}</option>
+              ))}
+            </select>
+            <button type="submit" className="h-8 shrink-0 rounded-md border px-3 font-medium hover:bg-muted">
+              Entrar sin Google
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

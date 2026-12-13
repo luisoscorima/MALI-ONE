@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 
 type SaleRow = {
   id: string;
   opportunityId: string | null;
+  waCycleId?: number | null;
   amountAgreed: number;
   currency: string;
   distributionPending: boolean;
+  reportedTxnCode?: string | null;
+  reportedMethod?: string | null;
   status?: string;
   applications: Array<{
     provider: string;
@@ -19,59 +22,65 @@ type SaleRow = {
   allocations: unknown[];
 };
 
+type OppRow = {
+  id: string;
+  closedAt: Date | null;
+  closeReason?: string | null;
+  advisorEmail: string | null;
+  missingContactFields: unknown;
+  missingBeneficiaryFields: unknown;
+  stageSlug?: string;
+  waCycleId?: number | null;
+  waContactId?: number | null;
+  interestCourse?: string | null;
+  person?: Record<string, string | null>;
+  beneficiary?: Record<string, string | null> | null;
+};
+
+const fullPerson = { id: 'p-1', name: 'Ana', lastName: 'Pérez', documentId: '72921560', phone: '+51999999999', email: 'ana@mail.pe' };
+
 function makeService(opts: {
-  sale: SaleRow;
+  sale: SaleRow | null;
   treasury?: { amount: number; currency: string; status: string; transactionCode: string } | null;
   depositApplied?: number;
-  opp?: {
-    id: string;
-    closedAt: Date | null;
-    paymentModality: string | null;
-    firstInstallmentAmount: number | null;
-    advisorEmail: string | null;
-    missingContactFields: unknown;
-    missingBeneficiaryFields: unknown;
-    stageSlug?: string;
-    closeReason?: string | null;
-  } | null;
+  opp?: OppRow | null;
 }) {
-  const apps: unknown[] = [];
-  const saleUpdates: unknown[] = [];
-  const oppUpdates: unknown[] = [];
-  let depositSum = opts.depositApplied ?? 0;
+  const apps: Array<{ data: Record<string, unknown> }> = [];
+  const saleUpdates: Array<{ data: Record<string, unknown> }> = [];
+  const itemUpdates: Array<{ data: Record<string, unknown> }> = [];
+  const personUpdates: Array<{ data: Record<string, unknown> }> = [];
+  const saleCreates: Array<{ data: Record<string, unknown> }> = [];
+  const oppUpdates: Array<{ data: Record<string, unknown> }> = [];
+  const depositSum = opts.depositApplied ?? 0;
 
   const tx = {
     $queryRaw: async () => [],
     educacionSale: {
       findUnique: async () => opts.sale,
+      findFirst: async () => opts.sale,
+      create: async (q: { data: Record<string, unknown> }) => {
+        saleCreates.push(q);
+        return { id: 'sale-new', ...q.data };
+      },
       update: async (q: { data: Record<string, unknown> }) => {
         saleUpdates.push(q);
-        return {
-          ...opts.sale,
-          ...q.data,
-          items: [],
-          applications: opts.sale.applications,
-        };
+        return { ...opts.sale, ...q.data, items: [], applications: opts.sale?.applications ?? [] };
       },
+    },
+    educacionSaleItem: {
+      updateMany: async (q: { data: Record<string, unknown> }) => { itemUpdates.push(q); return { count: 1 }; },
+      create: async (q: unknown) => q,
     },
     educacionPaymentApplication: {
       aggregate: async () => ({ _sum: { amountApplied: depositSum } }),
-      create: async (q: { data: { amountApplied: { toString(): string } | number } }) => {
+      create: async (q: { data: Record<string, unknown> }) => {
         apps.push(q);
-        const amt = Number(q.data.amountApplied);
-        depositSum += amt;
-        opts.sale.applications.push({
-          provider: 'niubiz',
-          providerPaymentId: 'pay-1',
-          amountApplied: amt,
-          reversedAt: null,
-        });
         return q;
       },
     },
     educacionOpportunity: {
-      findUnique: async () => opts.opp ?? null,
-      update: async (q: unknown) => {
+      findUnique: async () => (opts.opp ? { person: fullPerson, beneficiary: null, ...opts.opp } : null),
+      update: async (q: { data: Record<string, unknown> }) => {
         oppUpdates.push(q);
         return q;
       },
@@ -79,196 +88,227 @@ function makeService(opts: {
   };
 
   const prisma = {
+    ...tx,
     treasuryPayment: {
       findUnique: async () => (opts.treasury === undefined
-        ? {
-            amount: 500,
-            currency: 'PEN',
-            status: 'Liquidada',
-            transactionCode: 'TX-1',
-          }
+        ? { amount: 500, currency: 'PEN', status: 'Liquidada', transactionCode: 'TX-1', transactedAt: new Date('2026-11-18T15:26:00Z') }
         : opts.treasury),
     },
     niubizPayCashPayment: { findUnique: async () => null },
     mercadoPagoPayment: { findUnique: async () => null },
-    $transaction: async (
-      fn: (t: typeof tx) => Promise<unknown>,
-      _opts?: unknown,
-    ) => fn(tx),
+    educacionCatalogPrograma: { findUnique: async (q: { where: { id: string } }) => (q.where.id === 'pg-1' ? { nombre: 'Gestión Cultural' } : null) },
+    educacionCatalogCurso: { findUnique: async () => null },
+    educacionPerson: { update: async (q: { data: Record<string, unknown> }) => { personUpdates.push(q); return q; } },
+    $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   };
 
   return {
     service: new EducacionPaymentFlowService(prisma as never),
     apps,
     saleUpdates,
+    saleCreates,
     oppUpdates,
+    itemUpdates,
+    personUpdates,
   };
 }
 
-describe('confirmByCaja · Treasury y won', () => {
-  const baseSale: SaleRow = {
-    id: 'sale-1',
-    opportunityId: 'opp-1',
-    amountAgreed: 300,
-    currency: 'PEN',
-    distributionPending: false,
-    applications: [],
-    allocations: [],
-  };
+const baseSale: SaleRow = {
+  id: 'sale-1',
+  opportunityId: 'opp-1',
+  amountAgreed: 300,
+  currency: 'PEN',
+  distributionPending: false,
+  applications: [],
+  allocations: [],
+};
 
-  const baseOpp = {
-    id: 'opp-1',
-    closedAt: null,
-    paymentModality: 'pago_unico' as string | null,
-    firstInstallmentAmount: null as number | null,
-    advisorEmail: 'asesor@mali.pe',
-    missingContactFields: [],
-    missingBeneficiaryFields: [],
-  };
+const baseOpp: OppRow = {
+  id: 'opp-1',
+  closedAt: null,
+  advisorEmail: 'asesor@mali.pe',
+  missingContactFields: [],
+  missingBeneficiaryFields: [],
+};
 
+const confirm = (service: EducacionPaymentFlowService, extra: Partial<Parameters<EducacionPaymentFlowService['confirmByCaja']>[0]> = {}) =>
+  service.confirmByCaja({
+    saleId: 'sale-1',
+    provider: 'niubiz',
+    providerPaymentId: 'pay-1',
+    amountApplied: 100,
+    receiptNumber: 'b001-123',
+    item: { catalogRef: 'programa:pg-1', version: '58', modality: 'presencial' },
+    actorEmail: 'caja@mali.pe',
+    ...extra,
+  });
+
+describe('confirmByCaja · Treasury y Venta exitosa', () => {
   it('rechaza depósito inexistente', async () => {
     const { service } = makeService({ sale: { ...baseSale }, treasury: null, opp: baseOpp });
-    await assert.rejects(
-      () => service.confirmByCaja({
-        saleId: 'sale-1',
-        provider: 'niubiz',
-        providerPaymentId: 'missing',
-        transactionCode: 'TX',
-        amountApplied: 100,
-        actorEmail: 'caja@mali.pe',
-      }),
-      (err: unknown) => err instanceof NotFoundException,
-    );
+    await assert.rejects(() => confirm(service), (err: unknown) => err instanceof NotFoundException);
   });
 
   it('rechaza estado Treasury inválido', async () => {
     const { service } = makeService({
-      sale: { ...baseSale, applications: [] },
+      sale: { ...baseSale },
       treasury: { amount: 500, currency: 'PEN', status: 'Anulada', transactionCode: 'TX' },
       opp: baseOpp,
     });
-    await assert.rejects(
-      () => service.confirmByCaja({
-        saleId: 'sale-1',
-        provider: 'niubiz',
-        providerPaymentId: 'pay-1',
-        transactionCode: 'TX',
-        amountApplied: 100,
-        actorEmail: 'caja@mali.pe',
-      }),
-      (err: unknown) => err instanceof BadRequestException,
-    );
+    await assert.rejects(() => confirm(service), (err: unknown) => err instanceof BadRequestException);
+  });
+
+  it('rechaza moneda distinta a la de la venta', async () => {
+    const { service } = makeService({
+      sale: { ...baseSale },
+      treasury: { amount: 500, currency: 'USD', status: 'Liquidada', transactionCode: 'TX' },
+      opp: baseOpp,
+    });
+    await assert.rejects(() => confirm(service), (err: unknown) => err instanceof BadRequestException
+      && String((err as Error).message).includes('moneda'));
   });
 
   it('rechaza remanente insuficiente del depósito', async () => {
     const { service } = makeService({
-      sale: { ...baseSale, applications: [] },
+      sale: { ...baseSale },
       treasury: { amount: 100, currency: 'PEN', status: 'Liquidada', transactionCode: 'TX' },
       depositApplied: 80,
       opp: baseOpp,
     });
-    await assert.rejects(
-      () => service.confirmByCaja({
-        saleId: 'sale-1',
-        provider: 'niubiz',
-        providerPaymentId: 'pay-1',
-        transactionCode: 'TX',
-        amountApplied: 50,
-        actorEmail: 'caja@mali.pe',
-      }),
-      (err: unknown) => err instanceof BadRequestException
-        && String((err as Error).message).includes('remanente'),
-    );
+    await assert.rejects(() => confirm(service, { amountApplied: 50 }), (err: unknown) => err instanceof BadRequestException
+      && String((err as Error).message).includes('remanente'));
   });
 
-  it('abono parcial en pago único no marca won ni cierra ciclo', async () => {
-    const sale = { ...baseSale, applications: [] as SaleRow['applications'] };
-    const { service, saleUpdates, oppUpdates } = makeService({
-      sale,
-      treasury: { amount: 500, currency: 'PEN', status: 'Liquidada', transactionCode: 'TX' },
-      opp: { ...baseOpp },
-    });
-    const result = await service.confirmByCaja({
-      saleId: 'sale-1',
-      provider: 'niubiz',
-      providerPaymentId: 'pay-1',
-      transactionCode: 'TX',
-      amountApplied: 100,
-      actorEmail: 'caja@mali.pe',
-    });
-    assert.equal(result.closed_as_venta_exitosa, false);
-    assert.equal(result.payment_status, 'parcial');
-    assert.equal((saleUpdates[0] as { data: { status: string } }).data.status, 'open');
-    assert.ok(oppUpdates.length === 1);
-    assert.equal(
-      (oppUpdates[0] as { data: { stageSlug?: string } }).data.stageSlug,
-      undefined,
-    );
-  });
-
-  it('total completo en pago único cierra como venta_exitosa', async () => {
-    const sale = { ...baseSale, applications: [] as SaleRow['applications'] };
-    const { service, saleUpdates } = makeService({
-      sale,
-      treasury: { amount: 500, currency: 'PEN', status: 'Liquidada', transactionCode: 'TX' },
-      opp: { ...baseOpp },
-    });
-    const result = await service.confirmByCaja({
-      saleId: 'sale-1',
-      provider: 'niubiz',
-      providerPaymentId: 'pay-1',
-      transactionCode: 'TX',
-      amountApplied: 300,
-      actorEmail: 'caja@mali.pe',
-    });
+  it('el primer abono validado cierra como Venta exitosa y deja saldo', async () => {
+    const { service, saleUpdates, oppUpdates } = makeService({ sale: { ...baseSale, applications: [] }, opp: { ...baseOpp } });
+    const result = await confirm(service, { amountApplied: 100 });
     assert.equal(result.closed_as_venta_exitosa, true);
-    assert.equal((saleUpdates[0] as { data: { status: string } }).data.status, 'won');
+    assert.equal(result.payment_status, 'parcial');
+    assert.equal(saleUpdates[0].data.status, 'won');
+    assert.equal(oppUpdates[0].data.stageSlug, 'venta_exitosa');
+    assert.equal(oppUpdates[0].data.paymentReviewPending, false);
   });
 
-  it('segunda cuota con saldo restante conserva won / venta exitosa', async () => {
+  it('una cuota posterior no vuelve a cerrar y baja de la lista de Caja', async () => {
     const sale: SaleRow = {
       ...baseSale,
       amountAgreed: 1000,
       status: 'won',
-      applications: [{
-        provider: 'niubiz',
-        providerPaymentId: 'pay-1',
-        amountApplied: 400,
-        reversedAt: null,
-      }],
+      applications: [{ provider: 'niubiz', providerPaymentId: 'pay-0', amountApplied: 400, reversedAt: null }],
     };
-    const closedOpp = {
-      ...baseOpp,
-      paymentModality: 'cuotas',
-      firstInstallmentAmount: 400,
-      closedAt: new Date('2026-01-01'),
-      stageSlug: 'venta_exitosa',
-      closeReason: 'venta_exitosa',
-    };
-    const { service, saleUpdates, oppUpdates } = makeService({
+    const { service, oppUpdates } = makeService({
       sale,
-      treasury: { amount: 500, currency: 'PEN', status: 'Liquidada', transactionCode: 'TX2' },
-      opp: closedOpp,
+      opp: { ...baseOpp, closedAt: new Date('2026-01-01'), stageSlug: 'venta_exitosa', closeReason: 'venta_exitosa' },
     });
-
-    const result = await service.confirmByCaja({
-      saleId: 'sale-1',
-      provider: 'niubiz',
-      providerPaymentId: 'pay-2',
-      transactionCode: 'TX2',
-      amountApplied: 300,
-      actorEmail: 'caja@mali.pe',
-    });
+    const result = await confirm(service, { amountApplied: 300 });
     assert.equal(result.closed_as_venta_exitosa, false);
     assert.equal(result.payment_status, 'parcial');
-    assert.equal((saleUpdates[0] as { data: { status: string } }).data.status, 'won');
-    assert.equal(
-      (oppUpdates[0] as { data: { stageSlug?: string; paymentReviewPending?: boolean } }).data.stageSlug,
-      undefined,
+    assert.equal(oppUpdates[0].data.stageSlug, undefined);
+    assert.equal(oppUpdates[0].data.paymentReviewPending, false);
+  });
+
+  it('sin operación de Treasury: Caja valida el importe reportado', async () => {
+    const { service, apps } = makeService({
+      sale: { ...baseSale, reportedTxnCode: null, reportedMethod: 'efectivo' },
+      treasury: null,
+      opp: { ...baseOpp },
+    });
+    const result = await confirm(service, {
+      provider: 'sin_operacion', providerPaymentId: undefined, amountApplied: 300, paidAt: new Date('2026-11-24'),
+    });
+    assert.equal(result.closed_as_venta_exitosa, true);
+    assert.equal(result.payment_status, 'pagado');
+    assert.equal(apps[0].data.transactionCode, 'SIN-OPERACION');
+    assert.match(String(apps[0].data.providerPaymentId), /^sin_operacion:/);
+    assert.equal(apps[0].data.method, 'efectivo');
+  });
+
+  it('guarda comprobante, fecha de pago y lo vendido; la venta queda boleteada', async () => {
+    const { service, apps, itemUpdates, saleUpdates } = makeService({ sale: { ...baseSale }, opp: { ...baseOpp } });
+    await confirm(service);
+    assert.equal(apps[0].data.receiptNumber, 'B001-123');
+    assert.deepEqual(apps[0].data.paidAt, new Date('2026-11-18T15:26:00Z'));
+    assert.equal(itemUpdates[0].data.label, 'Gestión Cultural');
+    assert.equal(itemUpdates[0].data.version, '58');
+    assert.equal(saleUpdates[0].data.billingStatus, 'boleteado');
+  });
+
+  it('sin comprobante o sin programa del catálogo no valida', async () => {
+    const { service } = makeService({ sale: { ...baseSale }, opp: { ...baseOpp } });
+    await assert.rejects(() => confirm(service, { receiptNumber: ' ' }), /comprobante/);
+    await assert.rejects(() => confirm(service, { item: { catalogRef: 'programa:otro' } }), /catálogo/);
+  });
+
+  it('con datos del participante incompletos no valida', async () => {
+    const { service } = makeService({
+      sale: { ...baseSale },
+      opp: { ...baseOpp, person: { ...fullPerson, documentId: null } },
+    });
+    await assert.rejects(() => confirm(service), /documento/);
+  });
+
+  it('«sin operación» solo para pagos reportados sin Treasury', async () => {
+    const { service } = makeService({ sale: { ...baseSale, reportedTxnCode: 'TX-9' }, treasury: null, opp: { ...baseOpp } });
+    await assert.rejects(
+      () => confirm(service, { provider: 'sin_operacion', providerPaymentId: undefined, paidAt: new Date() }),
+      /reportó con código/,
     );
-    assert.equal(
-      (oppUpdates[0] as { data: { paymentReviewPending?: boolean } }).data.paymentReviewPending,
-      false,
-    );
+  });
+});
+
+describe('reportPayment · un solo camino', () => {
+  const opp: OppRow = {
+    ...baseOpp,
+    waCycleId: 77,
+    stageSlug: 'promesa_de_compra',
+    person: fullPerson,
+    beneficiary: null,
+  };
+  const report = (service: EducacionPaymentFlowService, extra: Partial<Parameters<EducacionPaymentFlowService['reportPayment']>[0]> = {}) =>
+    service.reportPayment({
+      opportunityId: 'opp-1', amountAgreed: 500, transactionCode: 'TX-1', actorEmail: 'asesor@mali.pe', ...extra,
+    });
+
+  it('exige el importe acordado', async () => {
+    const { service } = makeService({ sale: null, opp });
+    await assert.rejects(() => report(service, { amountAgreed: 0 }), (err: unknown) => err instanceof BadRequestException);
+  });
+
+  it('sin código exige el medio de pago; la transferencia exige su N° de operación', async () => {
+    const { service } = makeService({ sale: null, opp });
+    await assert.rejects(() => report(service, { transactionCode: null }), (err: unknown) => err instanceof BadRequestException);
+    await assert.rejects(() => report(service, { transactionCode: null, withoutTreasury: { method: 'transferencia' } }), /N° de operación/);
+    const ok = await report(service, { transactionCode: null, withoutTreasury: { method: 'credito' } });
+    assert.equal(ok.without_treasury, true);
+  });
+
+  it('bloquea el reporte si faltan datos del participante', async () => {
+    const { service } = makeService({ sale: null, opp: { ...opp, beneficiary: { ...fullPerson, documentId: null, email: null } } });
+    await assert.rejects(() => report(service), (err: unknown) => err instanceof BadRequestException
+      && JSON.stringify((err as BadRequestException).getResponse()).includes('missing_fields'));
+  });
+
+  it('reusa la venta creada desde mali-whatsapp y la enlaza al ciclo de ONE', async () => {
+    const waSale: SaleRow = { ...baseSale, opportunityId: null, waCycleId: 77 };
+    const { service, saleCreates, saleUpdates, oppUpdates } = makeService({ sale: waSale, opp });
+    await report(service);
+    assert.equal(saleCreates.length, 0);
+    assert.equal(saleUpdates[0].data.opportunityId, 'opp-1');
+    assert.equal(oppUpdates[0].data.stageSlug, 'pago_reportado');
+    assert.equal(oppUpdates[0].data.paymentReviewPending, true);
+  });
+
+  it('no permite bajar el acordado por debajo de lo ya validado', async () => {
+    const paid: SaleRow = {
+      ...baseSale,
+      applications: [{ provider: 'niubiz', providerPaymentId: 'pay-0', amountApplied: 400, reversedAt: null }],
+    };
+    const { service } = makeService({ sale: paid, opp });
+    await assert.rejects(() => report(service, { amountAgreed: 300 }), (err: unknown) => err instanceof BadRequestException);
+  });
+
+  it('rechaza un ciclo cerrado sin venta', async () => {
+    const { service } = makeService({ sale: null, opp: { ...opp, closedAt: new Date(), closeReason: 'no_interesado' } });
+    await assert.rejects(() => report(service), (err: unknown) => err instanceof ConflictException);
   });
 });

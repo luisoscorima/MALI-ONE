@@ -198,6 +198,8 @@ export class LinksService {
       catalogCursoId?: string | null;
       catalogProgramaId?: string | null;
       catalogSedeId?: string | null;
+      leadSourceSlug?: string | null;
+      leadCampaign?: string | null;
     },
   ) {
     const link = await this.createWhatsappLinkRecord(
@@ -221,6 +223,8 @@ export class LinksService {
       catalogCursoId?: string | null;
       catalogProgramaId?: string | null;
       catalogSedeId?: string | null;
+      leadSourceSlug?: string | null;
+      leadCampaign?: string | null;
     },
   ) {
     const slug = await this.resolveSlug(customSlug);
@@ -244,6 +248,8 @@ export class LinksService {
         catalogCursoId: refs.catalogCursoId,
         catalogProgramaId: refs.catalogProgramaId,
         catalogSedeId: refs.catalogSedeId,
+        leadSourceSlug: await this.leadSource(catalog?.leadSourceSlug),
+        leadCampaign: catalog?.leadCampaign?.trim() || null,
       },
     });
 
@@ -305,7 +311,7 @@ export class LinksService {
   }
 
   async whatsappCatalogOptions() {
-    const [cursos, programas, sedes] = await Promise.all([
+    const [cursos, programas, sedes, fuentes] = await Promise.all([
       this.prisma.educacionCatalogCurso.findMany({
         where: { activo: true },
         orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }],
@@ -321,8 +327,13 @@ export class LinksService {
         orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }],
         select: { id: true, nombre: true },
       }),
+      this.prisma.educacionLeadSource.findMany({
+        where: { active: true },
+        orderBy: [{ sortOrder: 'asc' }, { label: 'asc' }],
+        select: { slug: true, label: true },
+      }),
     ]);
-    return { cursos, programas, sedes };
+    return { cursos, programas, sedes, fuentes: fuentes.map((f) => ({ id: f.slug, nombre: f.label })) };
   }
 
   async listLinks(
@@ -437,6 +448,8 @@ export class LinksService {
       catalogCursoId?: string | null;
       catalogProgramaId?: string | null;
       catalogSedeId?: string | null;
+      leadSourceSlug?: string | null;
+      leadCampaign?: string | null;
     },
   ) {
     const link = await this.findOwnedLink(user, id);
@@ -446,6 +459,8 @@ export class LinksService {
       catalogCursoId?: string | null;
       catalogProgramaId?: string | null;
       catalogSedeId?: string | null;
+      leadSourceSlug?: string | null;
+      leadCampaign?: string | null;
     } = {};
 
     if (input.tags !== undefined) {
@@ -491,6 +506,8 @@ export class LinksService {
         data.catalogProgramaId = refs.catalogProgramaId;
         data.catalogSedeId = refs.catalogSedeId;
       }
+      if (input.leadSourceSlug !== undefined) data.leadSourceSlug = await this.leadSource(input.leadSourceSlug);
+      if (input.leadCampaign !== undefined) data.leadCampaign = input.leadCampaign?.trim() || null;
     } else if (link.type === LinkType.URL) {
       if (input.phone !== undefined || input.text !== undefined) {
         throw new BadRequestException(
@@ -1232,6 +1249,8 @@ export class LinksService {
       catalogCurso?: { id: string; nombre: string } | null;
       catalogPrograma?: { id: string; nombre: string } | null;
       catalogSede?: { id: string; nombre: string } | null;
+      leadSourceSlug?: string | null;
+      leadCampaign?: string | null;
       createdById?: string;
       createdBy?: {
         id: string;
@@ -1287,9 +1306,20 @@ export class LinksService {
       catalogCurso: link.catalogCurso ?? null,
       catalogPrograma: link.catalogPrograma ?? null,
       catalogSede: link.catalogSede ?? null,
+      leadSourceSlug: link.leadSourceSlug ?? null,
+      leadCampaign: link.leadCampaign ?? null,
       qrStyle: effectiveStyle,
       qrLogoKey: link.qrLogoKey,
       qrBase64,
     };
+  }
+
+  /** Fuente elegida en el enlace: debe existir en la lista de fuentes de CRM Educación. */
+  private async leadSource(slug?: string | null) {
+    const value = slug?.trim();
+    if (!value) return null;
+    const found = await this.prisma.educacionLeadSource.findUnique({ where: { slug: value } });
+    if (!found) throw new BadRequestException('Fuente no válida');
+    return found.slug;
   }
 }

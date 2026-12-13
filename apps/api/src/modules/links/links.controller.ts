@@ -77,6 +77,8 @@ export class LinksController {
         catalogCursoId: body.catalogCursoId,
         catalogProgramaId: body.catalogProgramaId,
         catalogSedeId: body.catalogSedeId,
+        leadSourceSlug: body.leadSourceSlug,
+        leadCampaign: body.leadCampaign,
       },
     );
   }

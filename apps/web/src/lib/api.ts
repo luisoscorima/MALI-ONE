@@ -404,6 +404,77 @@ export type WaLinkSide = {
   category: string; stage: string; advisor_email: string | null;
 };
 
+/** Medio de pago cuando la operación no está en Treasury (la transferencia exige su N° de operación). */
+export type CrmEducationPaymentMethod = 'transferencia' | 'efectivo' | 'credito' | 'otro';
+export const CRM_EDUCATION_PAYMENT_METHODS: Array<[CrmEducationPaymentMethod, string]> = [
+  ['transferencia', 'Transferencia'], ['efectivo', 'Efectivo'], ['credito', 'Crédito'], ['otro', 'Otro'],
+];
+
+export type CrmEducationReportedPayment = {
+  sale_id: string; opportunity_id: string; reported_txn_code: string | null; without_treasury: boolean;
+};
+
+type PendingPerson = {
+  id: string; name: string | null; last_name: string | null; phone: string | null; email: string | null; document_id: string | null;
+};
+
+/** Ficha de persona con los datos que Caja necesita para boletear. */
+export type CrmEducationSalePerson = PendingPerson & { birth_date: string | null; district: string | null };
+
+/** Familia: miembros y todos sus ciclos, para seguir a cada participante. */
+export type CrmEducationFamilyMember = {
+  id: string; name: string | null; last_name: string | null; phone: string | null; email?: string | null;
+  document_id: string | null; family_id?: string | null;
+};
+export type CrmEducationFamily = {
+  family_id: string | null;
+  members: Array<CrmEducationFamilyMember & {
+    /** Primer contacto que llegó: la familia se nombra por él. */
+    titular: boolean;
+    /** Escribió por algún ciclo (papá, mamá); si no, es solo participante (hijo). */
+    is_contact: boolean;
+    /** Otros números de la misma persona. */
+    other_phones: string[];
+    conversations: Array<{ kind: 'whatsapp' | 'prospectia'; url: string; date: string }>;
+  }>;
+  cycles: Array<{
+    id: string; created_at: string; category: string; interest_course: string | null; interest_sede: string | null;
+    stage_slug: string; closed_at: string | null; advisor_email: string | null;
+    contact: { id: string; name: string | null }; participant: { id: string; name: string | null };
+    sold: string | null; amount_agreed: number | null;
+    payments: Array<{ amount: number; receipt_number: string | null; paid_at: string }>;
+  }>;
+};
+
+/** Lo vendido: programa (Extensión Profesional) o curso del catálogo. */
+export type CrmEducationSoldItem = {
+  catalog_ref: string | null; label: string; version: string | null; modality: string | null;
+  schedule: string | null; sede: string | null;
+};
+
+export type CrmEducationSaleOptions = {
+  cursos: Array<{ id: string; nombre: string; horario: string | null }>;
+  programas: Array<{ id: string; nombre: string }>;
+  sedes: Array<{ id: string; nombre: string; slug: string }>;
+};
+
+/** Pago reportado que espera a Caja. */
+export type CrmEducationPendingPayment = {
+  opportunity_id: string; sale_id: string | null; reported_at: string | null; stage_slug: string; closed: boolean;
+  category: string; interest_course: string | null; interest_sede: string | null; advisor_email: string | null;
+  person: PendingPerson; beneficiary: PendingPerson | null;
+  missing_fields: string[];
+  item: CrmEducationSoldItem | null;
+  currency: string; amount_agreed: number; amount_applied: number; balance: number;
+  reported_txn_code: string | null; reported_method: CrmEducationPaymentMethod | null; without_treasury_note: string | null;
+  candidates: Array<{
+    provider: 'niubiz' | 'paycash' | 'mercadopago'; provider_payment_id: string; transaction_code: string;
+    amount: number; currency: string; status: string;
+    settlement_kind: 'positive' | 'authorized' | 'in_progress' | 'negative' | 'unknown';
+    available: number; customer_name: string | null; transacted_at: string | null;
+  }>;
+};
+
 export const api = {
   getMalichimpStats: (signal?: AbortSignal) =>
     request<import('@mali-one/shared').MalichimpStatsDto>('/api/malichimp/stats', { signal }),
@@ -990,40 +1061,49 @@ export const api = {
       customerName: string | null; customerEmail: string | null; transactedAt: string | null;
     }> }>(`/api/crm-educacion/payments/lookup?${qs}`);
   },
+  /** Pago reportado sobre un ciclo de mali-whatsapp: queda en Pago reportado hasta que Caja valide. */
   associateCrmEducationPayment: (body: {
-    waCycleId: number; waContactId?: number; transactionCode: string;
-    amountAgreed?: number; itemLabel?: string;
-  }) => request<{
-    sale: unknown;
-    candidate: unknown;
-    settlementKind: 'positive' | 'authorized' | 'in_progress' | 'negative' | 'unknown';
-    closesCycle: boolean;
-  }>('/api/crm-educacion/payments/associate', {
+    waCycleId: number; waContactId?: number; transactionCode?: string;
+    amountAgreed: number; withoutTreasuryMethod?: CrmEducationPaymentMethod; note?: string; itemLabel?: string;
+  }) => request<CrmEducationReportedPayment>('/api/crm-educacion/payments/associate', {
     method: 'POST', body: JSON.stringify(body),
   }),
-  applyCrmEducationPayment: (body: {
-    saleId: string; provider: 'niubiz' | 'paycash' | 'mercadopago';
-    providerPaymentId: string; transactionCode: string; amountApplied: number;
-    currency?: string;
-  }) => request('/api/crm-educacion/payments/apply', {
+  listCrmEducationPendingPayments: () =>
+    request<{ items: CrmEducationPendingPayment[] }>('/api/crm-educacion/payments/pending'),
+  confirmCrmEducationPayment: (body: {
+    sale_id: string; provider: CrmEducationPendingPayment['candidates'][number]['provider'] | 'sin_operacion';
+    provider_payment_id?: string; amount_applied: number;
+    receipt_number: string; paid_at?: string;
+    item: { catalog_ref: string; version?: string; modality?: string; schedule?: string; sede?: string };
+  }) => request<{ closed_as_venta_exitosa: boolean; payment_status: string }>('/api/crm-educacion/payments/confirm-caja', {
     method: 'POST', body: JSON.stringify(body),
   }),
-  patchCrmEducationSaleBilling: (saleId: string, body: {
-    billingStatus: 'pending' | 'obs' | 'obs_asesor' | 'boleteado';
-    billingNote?: string; enrollmentRef?: string;
-  }) => request(`/api/crm-educacion/sales/${saleId}/billing`, {
+  getCrmEducationSaleOptions: () => request<CrmEducationSaleOptions>('/api/crm-educacion/sale-options'),
+  patchCrmEducationPerson: (id: string, body: {
+    name?: string; last_name?: string; email?: string; document_id?: string;
+    birth_date?: string | null; district?: string | null;
+  }) => request<CrmEducationSalePerson>(`/api/crm-educacion/persons/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
-  getCrmEducationSaleByCycle: (waCycleId: number) =>
-    request<{
-      id: string; waCycleId: number; amountAgreed: string | number;
-      paymentStatus: string; billingStatus: string; reportedTxnCode: string | null;
-      enrollmentRef: string | null; billingNote: string | null;
-      applications: Array<{
-        id: string; provider: string; providerPaymentId: string;
-        transactionCode: string; amountApplied: string | number; reversedAt: string | null;
-      }>;
-    } | null>(`/api/crm-educacion/sales/by-cycle/${waCycleId}`),
+  getCrmEducationFamily: (personId: string) =>
+    request<CrmEducationFamily>(`/api/crm-educacion/persons/${encodeURIComponent(personId)}/family`),
+  searchCrmEducationPersons: (q: string) =>
+    request<CrmEducationFamilyMember[]>(`/api/crm-educacion/persons/search?${new URLSearchParams({ q })}`),
+  joinCrmEducationFamily: (personId: string, otherPersonId: string) =>
+    request<{ family_id: string }>(`/api/crm-educacion/persons/${encodeURIComponent(personId)}/family/join`, {
+      method: 'POST', body: JSON.stringify({ person_id: otherPersonId }),
+    }),
+  leaveCrmEducationFamily: (personId: string) =>
+    request<{ ok: true }>(`/api/crm-educacion/persons/${encodeURIComponent(personId)}/family/leave`, { method: 'POST', body: '{}' }),
+  setCrmEducationParticipant: (opportunityId: string, body: {
+    same_as_contact?: boolean; person_id?: string; person?: { name: string; last_name?: string; document_id?: string };
+  }) => request<{ participant_id: string }>(`/api/crm-educacion/opportunities/${encodeURIComponent(opportunityId)}/participant`, {
+    method: 'PUT', body: JSON.stringify(body),
+  }),
+  observeCrmEducationPayment: (body: { opportunity_id: string; note: string }) =>
+    request<{ observed: boolean }>('/api/crm-educacion/payments/observe', {
+      method: 'POST', body: JSON.stringify(body),
+    }),
   getCrmEducationCommercialAuthority: () =>
     request<{
       authority: 'wa' | 'one'; messaging: string; note: string;
@@ -1115,7 +1195,8 @@ export const api = {
     cycleState?: 'open' | 'closed';
     system?: 'one' | 'wa';
     origin?: 'whatsapp' | 'prospectia' | 'web' | 'meta' | 'tiktok' | 'anura' | 'manual';
-    interaction?: 'whatsapp' | 'prospectia' | 'anura' | 'manual';
+    interaction?: 'whatsapp' | 'prospectia' | 'anura' | 'manual' | 'none';
+    source?: string; medium?: string; campaign?: string;
   }) => {
     const qs = new URLSearchParams();
     if (params?.categoria) qs.set('categoria', params.categoria);
@@ -1131,7 +1212,7 @@ export const api = {
     if (params?.system) qs.set('system', params.system);
     if (params?.origin) qs.set('origin', params.origin);
     if (params?.interaction) qs.set('interaction', params.interaction);
-    for (const key of ['bucket', 'stage', 'course', 'sede', 'sort', 'order', 'from', 'to'] as const) {
+    for (const key of ['bucket', 'stage', 'course', 'sede', 'sort', 'order', 'from', 'to', 'source', 'medium', 'campaign'] as const) {
       if (params?.[key]) qs.set(key, params[key]!);
     }
     return request<{
@@ -1148,6 +1229,7 @@ export const api = {
         last_contact_at?: string | null;
         /** El chat de mali-whatsapp tiene mensajes sin leer. */
         unread?: boolean;
+        captacion?: CrmCaptacion | null;
         person: {
           id: string; name: string | null; last_name: string | null;
           phone: string | null; email: string | null;
@@ -1160,7 +1242,12 @@ export const api = {
     }>(`/api/crm-educacion/queue?${qs}`);
   },
   getCrmEducationQueueFilterOptions: () =>
-    request<{ courses: string[]; sedes: string[] }>('/api/crm-educacion/queue/filter-options'),
+    request<{ courses: string[]; sedes: string[]; campaigns?: string[] }>('/api/crm-educacion/queue/filter-options'),
+  getCrmCaptacionCatalog: () => request<{
+    sources: Array<{ slug: string; label: string; active: boolean }>;
+    mediums: Array<{ slug: string; label: string }>;
+    systems: Array<{ slug: string; label: string }>;
+  }>('/api/crm-educacion/captacion/catalog'),
   lookupCrmEducationLead: (phone: string) => request<{
     person: { id: string; name: string | null; last_name: string | null; phone: string | null } | null;
     cycles: Array<{ id: string; course: string | null; sede: string | null; category: string; stage_slug: string; advisor_email: string | null }>;
@@ -1168,6 +1255,7 @@ export const api = {
   addCrmEducationLead: (body: {
     phone: string; name?: string; last_name?: string; email?: string; category: 'ca' | 'ep' | 'general';
     course?: string; sede?: string; channel: 'llamada' | 'mali_whatsapp' | 'prospectia' | 'manual';
+    source?: string;
   }) => request<{ action: 'touch' | 'new_cycle' | 'new_lead'; opportunity_id: string }>('/api/crm-educacion/leads/add', {
     method: 'POST', body: JSON.stringify(body),
   }),
@@ -1183,6 +1271,9 @@ export const api = {
       whatsapp_url?: string | null; prospectia_url?: string | null; prospectia_last_at?: string | null;
       whatsapp_history_unavailable?: boolean;
       whatsapp_chats?: Array<{ id: number; date: string; count: number; url: string | null }>;
+      captacion?: CrmCaptacion | null;
+      arrivals?: Array<{ id: string; date: string; source: string | null; medium: string | null; campaign: string | null; detail: string | null; system: string | null; external_id: string }>;
+      conversations?: Array<{ id: string; channel: string; system: string; external_id: string; date: string }>;
       stage_history?: Array<{ id: string; date: string; previous: string; next: string; actor: string; actor_name?: string | null; system?: string; note: string | null }>;
       id: string;
       commercial_authority: 'one' | 'wa';
@@ -1192,8 +1283,9 @@ export const api = {
       observation?: { text: string; actor: string | null; date: string; remind_at?: string | null } | null;
       advisor_email: string | null; next_action_owner_email: string | null;
       next_action_type: string | null; next_action_at: string | null;
-      person: { name: string | null; last_name: string | null; phone: string | null };
-      beneficiary: { name: string | null; last_name: string | null } | null;
+      person: CrmEducationSalePerson;
+      beneficiary: CrmEducationSalePerson | null;
+      missing_fields?: string[];
       interest_course: string | null; interest_sede: string | null;
       sale: {
         payment_status: string; balance: number; status?: string; amount_agreed?: number;
@@ -1217,12 +1309,12 @@ export const api = {
     method: 'POST', body: JSON.stringify(body),
   }),
   reportCrmEducationPayment: (id: string, body: {
-    transaction_code: string;
-    amount_agreed?: number;
-    modality?: 'pago_unico' | 'cuotas';
-    first_installment_amount?: number;
+    transaction_code?: string;
+    amount_agreed: number;
+    without_treasury_method?: CrmEducationPaymentMethod;
+    note?: string;
     item_label?: string;
-  }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/report-payment`, {
+  }) => request<CrmEducationReportedPayment>(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/report-payment`, {
     method: 'POST', body: JSON.stringify(body),
   }),
   listCrmEducationAdvisorPending: () =>
@@ -1238,7 +1330,7 @@ export const api = {
     channel: 'manual' | 'widget' | 'anura';
     category: 'ca' | 'ep' | 'general';
     name?: string; last_name?: string; phone?: string; email?: string;
-    interest_course?: string; advisor_email?: string; source_label?: string; stage_slug?: string;
+    interest_course?: string; advisor_email?: string; source_label?: string;
   }) => request('/api/crm-educacion/opportunities', {
     method: 'POST', body: JSON.stringify(body),
   }),
@@ -1324,6 +1416,8 @@ export const api = {
   getMe: () => request<AuthUser>('/api/auth/me'),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   googleLoginUrl: () => '/api/auth/google',
+  /** Solo responde en local (LOCAL_DEV_AUTH=1); fuera de local da 404. */
+  devLoginUsers: () => request<{ email: string; name: string }[]>('/api/auth/dev-users'),
   updateAccentTheme: (accentTheme: string) =>
     request<AuthUser>('/api/auth/me/accent-theme', {
       method: 'PUT',
@@ -1420,6 +1514,8 @@ export const api = {
       catalogCursoId?: string | null;
       catalogProgramaId?: string | null;
       catalogSedeId?: string | null;
+      leadSourceSlug?: string | null;
+      leadCampaign?: string | null;
     },
   ) =>
     request<import('@mali-one/shared').ShortLinkDto>('/api/links/whatsapp', {
@@ -1432,6 +1528,7 @@ export const api = {
       cursos: Array<{ id: string; nombre: string }>;
       programas: Array<{ id: string; nombre: string }>;
       sedes: Array<{ id: string; nombre: string }>;
+      fuentes: Array<{ id: string; nombre: string }>;
     }>('/api/links/whatsapp-catalog-options'),
 
   listEducacionCatalogAreas: () => request<EducacionAreaDto[]>('/api/educacion-catalog/areas'),
@@ -2953,4 +3050,9 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(config),
     }),
+};
+
+/** Captación de un ciclo en CRM Educación: primera llegada. */
+export type CrmCaptacion = {
+  source: string; medium: string | null; campaign: string | null; detail: string | null; system: string | null; at: string | null;
 };

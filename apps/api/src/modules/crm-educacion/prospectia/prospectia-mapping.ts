@@ -1,5 +1,20 @@
 import { educacionStageFromLabel } from '../educacion-stages';
-import { PROSPECTIA_STAGE_ATTRIBUTE } from './prospectia-client.service';
+import { PROSPECTIA_STAGE_ATTRIBUTE, type ProspectiaContact } from './prospectia-client.service';
+
+/** BSUID de WhatsApp: país + punto + alfanumérico (PE.123…). Un teléfono o un UUID de widget no calzan. */
+const BSUID = /^[A-Z]{2}\.[A-Za-z0-9]+$/;
+
+/** BSUID del contacto: campo directo si existe; si no, el source_id de su bandeja de WhatsApp. */
+export function prospectiaWhatsappUserId(contact: Pick<ProspectiaContact, 'whatsapp_user_id' | 'contact_inboxes'>): string | null {
+  const direct = contact.whatsapp_user_id?.trim();
+  if (direct) return direct;
+  for (const row of contact.contact_inboxes ?? []) {
+    const channel = row.inbox?.channel_type ?? '';
+    const sourceId = row.source_id?.trim() ?? '';
+    if ((!channel || /whatsapp/i.test(channel)) && BSUID.test(sourceId)) return sourceId;
+  }
+  return null;
+}
 
 /**
  * Mapeo Prospectia → CRM Educación ONE.
@@ -28,6 +43,8 @@ export const PROSPECTIA_LABELS = [
 
 export type ProspectiaLabel = (typeof PROSPECTIA_LABELS)[number];
 
+const PAYMENT_STAGES = new Set(['pago_reportado', 'venta_exitosa']);
+
 /** Prioridad al elegir etiqueta “estado” (mayor = más fuerte). */
 const LABEL_PRIORITY: Record<string, number> = {
   venta_exitosa_arte: 100,
@@ -47,45 +64,6 @@ const LABEL_PRIORITY: Record<string, number> = {
   no_contesta: 40,
   sin_respuesta: 40,
 };
-
-/**
- * Etiqueta Prospectia → etapa CRM Educación (catálogo acuerdos).
- * «venta_exitosa_*» histórica suele indicar solo comprobante enviado → Pago reportado
- * (ciclo abierto + paymentReviewPending). «alumno_matriculado» sí implica confirmación.
- * Si la conversación ya tiene `mali_one_stage` (lista «Estados CRM»), esa etapa manda.
- */
-const LABEL_TO_STAGE: Record<string, string> = {
-  venta_exitosa_arte: 'pago_reportado',
-  venta_exitosa_ep: 'pago_reportado',
-  alumno_matriculado: 'venta_exitosa',
-  sql_cursos_de_arte: 'evaluando',
-  sql_ep: 'evaluando',
-  sql_experiencias: 'evaluando',
-  agendamiento: 'contactado',
-  mql_cursos_de_arte: 'por_contactar',
-  mql_ep: 'por_contactar',
-  mql_experiencias: 'por_contactar',
-  no_contesta: 'contactado',
-  sin_respuesta: 'sin_respuesta',
-  no_vent_cliente: 'no_interesado',
-  no_vent_horario: 'no_interesado',
-  no_vent_sede: 'no_interesado',
-  obj_precio: 'evaluando',
-  contactado: 'contactado',
-  evaluando: 'evaluando',
-  promesa: 'promesa_de_compra',
-  perdido: 'inactividad',
-};
-
-/** Etiquetas Prospectia que solo acreditan comprobante enviado (no Caja). */
-export const PROSPECTIA_PAYMENT_REPORTED_LABELS = new Set([
-  'venta_exitosa_arte',
-  'venta_exitosa_ep',
-]);
-
-export function isProspectiaPaymentReportedOnly(label?: string | null): boolean {
-  return PROSPECTIA_PAYMENT_REPORTED_LABELS.has(String(label ?? '').trim().toLowerCase());
-}
 
 /** Custom attrs Chatwoot/Prospectia de anuncio Meta (CTWA). UI: ID/URL/Título/Cuerpo del anuncio Meta. */
 export const PROSPECTIA_META_CTWA_KEYS = [
@@ -130,8 +108,6 @@ export type ProspectiaEnrichment = {
   category: 'ca' | 'ep' | 'general';
   stageSlug: string;
   prospectiaStatus: string | null;
-  /** True si la etiqueta histórica solo indica comprobante (Pago reportado). */
-  paymentReportedOnly: boolean;
   interestCourse: string | null;
   leadScore: number | null;
   advisorEmail: string | null;
@@ -226,9 +202,10 @@ export function enrichFromProspectiaConversation(input: {
 }): ProspectiaEnrichment {
   const labels = (input.labels ?? []).map((l) => String(l).trim()).filter(Boolean);
   const prospectiaStatus = pickPrimaryLabel(labels);
-  const stageSlug = educacionStageFromLabel(input.customAttributes?.[PROSPECTIA_STAGE_ATTRIBUTE])
-    ?? (prospectiaStatus ? LABEL_TO_STAGE[prospectiaStatus] : null)
-    ?? 'por_contactar';
+  // La etapa sale solo del atributo «Estados CRM», nunca de etiquetas.
+  // Pago reportado y Venta exitosa no llegan de Prospectia: los ponen el reporte del pago y Caja.
+  const fromAttribute = educacionStageFromLabel(input.customAttributes?.[PROSPECTIA_STAGE_ATTRIBUTE]);
+  const stageSlug = fromAttribute && !PAYMENT_STAGES.has(fromAttribute) ? fromAttribute : 'por_contactar';
   const inbox = resolveProspectiaInbox(input.inboxId);
   const category = categoryFromProspectia({
     labels,
@@ -256,7 +233,6 @@ export function enrichFromProspectiaConversation(input: {
     category,
     stageSlug,
     prospectiaStatus,
-    paymentReportedOnly: stageSlug === 'pago_reportado',
     interestCourse,
     leadScore,
     advisorEmail: advisorEmail && advisorEmail.includes('@') ? advisorEmail : null,

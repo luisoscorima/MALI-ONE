@@ -4,10 +4,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { EDUCACION_CLOSE_REASONS, isOpenEducacionStage, normalizeEducacionStage } from '../educacion-stages';
+import { matchPersonBySignals, resolvePersonBySignals } from '../educacion-person-identity';
+import { EducacionCaptacionService } from '../educacion-captacion.service';
 
 function enrichmentOf(payload: unknown): {
   fromMeta?: boolean;
@@ -88,7 +91,10 @@ export type OpportunityListItem = {
 
 @Injectable()
 export class EducacionOpportunityService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly captacion?: EducacionCaptacionService,
+  ) {}
 
   async list(params: {
     categoria?: string;
@@ -168,6 +174,9 @@ export class EducacionOpportunityService {
     waContactId?: number;
     phone?: string;
     email?: string;
+    waUserId?: string;
+    waUsername?: string;
+    documentId?: string;
     category?: string;
     markInbound?: boolean;
   }) {
@@ -191,18 +200,22 @@ export class EducacionOpportunityService {
         }
         return { linked: true, reason: null, opportunity: this.toListItem(row) };
       }
-      const identities: Prisma.EducacionPersonWhereInput[] = [];
-      const digits = String(input.phone ?? '').replace(/\D/g, '');
-      const email = String(input.email ?? '').trim().toLowerCase();
-      if (digits) identities.push({ phone: { in: [digits, `+${digits}`] } });
-      if (email) identities.push({ email });
-      if (!identities.length) return unmatched('missing_identity');
+      const signals = {
+        waContactId: input.waContactId, waUserId: input.waUserId, waUsername: input.waUsername,
+        phone: input.phone, email: input.email, documentId: input.documentId,
+      };
+      if (!Object.values(signals).some((value) => value != null && String(value).trim())) {
+        return unmatched('missing_identity');
+      }
+      const match = await matchPersonBySignals(tx, signals);
+      if (!match.personId) return unmatched('not_found');
+      if (match.ambiguous) return unmatched('ambiguous_match');
       const candidates = await tx.educacionOpportunity.findMany({
         where: {
           closedAt: null, waCycleId: null,
           channel: { in: ['prospectia', 'manual', 'widget', 'anura'] },
           ...(input.category ? { category: input.category } : {}),
-          person: { OR: identities },
+          personId: match.personId,
         },
         include: { person: true }, take: 2,
       });
@@ -322,6 +335,40 @@ export class EducacionOpportunityService {
   }
 
   /** Alta nativa ONE (manual/widget). Escritor = one. */
+  /** Ficha de la persona (contacto o participante): datos que Caja necesita para boletear. */
+  async patchPerson(id: string, input: {
+    name?: string; lastName?: string; email?: string | null; documentId?: string | null;
+    birthDate?: string | null; district?: string | null;
+  }) {
+    const person = await this.prisma.educacionPerson.findUnique({ where: { id }, select: { id: true } });
+    if (!person) throw new NotFoundException('Persona no encontrada');
+    const text = (value?: string | null) => (value === undefined ? undefined : value?.trim() || null);
+    let birthDate: Date | null | undefined;
+    if (input.birthDate !== undefined) {
+      birthDate = input.birthDate ? new Date(`${input.birthDate.slice(0, 10)}T00:00:00Z`) : null;
+      const year = birthDate?.getUTCFullYear();
+      if (birthDate && (Number.isNaN(year) || year! < 1900 || birthDate > new Date())) {
+        throw new BadRequestException('Fecha de nacimiento inválida');
+      }
+    }
+    const updated = await this.prisma.educacionPerson.update({
+      where: { id },
+      data: {
+        name: text(input.name) ?? undefined,
+        lastName: text(input.lastName) ?? undefined,
+        email: text(input.email)?.toLowerCase() ?? (input.email === undefined ? undefined : null),
+        documentId: text(input.documentId)?.toUpperCase() ?? (input.documentId === undefined ? undefined : null),
+        birthDate,
+        district: text(input.district),
+      },
+    });
+    return {
+      id: updated.id, name: updated.name, last_name: updated.lastName, email: updated.email,
+      document_id: updated.documentId, birth_date: updated.birthDate?.toISOString().slice(0, 10) ?? null,
+      district: updated.district,
+    };
+  }
+
   async createNative(input: {
     channel: 'manual' | 'widget' | 'anura';
     category: 'ca' | 'ep' | 'general';
@@ -332,7 +379,6 @@ export class EducacionOpportunityService {
     interestCourse?: string;
     advisorEmail?: string;
     sourceLabel?: string;
-    stageSlug?: string;
     waCycleId?: number;
     waContactId?: number;
   }) {
@@ -342,49 +388,16 @@ export class EducacionOpportunityService {
       throw new BadRequestException('Indica teléfono o email');
     }
     const externalId = `${input.channel}:${phone || email}:${Date.now()}`;
-    let person = phone
-      ? await this.prisma.educacionPerson.findFirst({
-          where: { phone: { in: [...new Set([phone, phone.replace(/^\+/, ''), `+${phone.replace(/\D/g, '')}`])] } },
-        })
-      : null;
-    if (!person && email) {
-      person = await this.prisma.educacionPerson.findFirst({ where: { email } });
-    }
-    if (!person) {
-      person = await this.prisma.educacionPerson.create({
-        data: {
-          phone,
-          email,
-          name: input.name?.trim() || null,
-          lastName: input.lastName?.trim() || null,
-          waContactId: input.waContactId ?? null,
-          phones: phone ? ([phone] as Prisma.InputJsonValue) : Prisma.JsonNull,
-        },
-      });
-    } else {
-      const phones = Array.isArray(person.phones)
-        ? person.phones.map((item) => String(item)).filter(Boolean)
-        : [];
-      if (phone && !phones.includes(phone)) phones.push(phone);
-      person = await this.prisma.educacionPerson.update({
-        where: { id: person.id },
-        data: {
-          name: input.name?.trim() || person.name,
-          lastName: input.lastName?.trim() || person.lastName,
-          email: email || person.email,
-          phone: phone || person.phone,
-          waContactId: input.waContactId ?? person.waContactId,
-          phones: phones.length ? (phones as Prisma.InputJsonValue) : Prisma.JsonNull,
-        },
-      });
-    }
+    const { personId } = await this.prisma.$transaction((tx) => resolvePersonBySignals(tx, {
+      phone, email, name: input.name, lastName: input.lastName, waContactId: input.waContactId,
+    }, { channel: input.channel, externalId }));
     const created = await this.prisma.educacionOpportunity.create({
       data: {
-        personId: person.id,
+        personId,
         channel: input.channel,
         externalId,
         category: input.category,
-        stageSlug: input.stageSlug?.trim() || 'por_contactar',
+        stageSlug: 'por_contactar',
         commercialAuthority: 'one',
         advisorEmail: input.advisorEmail?.trim() || null,
         interestCourse: input.interestCourse?.trim() || null,
@@ -396,6 +409,7 @@ export class EducacionOpportunityService {
       },
       include: { person: true },
     });
+    await this.captacion?.fillOne(created.id).catch(() => undefined);
     return this.toListItem(created);
   }
 

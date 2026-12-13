@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { AppModule, UserRole } from '@prisma/client';
-import { ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtStrategy } from '../auth-google/jwt.strategy';
 import type { PrismaService } from '../../core/prisma/prisma.service';
 import {
-  isEducacionCaja,
+  EDUCACION_ROLES_ACTIVE,
+  hasEducacionCoordinatorRole,
   isEducacionCoordinator,
   type EducacionAuthUser,
 } from './educacion-access';
@@ -19,25 +19,23 @@ function user(partial: Partial<EducacionAuthUser> & { email: string }): Educacio
   } as EducacionAuthUser;
 }
 
-describe('educacion-access · Caja y coordinador', () => {
-  it('asesor común no es Caja ni coordinador', () => {
+describe('educacion-access · coordinador', () => {
+  it('sin roles activos, todo usuario del CRM hace lo del coordinador', () => {
     const asesor = user({
       email: 'asesor@mali.pe',
       moduleAccess: [{ module: AppModule.crm_educacion }],
     });
-    assert.equal(isEducacionCaja(asesor), false);
-    assert.equal(isEducacionCoordinator(asesor), false);
+    assert.equal(EDUCACION_ROLES_ACTIVE, false);
+    assert.equal(isEducacionCoordinator(asesor), true);
   });
 
-  it('usuario con módulo treasury es Caja', () => {
-    const caja = user({
-      email: 'caja@mali.pe',
-      moduleAccess: [
-        { module: AppModule.crm_educacion },
-        { module: AppModule.treasury },
-      ],
+  it('con roles activos, el asesor común no es coordinador', () => {
+    const asesor = user({
+      email: 'asesor@mali.pe',
+      moduleAccess: [{ module: AppModule.crm_educacion }],
     });
-    assert.equal(isEducacionCaja(caja), true);
+    assert.equal(isEducacionCoordinator(asesor, true), false);
+    assert.equal(hasEducacionCoordinatorRole(asesor), false);
   });
 
   it('resuelve coordinación desde los permisos persistidos al validar la sesión', async () => {
@@ -57,36 +55,14 @@ describe('educacion-access · Caja y coordinador', () => {
     const payload = { sub: 'coord', email: coord.email, role: UserRole.operator };
     const authenticated = await strategy.validate(payload);
     assert.ok(authenticated);
-    assert.equal(isEducacionCoordinator(authenticated), true);
-    assert.equal(isEducacionCaja(authenticated), false);
+    assert.equal(isEducacionCoordinator(authenticated, true), true);
 
     coord.googleId = 'local-dev:coord@mali.pe';
     assert.equal(await strategy.validate(payload), null);
-  });
-});
 
-describe('confirm-caja · gate en controller (simulado)', () => {
-  it('asesor recibe 403; Caja pasa el gate', () => {
-    const asesor = user({
-      email: 'asesor@mali.pe',
-      moduleAccess: [{ module: AppModule.crm_educacion }],
-    });
-    const caja = user({
-      email: 'caja@mali.pe',
-      moduleAccess: [
-        { module: AppModule.crm_educacion },
-        { module: AppModule.treasury },
-      ],
-    });
-
-    const gate = (u: EducacionAuthUser) => {
-      if (!isEducacionCaja(u)) {
-        throw new ForbiddenException('Solo Caja puede confirmar el pago');
-      }
-      return true;
-    };
-
-    assert.throws(() => gate(asesor), ForbiddenException);
-    assert.equal(gate(caja), true);
+    const local = new JwtStrategy(new ConfigService({ JWT_SECRET: 'test-only', LOCAL_DEV_AUTH: '1', NODE_ENV: 'development' }), prisma);
+    assert.ok(await local.validate(payload));
+    const prod = new JwtStrategy(new ConfigService({ JWT_SECRET: 'test-only', LOCAL_DEV_AUTH: '1', NODE_ENV: 'production' }), prisma);
+    assert.equal(await prod.validate(payload), null);
   });
 });

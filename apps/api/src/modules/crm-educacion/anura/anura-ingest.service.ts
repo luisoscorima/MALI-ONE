@@ -3,6 +3,7 @@ import { PrismaService } from '../../../core/prisma/prisma.service';
 import { WhatsappCrmClientService } from '../../crm/whatsapp-crm-client.service';
 import { recordReply, recordTouch } from '../educacion-touch';
 import { AnuraClientService, type AnuraCdr } from './anura-client.service';
+import { findPersonIdsByPhone } from '../educacion-person-phone';
 
 function digits(raw: string | null | undefined): string {
   return String(raw ?? '').replace(/\D/g, '');
@@ -726,12 +727,7 @@ export class AnuraIngestService {
     waContactId: number | null;
     opportunityId: string | null;
   } | null> {
-    const variants = [
-      phoneDigits,
-      `+${phoneDigits}`,
-      phoneDigits.startsWith('51') ? phoneDigits.slice(2) : `51${phoneDigits}`,
-      phoneDigits.startsWith('51') ? `+${phoneDigits}` : `+51${phoneDigits}`,
-    ];
+    const [personId] = await findPersonIdsByPhone(this.prisma, phoneDigits, 1);
     const personInclude = {
       opportunitiesAsContact: {
         where: { closedAt: null },
@@ -739,20 +735,9 @@ export class AnuraIngestService {
         take: 1,
       },
     };
-    let person = await this.prisma.educacionPerson.findFirst({
-      where: { phone: { in: variants } },
-      include: personInclude,
-    });
-    if (!person) {
-      person = await this.prisma.educacionPerson.findFirst({
-        where: {
-          OR: variants.map((value) => ({
-            phones: { array_contains: value },
-          })),
-        },
-        include: personInclude,
-      });
-    }
+    const person = personId
+      ? await this.prisma.educacionPerson.findUnique({ where: { id: personId }, include: personInclude })
+      : null;
     const opportunity = person?.opportunitiesAsContact[0] ?? null;
     if (opportunity) {
       return {

@@ -108,6 +108,14 @@ export class AuthService {
     };
   }
 
+  findUserByEmail(email: string) {
+    return this.prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  }
+
+  listUsersForDevLogin() {
+    return this.prisma.user.findMany({ select: { email: true, name: true }, orderBy: { email: 'asc' } });
+  }
+
   async getMe(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },

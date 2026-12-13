@@ -125,25 +125,25 @@ model MercadoPagoPayment {
 }
 
 model TreasuryTarget {
-  id              String                @id @default(cuid())
-  sourceId        String
-  source          TreasurySource        @relation(fields: [sourceId], references: [id], onDelete: Restrict)
-  kind            TreasuryTargetKind
+  id             String                @id @default(cuid())
+  sourceId       String
+  source         TreasurySource        @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  kind           TreasuryTargetKind
   /// MALI ONE alias shown in UI and filters.
-  name            String                @db.VarChar(120)
+  name           String                @db.VarChar(120)
   /// External portal code (Niubiz merchant id, bank account number). Immutable after create.
-  reference       String                @db.VarChar(64)
+  reference      String                @db.VarChar(64)
   /// Name as shown in the portal (e.g. CURSOSDELMALI).
-  externalName    String?               @db.VarChar(200)
+  externalName   String?               @db.VarChar(200)
   /// Required for bank_account; null for merchant (currency lives on each payment).
-  currency        TreasuryCurrency?
-  active          Boolean               @default(true)
+  currency       TreasuryCurrency?
+  active         Boolean               @default(true)
   /// Niubiz only: at most one target per source feeds the PagoEfectivo CIP tab.
-  paycashEnabled  Boolean               @default(false)
-  createdAt       DateTime              @default(now())
-  updatedAt       DateTime              @updatedAt
-  payments        TreasuryPayment[]
-  accessGrants    TreasuryAccessGrant[]
+  paycashEnabled Boolean               @default(false)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  payments       TreasuryPayment[]
+  accessGrants   TreasuryAccessGrant[]
 
   @@unique([sourceId, reference])
   @@index([sourceId, active])
@@ -419,6 +419,9 @@ model ShortLink {
   catalogPrograma   EducacionCatalogPrograma? @relation(fields: [catalogProgramaId], references: [id], onDelete: SetNull)
   catalogSedeId     String?
   catalogSede       EducacionCatalogSede?     @relation(fields: [catalogSedeId], references: [id], onDelete: SetNull)
+  /// Fuente de los leads que llegan por este enlace (EducacionLeadSource.slug)
+  leadSourceSlug    String?
+  leadCampaign      String?
 
   @@index([createdById])
   @@index([createdById, archivedAt])
@@ -695,32 +698,32 @@ model PamPaymentMethod {
 
 model PamRegistration {
   /// Ledger de pago/membresía (MP, welcome, expiry). La persona vive en WhatsApp CRM.
-  id               String         @id @default(cuid())
-  createdAt        DateTime       @default(now())
-  nombres          String
-  apellidos        String
-  dni              String
-  celular          String
-  correo           String
-  direccion        String?
-  ciudad           String?
-  distrito         String?
-  genero           String?
-  fechaNacimiento  String?
-  comoTeEnteraste  String?
-  plan             String
-  frecuencia       String
-  checkoutUrl      String?
+  id                       String         @id @default(cuid())
+  createdAt                DateTime       @default(now())
+  nombres                  String
+  apellidos                String
+  dni                      String
+  celular                  String
+  correo                   String
+  direccion                String?
+  ciudad                   String?
+  distrito                 String?
+  genero                   String?
+  fechaNacimiento          String?
+  comoTeEnteraste          String?
+  plan                     String
+  frecuencia               String
+  checkoutUrl              String?
   /// Slug de PamPaymentMethod (default mercado_pago en widget).
-  paymentMethod    String         @default("mercado_pago")
-  aceptaPrivacidad Boolean
-  mpStatus         PamMpStatus?
-  welcomeEmail     PamEmailStatus @default(PENDIENTE)
+  paymentMethod            String         @default("mercado_pago")
+  aceptaPrivacidad         Boolean
+  mpStatus                 PamMpStatus?
+  welcomeEmail             PamEmailStatus @default(PENDIENTE)
   welcomeEmailMessageId    String?
   welcomeWhatsappMessageId String?
   welcomeWhatsappFailed    Boolean        @default(false)
-  expiryNotice     PamEmailStatus @default(PENDIENTE)
-  expiryDate       DateTime?
+  expiryNotice             PamEmailStatus @default(PENDIENTE)
+  expiryDate               DateTime?
 
   @@index([correo])
   @@index([mpStatus])
@@ -774,27 +777,31 @@ model EducacionLead {
 
 /// Persona comercial nativa ONE (piloto Prospectia / cutover parcial).
 model EducacionPerson {
-  id            String   @id @default(cuid())
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                         String                       @id @default(cuid())
+  createdAt                  DateTime                     @default(now())
+  updatedAt                  DateTime                     @updatedAt
   /// Teléfono principal E.164 (+51…)
-  phone         String?
+  phone                      String?
   /// Teléfonos adicionales E.164 (JSON string[])
-  phones        Json?
-  email         String?
-  name          String?
-  lastName      String?
+  phones                     Json?
+  email                      String?
+  name                       String?
+  lastName                   String?
   /// Documento de identidad (cuando se conozca)
-  documentId    String?
-  waContactId   Int?
+  documentId                 String?
+  birthDate                  DateTime?                    @db.Date
+  district                   String?
+  waContactId                Int?
   /// Contact id Prospectia/Chatwoot (si aplica)
-  prospectiaContactId String?
+  prospectiaContactId        String?
+  /// Familia: agrupa a papá, mamá e hijos aunque escriban desde números distintos (mismo id = misma familia).
+  familyId                   String?
   /// meta | tiktok | wa | anura | … → external id
-  channelRefs   EducacionPersonChannelRef[]
+  channelRefs                EducacionPersonChannelRef[]
   /// Ciclos donde esta persona es el contacto (cliente)
-  opportunitiesAsContact     EducacionOpportunity[] @relation("OpportunityContact")
+  opportunitiesAsContact     EducacionOpportunity[]       @relation("OpportunityContact")
   /// Ciclos donde esta persona es el beneficiario (alumno)
-  opportunitiesAsBeneficiary EducacionOpportunity[] @relation("OpportunityBeneficiary")
+  opportunitiesAsBeneficiary EducacionOpportunity[]       @relation("OpportunityBeneficiary")
   ambiguousMatches           EducacionPersonMatchReview[]
 
   @@index([phone])
@@ -802,12 +809,30 @@ model EducacionPerson {
   @@index([documentId])
   @@index([waContactId])
   @@index([prospectiaContactId])
+  @@index([familyId])
+}
+
+/// Quién unió o separó a una persona de una familia, y por qué (participante, DNI o manual).
+model EducacionFamilyChange {
+  id           String   @id @default(cuid())
+  createdAt    DateTime @default(now())
+  familyId     String
+  personId     String
+  /// join | leave
+  action       String
+  /// participante | manual
+  source       String
+  fromFamilyId String?
+  actorEmail   String?
+
+  @@index([familyId, createdAt])
+  @@index([personId])
 }
 
 /// Referencia estable de canal → persona (reintentos / sync no duplican ficha).
 model EducacionPersonChannelRef {
-  id         String   @id @default(cuid())
-  createdAt  DateTime @default(now())
+  id         String          @id @default(cuid())
+  createdAt  DateTime        @default(now())
   personId   String
   person     EducacionPerson @relation(fields: [personId], references: [id], onDelete: Cascade)
   /// widget | meta | tiktok | prospectia | wa | anura | web
@@ -821,19 +846,19 @@ model EducacionPersonChannelRef {
 
 /// Coincidencia dudosa (teléfono compartido, etc.) pendiente de revisión humana.
 model EducacionPersonMatchReview {
-  id              String   @id @default(cuid())
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  id                String           @id @default(cuid())
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
   candidatePersonId String?
-  candidatePerson EducacionPerson? @relation(fields: [candidatePersonId], references: [id], onDelete: SetNull)
-  phone           String?
-  email           String?
-  reason          String
-  payload         Json?
+  candidatePerson   EducacionPerson? @relation(fields: [candidatePersonId], references: [id], onDelete: SetNull)
+  phone             String?
+  email             String?
+  reason            String
+  payload           Json?
   /// pending | linked | dismissed
-  status          String   @default("pending")
-  resolvedAt      DateTime?
-  resolvedByEmail String?
+  status            String           @default("pending")
+  resolvedAt        DateTime?
+  resolvedByEmail   String?
 
   @@index([status, createdAt])
   @@index([phone])
@@ -841,8 +866,8 @@ model EducacionPersonMatchReview {
 
 /// Captación idempotente (formulario / leadgen). Un externalId → un pendiente.
 model EducacionCapture {
-  id            String   @id @default(cuid())
-  createdAt     DateTime @default(now())
+  id            String                @id @default(cuid())
+  createdAt     DateTime              @default(now())
   /// widget | meta | tiktok | web | prospectia
   sourceChannel String
   /// ID estable del origen (lead.id widget, leadgen_id Meta, etc.)
@@ -852,6 +877,16 @@ model EducacionCapture {
   opportunity   EducacionOpportunity? @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
   payload       Json?
   sourceLabel   String?
+  /// Recibido por: mali_whatsapp | prospectia | anura | one
+  system        String?
+  /// Fuente (EducacionLeadSource.slug)
+  sourceSlug    String?
+  /// formulario | boton_whatsapp | enlace_one | mensaje_directo | llamada | registro_asesor | importacion
+  medium        String?
+  campaign      String?
+  /// Detalle tal como llegó (sin agrupar)
+  detail        String?
+  arrivedAt     DateTime?
 
   @@unique([sourceChannel, externalId])
   @@index([opportunityId])
@@ -860,89 +895,100 @@ model EducacionCapture {
 
 /// Oportunidad comercial nativa ONE. Canal prospectia = maestro ONE (piloto).
 model EducacionOpportunity {
-  id                String   @id @default(cuid())
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                       String                        @id @default(cuid())
+  createdAt                DateTime                      @default(now())
+  updatedAt                DateTime                      @updatedAt
   /// Contacto / cliente (con quien habla el asesor)
-  personId          String
-  person            EducacionPerson @relation("OpportunityContact", fields: [personId], references: [id], onDelete: Cascade)
+  personId                 String
+  person                   EducacionPerson               @relation("OpportunityContact", fields: [personId], references: [id], onDelete: Cascade)
   /// Beneficiario / alumno (puede ser la misma persona o distinta)
-  beneficiaryPersonId String?
-  beneficiary         EducacionPerson? @relation("OpportunityBeneficiary", fields: [beneficiaryPersonId], references: [id], onDelete: SetNull)
+  beneficiaryPersonId      String?
+  beneficiary              EducacionPerson?              @relation("OpportunityBeneficiary", fields: [beneficiaryPersonId], references: [id], onDelete: SetNull)
   /// prospectia | manual | widget | anura | wa_mirror | meta | tiktok | (futuros)
-  channel           String
+  channel                  String
   /// ID estable en sistema origen (Prospectia contact id, manual:cuid, etc.)
-  externalId        String
+  externalId               String
   /// ca | ep | general
-  category          String   @default("general")
-  stageSlug         String   @default("por_contactar")
+  category                 String                        @default("general")
+  stageSlug                String                        @default("por_contactar")
   /// Contexto transitorio consumido por el trigger al registrar un cambio de etapa.
-  stageChangeActor String?
-  stageChangeNote  String?
+  stageChangeActor         String?
+  stageChangeNote          String?
   /// Sistema del cambio: mali_one | mali_whatsapp | prospectia | anura (va a externalSystem del historial).
-  stageChangeSource String?
+  stageChangeSource        String?
   /// Quién escribe etapa/ciclo: one | wa (un solo escritor; sin dual-write)
-  commercialAuthority String @default("one")
-  advisorEmail      String?
+  commercialAuthority      String                        @default("one")
+  advisorEmail             String?
   /// Etiqueta comercial Prospectia (venta_exitosa_arte, mql_ep, no_contesta…) — solo lectura UI
-  prospectiaStatus  String?
+  prospectiaStatus         String?
   /// Conversación vinculada para reflejar la etapa comercial de ONE.
   prospectiaConversationId Int?
-  prospectiaStageSync EducacionProspectiaStageSync?
-  waStageSync       EducacionWaStageSync?
+  prospectiaStageSync      EducacionProspectiaStageSync?
+  waStageSync              EducacionWaStageSync?
   /// Curso/interés (custom attr conversación o contacto)
-  interestCourse    String?
+  interestCourse           String?
   /// Sede de interés (puede quedar por definir)
-  interestSede      String?
+  interestSede             String?
   /// Opciones comparadas en el mismo ciclo: [{course?, sede?}]
-  interestOptions   Json?
+  interestOptions          Json?
   /// lead_scoring u otro score de Prospectia
-  leadScore         Int?
+  leadScore                Int?
   /// Prospectia-first: true si hay conversación Chatwoot (cualquier inbox). Independiente de mali-whatsapp.
-  cameWithInbound   Boolean  @default(false)
+  cameWithInbound          Boolean                       @default(false)
   /// Puente opcional a ciclo mali-whatsapp (binding de canal, no segundo ciclo)
-  waCycleId         Int?
-  waContactId       Int?
-  requiresReview    Boolean  @default(false)
-  lastInteractionAt DateTime?
-  closedAt          DateTime?
+  waCycleId                Int?
+  waContactId              Int?
+  requiresReview           Boolean                       @default(false)
+  lastInteractionAt        DateTime?
+  closedAt                 DateTime?
   /// venta_exitosa | no_interesado | sin_respuesta | inactividad
-  closeReason       String?
-  sourceLabel       String?
+  closeReason              String?
+  sourceLabel              String?
   /// Snapshot enriquecido: contact + conversation (labels, custom_attributes, assignee, team)
-  payload           Json?
+  payload                  Json?
   /// primer_contacto | reintento | contacto_acordado | consultar_pago | completar_ficha | otro
-  nextActionType    String?
-  nextActionAt      DateTime?
-  nextActionOwnerEmail String?
+  nextActionType           String?
+  nextActionAt             DateTime?
+  nextActionOwnerEmail     String?
   /// Inicio del plazo de 3 días de atención
-  deadlineStartedAt DateTime?
+  deadlineStartedAt        DateTime?
   /// Cuándo se asignó el asesor actual (lo fija un trigger al cambiar advisorEmail). 3 días en Por contactar → para reasignar.
-  assignedAt        DateTime?
+  assignedAt               DateTime?
   /// Contadores de intentos (día Lima YYYY-MM-DD)
-  callAttemptDay       String?
-  callAttemptsOnDay    Int      @default(0)
-  messageAttemptDay    String?
-  messageAttemptsOnDay Int      @default(0)
-  totalCallAttempts    Int      @default(0)
-  totalMessageAttempts Int      @default(0)
-  eighthAttemptAt      DateTime?
+  callAttemptDay           String?
+  callAttemptsOnDay        Int                           @default(0)
+  messageAttemptDay        String?
+  messageAttemptsOnDay     Int                           @default(0)
+  totalCallAttempts        Int                           @default(0)
+  totalMessageAttempts     Int                           @default(0)
+  eighthAttemptAt          DateTime?
   /// lead | team | caja — de quién es la próxima acción (cierre por inactividad)
-  inactivitySide       String?  @default("team")
-  paymentReportedAt    DateTime?
-  paymentReviewPending Boolean  @default(false)
+  inactivitySide           String?                       @default("team")
+  paymentReportedAt        DateTime?
+  paymentReviewPending     Boolean                       @default(false)
   /// pago_unico | cuotas
-  paymentModality      String?
-  firstInstallmentAmount Decimal? @db.Decimal(12, 2)
+  paymentModality          String?
+  firstInstallmentAmount   Decimal?                      @db.Decimal(12, 2)
   missingContactFields     Json?
   missingBeneficiaryFields Json?
-  activities        EducacionCrmActivity[]
-  sales             EducacionSale[]
-  captures          EducacionCapture[]
-  ownershipChanges  EducacionOwnershipChange[]
-  attemptLogs       EducacionAttemptLog[]
+  activities               EducacionCrmActivity[]
+  sales                    EducacionSale[]
+  captures                 EducacionCapture[]
+  ownershipChanges         EducacionOwnershipChange[]
+  attemptLogs              EducacionAttemptLog[]
+  conversations            EducacionConversation[]
+  /// Captación = copia de la primera llegada (para filtrar rápido)
+  captureSourceSlug        String?
+  captureMedium            String?
+  captureCampaign          String?
+  captureDetail            String?
+  captureSystem            String?
+  captureAt                DateTime?
 
-  @@unique([channel, externalId])
+  /// Único entre ciclos abiertos (índice parcial en SQL): un contacto puede volver con un ciclo nuevo.
+  @@index([channel, externalId])
+  @@index([captureSourceSlug])
+  @@index([captureMedium])
   @@index([waCycleId])
   @@index([waContactId])
   @@index([cameWithInbound, closedAt])
@@ -962,22 +1008,22 @@ model EducacionOpportunity {
 }
 
 model EducacionWaStageSync {
-  opportunityId String @id
+  opportunityId String               @id
   opportunity   EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
-  revision      Int @default(1)
-  attempts      Int @default(0)
-  nextAttemptAt DateTime @default(now())
+  revision      Int                  @default(1)
+  attempts      Int                  @default(0)
+  nextAttemptAt DateTime             @default(now())
   lastError     String?
 
   @@index([nextAttemptAt])
 }
 
 model EducacionProspectiaStageSync {
-  opportunityId String @id
+  opportunityId String               @id
   opportunity   EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
-  revision      Int @default(1)
-  attempts      Int @default(0)
-  nextAttemptAt DateTime @default(now())
+  revision      Int                  @default(1)
+  attempts      Int                  @default(0)
+  nextAttemptAt DateTime             @default(now())
   lastError     String?
 
   @@index([nextAttemptAt])
@@ -985,8 +1031,8 @@ model EducacionProspectiaStageSync {
 
 /// Cambio de titular (reparto, reasignación, coordinador).
 model EducacionOwnershipChange {
-  id            String   @id @default(cuid())
-  createdAt     DateTime @default(now())
+  id            String               @id @default(cuid())
+  createdAt     DateTime             @default(now())
   opportunityId String
   opportunity   EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
   fromEmail     String?
@@ -1002,8 +1048,8 @@ model EducacionOwnershipChange {
 
 /// Intento de contacto por ciclo (llamada o mensajería). Campaña general: countsTowardLimit=false.
 model EducacionAttemptLog {
-  id                String   @id @default(cuid())
-  createdAt         DateTime @default(now())
+  id                String               @id @default(cuid())
+  createdAt         DateTime             @default(now())
   opportunityId     String
   opportunity       EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
   /// call | messaging
@@ -1012,7 +1058,7 @@ model EducacionAttemptLog {
   platform          String
   /// Día Lima YYYY-MM-DD
   dayKey            String
-  countsTowardLimit Boolean  @default(true)
+  countsTowardLimit Boolean              @default(true)
   actorEmail        String?
   externalRef       String?
   notes             String?
@@ -1040,16 +1086,16 @@ model EducacionAdvisorShift {
 
 /// Presencia / conexión de asesor durante el turno.
 model EducacionAdvisorPresence {
-  id           String   @id @default(cuid())
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  advisorEmail String
+  id               String   @id @default(cuid())
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  advisorEmail     String
   /// Día Lima YYYY-MM-DD
-  dayKey       String
-  connectedAt  DateTime
-  lastSeenAt   DateTime
+  dayKey           String
+  connectedAt      DateTime
+  lastSeenAt       DateTime
   /// reserved | released | received
-  shiftShareStatus String @default("reserved")
+  shiftShareStatus String   @default("reserved")
 
   @@unique([advisorEmail, dayKey])
   @@index([dayKey, lastSeenAt])
@@ -1057,16 +1103,16 @@ model EducacionAdvisorPresence {
 
 /// Depósito Treasury pendiente de repartir entre matrículas.
 model EducacionPaymentPool {
-  id                String   @id @default(cuid())
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                String                       @id @default(cuid())
+  createdAt         DateTime                     @default(now())
+  updatedAt         DateTime                     @updatedAt
   transactionCode   String
   provider          String?
   providerPaymentId String?
-  amountTotal       Decimal  @db.Decimal(12, 2)
-  currency          String   @default("PEN")
+  amountTotal       Decimal                      @db.Decimal(12, 2)
+  currency          String                       @default("PEN")
   /// pending_distribution | partial | allocated
-  status            String   @default("pending_distribution")
+  status            String                       @default("pending_distribution")
   reportedByEmail   String?
   allocations       EducacionPaymentAllocation[]
 
@@ -1075,15 +1121,15 @@ model EducacionPaymentPool {
 }
 
 model EducacionPaymentAllocation {
-  id               String   @id @default(cuid())
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  id               String               @id @default(cuid())
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
   poolId           String
   pool             EducacionPaymentPool @relation(fields: [poolId], references: [id], onDelete: Cascade)
   saleId           String
-  sale             EducacionSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  amount           Decimal  @db.Decimal(12, 2)
-  confirmedByCaja  Boolean  @default(false)
+  sale             EducacionSale        @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  amount           Decimal              @db.Decimal(12, 2)
+  confirmedByCaja  Boolean              @default(false)
   confirmedAt      DateTime?
   confirmedByEmail String?
 
@@ -1113,25 +1159,25 @@ model EducacionProspectiaCursor {
 
 /// Actividad multicanal (llamada, email, etc.). waCycleId y/o opportunityId.
 model EducacionCrmActivity {
-  id            String   @id @default(cuid())
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id             String                @id @default(cuid())
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
   /// ID del ciclo en mali-whatsapp (education_lead_cycles.id); opcional si hay opportunityId
-  waCycleId     Int?
-  opportunityId String?
-  opportunity   EducacionOpportunity? @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
-  waContactId   Int?
-  channel       String   // call | email | whatsapp | other
-  direction     String   @default("outbound") // inbound | outbound
-  occurredAt    DateTime
-  receivedAt    DateTime @default(now())
-  actorEmail    String?
+  waCycleId      Int?
+  opportunityId  String?
+  opportunity    EducacionOpportunity? @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
+  waContactId    Int?
+  channel        String // call | email | whatsapp | other
+  direction      String                @default("outbound") // inbound | outbound
+  occurredAt     DateTime
+  receivedAt     DateTime              @default(now())
+  actorEmail     String?
   /// attempted | reached | no_answer | left_voicemail | bounced | other
-  result        String
-  notes         String?
+  result         String
+  notes          String?
   /// Payload crudo del origen (p. ej. CDR Anura completo) para armar UI sin re-fetch.
-  payload       Json?
-  externalRef   String?  // Anura CDR id, etc.
+  payload        Json?
+  externalRef    String? // Anura CDR id, etc.
   externalSystem String? // anura | manual | ses
 
   @@index([waCycleId, occurredAt])
@@ -1141,34 +1187,36 @@ model EducacionCrmActivity {
 
 /// Venta educativa (compromiso). Anclada a ciclo WA y/o oportunidad ONE.
 model EducacionSale {
-  id              String   @id @default(cuid())
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  waCycleId       Int?
-  opportunityId   String?
-  opportunity     EducacionOpportunity? @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
-  waContactId     Int?
-  advisorEmail    String?
-  currency        String   @default("PEN")
-  amountAgreed    Decimal  @db.Decimal(12, 2)
-  status          String   @default("open") // open | won | cancelled
+  id                  String                        @id @default(cuid())
+  createdAt           DateTime                      @default(now())
+  updatedAt           DateTime                      @updatedAt
+  waCycleId           Int?
+  opportunityId       String?
+  opportunity         EducacionOpportunity?         @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
+  waContactId         Int?
+  advisorEmail        String?
+  currency            String                        @default("PEN")
+  amountAgreed        Decimal                       @db.Decimal(12, 2)
+  status              String                        @default("open") // open | won | cancelled
   /// sin_verificar | parcial | pagado | revertido
-  paymentStatus   String   @default("sin_verificar")
+  paymentStatus       String                        @default("sin_verificar")
   /// pending | obs | obs_asesor | boleteado
-  billingStatus   String   @default("pending")
-  billingNote     String?
-  enrollmentRef   String?  // SIGE u otro
-  enrollmentAt    DateTime?
-  buyerName       String?
-  studentName     String?
-  payerName       String?
-  reportedTxnCode String?
-  notes           String?
+  billingStatus       String                        @default("pending")
+  billingNote         String?
+  enrollmentRef       String? // SIGE u otro
+  enrollmentAt        DateTime?
+  buyerName           String?
+  studentName         String?
+  payerName           String?
+  reportedTxnCode     String?
+  /// Medio cuando el pago se reportó sin operación en Treasury: transferencia | efectivo | credito | otro
+  reportedMethod      String?
+  notes               String?
   /// true cuando el depósito está asociado pero falta instrucción de reparto
-  distributionPending Boolean @default(false)
-  items           EducacionSaleItem[]
-  applications    EducacionPaymentApplication[]
-  allocations     EducacionPaymentAllocation[]
+  distributionPending Boolean                       @default(false)
+  items               EducacionSaleItem[]
+  applications        EducacionPaymentApplication[]
+  allocations         EducacionPaymentAllocation[]
 
   @@unique([waCycleId])
   @@unique([opportunityId])
@@ -1178,13 +1226,20 @@ model EducacionSale {
 }
 
 model EducacionSaleItem {
-  id          String        @id @default(cuid())
-  saleId      String
-  sale        EducacionSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  label       String
-  catalogRef  String?
-  amount      Decimal       @db.Decimal(12, 2)
-  quantity    Int           @default(1)
+  id         String        @id @default(cuid())
+  saleId     String
+  sale       EducacionSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  label      String
+  /// programa:<id> (Extensión Profesional) | curso:<id> (Cursos)
+  catalogRef String?
+  /// Extensión Profesional
+  version    String?
+  modality   String?
+  /// Cursos
+  schedule   String?
+  sede       String?
+  amount     Decimal       @db.Decimal(12, 2)
+  quantity   Int           @default(1)
 
   @@index([saleId])
 }
@@ -1222,6 +1277,11 @@ model EducacionPaymentApplication {
   currency          String        @default("PEN")
   validatedByEmail  String
   validatedAt       DateTime      @default(now())
+  /// N° de boleta o factura (B…/F…) emitido por Caja
+  receiptNumber     String?
+  paidAt            DateTime?
+  /// Medio cuando no hay operación de Treasury
+  method            String?
   reversedAt        DateTime?
   reversedByEmail   String?
   reverseReason     String?
@@ -1229,6 +1289,7 @@ model EducacionPaymentApplication {
   @@index([saleId])
   @@index([provider, providerPaymentId])
   @@index([transactionCode])
+  @@index([receiptNumber])
 }
 
 model ScreenCastPlaylist {
@@ -1380,32 +1441,32 @@ enum SesEventType {
 }
 
 model Newsletter {
-  id          String           @id @default(cuid())
-  slug        String           @unique
-  title       String
-  subject     String
-  htmlBody    String           @db.Text
+  id                 String           @id @default(cuid())
+  slug               String           @unique
+  title              String
+  subject            String
+  htmlBody           String           @db.Text
   /// GrapesJS project JSON for re-editing the visual design.
-  designJson  String?          @db.Text
+  designJson         String?          @db.Text
   /// Optional brand selects the matching header + footer chrome.
-  brand       NewsletterBrand?
-  status      NewsletterStatus @default(draft)
-  scope       NewsletterScope  @default(shared)
-  kind        NewsletterKind   @default(catalog)
+  brand              NewsletterBrand?
+  status             NewsletterStatus @default(draft)
+  scope              NewsletterScope  @default(shared)
+  kind               NewsletterKind   @default(catalog)
   /// Catalog piece this working copy was forked from (optional).
   sourceNewsletterId String?
-  sourceNewsletter   Newsletter?  @relation("NewsletterSource", fields: [sourceNewsletterId], references: [id], onDelete: SetNull)
-  derivedNewsletters Newsletter[] @relation("NewsletterSource")
+  sourceNewsletter   Newsletter?      @relation("NewsletterSource", fields: [sourceNewsletterId], references: [id], onDelete: SetNull)
+  derivedNewsletters Newsletter[]     @relation("NewsletterSource")
   /// Bumps on each content edit; used for optimistic send/test checks.
-  contentRevision Int          @default(1)
-  createdById String
-  createdBy   User             @relation(fields: [createdById], references: [id])
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
+  contentRevision    Int              @default(1)
+  createdById        String
+  createdBy          User             @relation(fields: [createdById], references: [id])
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
   /// Campaigns that treat this row as catalog base (audit / provenance).
-  campaigns   EmailCampaign[]  @relation("CampaignCatalogNewsletter")
+  campaigns          EmailCampaign[]  @relation("CampaignCatalogNewsletter")
   /// At most one campaign may own this row as exclusive working copy.
-  workingForCampaign EmailCampaign? @relation("CampaignWorkingNewsletter")
+  workingForCampaign EmailCampaign?   @relation("CampaignWorkingNewsletter")
 
   @@index([createdById])
   @@index([status])
@@ -1440,52 +1501,52 @@ model LandingPage {
 }
 
 model EmailCampaign {
-  id                      String              @id @default(cuid())
+  id                        String              @id @default(cuid())
   /// Catalog base (provenance). Never edited from audience modules as send source.
-  newsletterId            String
-  newsletter              Newsletter          @relation("CampaignCatalogNewsletter", fields: [newsletterId], references: [id], onDelete: Restrict)
+  newsletterId              String
+  newsletter                Newsletter          @relation("CampaignCatalogNewsletter", fields: [newsletterId], references: [id], onDelete: Restrict)
   /// Exclusive working copy for draft edit/preview/test/snapshot. Unique across campaigns.
-  workingNewsletterId     String?             @unique
-  workingNewsletter       Newsletter?         @relation("CampaignWorkingNewsletter", fields: [workingNewsletterId], references: [id], onDelete: Restrict)
-  name                    String
-  replyToEmail            String?
+  workingNewsletterId       String?             @unique
+  workingNewsletter         Newsletter?         @relation("CampaignWorkingNewsletter", fields: [workingNewsletterId], references: [id], onDelete: Restrict)
+  name                      String
+  replyToEmail              String?
   /// Immutable content captured when the campaign is sent/queued.
-  subjectSnapshot         String              @db.VarChar(300)
-  htmlSnapshot            String              @db.Text
-  designJsonSnapshot      String?             @db.Text
-  brandSnapshot           NewsletterBrand?
-  fromName                String?             @db.VarChar(160)
-  fromEmail               String?             @db.VarChar(320)
+  subjectSnapshot           String              @db.VarChar(300)
+  htmlSnapshot              String              @db.Text
+  designJsonSnapshot        String?             @db.Text
+  brandSnapshot             NewsletterBrand?
+  fromName                  String?             @db.VarChar(160)
+  fromEmail                 String?             @db.VarChar(320)
   /// Optional public route owned by the audience module, without coupling the dispatcher to it.
-  unsubscribePath         String?             @db.VarChar(200)
+  unsubscribePath           String?             @db.VarChar(200)
   /// Explicit opt-in prevents legacy campaigns from being picked up by the shared dispatcher.
-  managedByDispatcher     Boolean             @default(false)
-  status                  EmailCampaignStatus @default(draft)
-  audienceArea            String              @default("pam")
+  managedByDispatcher       Boolean             @default(false)
+  status                    EmailCampaignStatus @default(draft)
+  audienceArea              String              @default("pam")
   /// Legacy singular; prefer audienceSegments.
-  audienceSegment         String?
-  audienceSegments        String[]            @default([])
-  audienceExcludeSegments String[]            @default([])
-  audienceIncludeContactIds String[]          @default([])
-  audienceExcludeContactIds String[]          @default([])
+  audienceSegment           String?
+  audienceSegments          String[]            @default([])
+  audienceExcludeSegments   String[]            @default([])
+  audienceIncludeContactIds String[]            @default([])
+  audienceExcludeContactIds String[]            @default([])
   /// malichimp: 'groups' | 'tags' | 'emails'; null = legacy groups.
-  audienceMode            String?
-  audienceAttrKey         String?
-  audienceAttrValue       String?
-  totalRecipients         Int                 @default(0)
-  sentCount               Int                 @default(0)
-  openCount               Int                 @default(0)
-  clickCount              Int                 @default(0)
-  errorCount              Int                 @default(0)
-  scheduledAt             DateTime?
-  startedAt               DateTime?
-  completedAt             DateTime?
-  createdById             String
-  createdBy               User                @relation(fields: [createdById], references: [id])
-  createdAt               DateTime            @default(now())
-  updatedAt               DateTime            @updatedAt
-  sends                   EmailSend[]
-  events                  EmailEvent[]
+  audienceMode              String?
+  audienceAttrKey           String?
+  audienceAttrValue         String?
+  totalRecipients           Int                 @default(0)
+  sentCount                 Int                 @default(0)
+  openCount                 Int                 @default(0)
+  clickCount                Int                 @default(0)
+  errorCount                Int                 @default(0)
+  scheduledAt               DateTime?
+  startedAt                 DateTime?
+  completedAt               DateTime?
+  createdById               String
+  createdBy                 User                @relation(fields: [createdById], references: [id])
+  createdAt                 DateTime            @default(now())
+  updatedAt                 DateTime            @updatedAt
+  sends                     EmailSend[]
+  events                    EmailEvent[]
 
   @@index([newsletterId])
   @@index([createdById])
@@ -1886,4 +1947,29 @@ model BackgroundJob {
 
   @@index([status, createdAt])
   @@index([type, status])
+}
+
+/// Fuentes de captación (lista editable en ONE).
+model EducacionLeadSource {
+  slug      String   @id
+  label     String
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+/// Conversaciones y llamadas de un ciclo (WhatsApp, Prospectia, Anura).
+model EducacionConversation {
+  id            String               @id @default(cuid())
+  opportunityId String
+  opportunity   EducacionOpportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  /// whatsapp | llamada | correo
+  channel       String
+  /// mali_whatsapp | prospectia | anura
+  system        String
+  externalId    String
+  createdAt     DateTime             @default(now())
+
+  @@unique([opportunityId, system, externalId])
+  @@index([system, externalId])
 }

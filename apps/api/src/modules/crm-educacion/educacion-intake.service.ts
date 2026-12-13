@@ -2,14 +2,18 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { normalizeEducacionStage } from './educacion-stages';
+import { resolvePersonBySignals, type PersonSignals } from './educacion-person-identity';
+import { joinFamily } from './educacion-family.service';
+import { EducacionCaptacionService } from './educacion-captacion.service';
 
 export type IntakeCaptureInput = {
-  sourceChannel: 'widget' | 'meta' | 'tiktok' | 'web' | 'manual' | 'prospectia';
+  sourceChannel: 'widget' | 'meta' | 'tiktok' | 'web' | 'manual' | 'prospectia' | 'wa_mirror';
   /** ID estable del origen; reintentos con el mismo ID no duplican ciclo. */
   externalId: string;
   category?: 'ca' | 'ep' | 'general';
@@ -32,25 +36,27 @@ export type IntakeCaptureInput = {
   /** Si true, fuerza un ciclo nuevo aunque haya uno abierto (otra decisión de matrícula). */
   forceNewCycle?: boolean;
   sourceLabel?: string;
+  /** Fuente elegida por el asesor o columna «fuente» del archivo importado (EducacionLeadSource.slug). */
+  leadSource?: string;
   payload?: Record<string, unknown>;
   advisorEmail?: string | null;
   waCycleId?: number;
   waContactId?: number;
+  /** Más señales para reconocer al contacto (WhatsApp sin teléfono, Prospectia, DNI). */
+  documentId?: string;
+  waUserId?: string;
+  waUsername?: string;
+  prospectiaContactId?: string;
 };
-
-function phoneVariants(phone?: string | null): string[] {
-  const raw = String(phone ?? '').trim();
-  if (!raw) return [];
-  const digits = raw.replace(/\D/g, '');
-  if (!digits) return [];
-  return [...new Set([raw.startsWith('+') ? raw : `+${digits}`, `+${digits}`, digits])];
-}
 
 @Injectable()
 export class EducacionIntakeService {
   private readonly logger = new Logger(EducacionIntakeService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly captacion?: EducacionCaptacionService,
+  ) {}
 
   /**
    * Alta atómica e idempotente: captura → persona → ciclo «Por contactar» + pendiente primer contacto.
@@ -68,7 +74,8 @@ export class EducacionIntakeService {
       // Permitimos capturas solo con externalId (p.ej. Meta sin teléfono legible) → revisión.
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const leadSource = input.leadSource?.trim() || undefined;
+    const result = await this.prisma.$transaction(async (tx) => {
       const existingCapture = await tx.educacionCapture.findUnique({
         where: {
           sourceChannel_externalId: { sourceChannel, externalId },
@@ -94,6 +101,11 @@ export class EducacionIntakeService {
         email,
         name: input.name,
         lastName: input.lastName,
+        documentId: input.documentId,
+        waContactId: input.waContactId,
+        waUserId: input.waUserId,
+        waUsername: input.waUsername,
+        prospectiaContactId: input.prospectiaContactId,
         channel: sourceChannel,
         externalId,
       });
@@ -115,6 +127,10 @@ export class EducacionIntakeService {
         if (b.person.id === person.id && (input.beneficiary.phone || input.beneficiary.email)) {
           // Misma ficha solo si son la misma persona explícitamente (sin teléfono distinto).
           beneficiaryPersonId = person.id;
+        }
+        // Contacto y participante quedan en la misma familia (si el hijo ya era de otra, se unen).
+        if (beneficiaryPersonId !== person.id) {
+          await joinFamily(tx, [person.id, beneficiaryPersonId], { source: 'participante' });
         }
       }
 
@@ -166,6 +182,7 @@ export class EducacionIntakeService {
             personId: person.id,
             opportunityId: updated.id,
             sourceLabel: input.sourceLabel ?? sourceChannel,
+            sourceSlug: leadSource,
             payload: (input.payload ?? {}) as Prisma.InputJsonValue,
           },
           update: {
@@ -183,10 +200,9 @@ export class EducacionIntakeService {
       }
 
       const channelExternal = `${sourceChannel}:${externalId}`;
-      const existingByChannel = await tx.educacionOpportunity.findUnique({
-        where: {
-          channel_externalId: { channel: sourceChannel, externalId: channelExternal },
-        },
+      const existingByChannel = await tx.educacionOpportunity.findFirst({
+        where: { channel: sourceChannel, externalId: channelExternal },
+        orderBy: { createdAt: 'desc' },
         include: { person: true, beneficiary: true },
       });
       if (existingByChannel) {
@@ -199,6 +215,7 @@ export class EducacionIntakeService {
             personId: person.id,
             opportunityId: existingByChannel.id,
             sourceLabel: input.sourceLabel ?? sourceChannel,
+            sourceSlug: leadSource,
             payload: (input.payload ?? {}) as Prisma.InputJsonValue,
           },
           update: { opportunityId: existingByChannel.id },
@@ -255,6 +272,7 @@ export class EducacionIntakeService {
           personId: person.id,
           opportunityId: created.id,
           sourceLabel: input.sourceLabel ?? sourceChannel,
+          sourceSlug: leadSource,
           payload: (input.payload ?? {}) as Prisma.InputJsonValue,
         },
         update: {
@@ -270,6 +288,9 @@ export class EducacionIntakeService {
         ambiguous_match: ambiguous,
       };
     });
+    // La llegada se clasifica en el acto; si falla, la pasada periódica la completa.
+    await this.captacion?.fillOne(String(result.opportunity.id)).catch(error => this.logger.warn(`Captación: ${error}`));
+    return result;
   }
 
   /** Abre un segundo ciclo (otra matrícula / otro beneficiario) sobre la misma ficha de contacto. */
@@ -332,157 +353,39 @@ export class EducacionIntakeService {
 
   private async resolvePerson(
     tx: Prisma.TransactionClient,
-    input: {
-      phone?: string | null;
-      email?: string | null;
-      name?: string | null;
-      lastName?: string | null;
-      documentId?: string | null;
+    input: PersonSignals & {
       channel: string;
       externalId: string;
+      /** Participante que comparte teléfono con el contacto: es otra persona. */
       preferCreateIfSamePhoneAs?: string;
     },
   ): Promise<{ person: { id: string }; ambiguous: boolean }> {
-    const variants = phoneVariants(input.phone);
-    const email = input.email?.trim().toLowerCase() || null;
-
+    // Reintento del mismo origen: misma persona.
     const channelRef = await tx.educacionPersonChannelRef.findUnique({
       where: {
         channel_externalId: { channel: input.channel, externalId: input.externalId },
       },
     });
-    if (channelRef) {
-      const person = await tx.educacionPerson.findUniqueOrThrow({
-        where: { id: channelRef.personId },
-      });
-      return { person, ambiguous: false };
-    }
+    if (channelRef) return { person: { id: channelRef.personId }, ambiguous: false };
 
-    let person = null as Awaited<ReturnType<typeof tx.educacionPerson.findFirst>>;
-    let ambiguous = false;
-
-    if (input.documentId?.trim()) {
-      person = await tx.educacionPerson.findFirst({
-        where: { documentId: input.documentId.trim() },
-      });
-    }
-    if (!person && email) {
-      person = await tx.educacionPerson.findFirst({ where: { email } });
-    }
-    if (!person && variants.length) {
-      const matches = await tx.educacionPerson.findMany({
-        where: { phone: { in: variants } },
-        take: 5,
-      });
-      if (matches.length === 1) {
-        if (
-          input.preferCreateIfSamePhoneAs &&
-          matches[0].id === input.preferCreateIfSamePhoneAs
-        ) {
-          // Teléfono compartido con el contacto: no fusionar beneficiario.
-          ambiguous = true;
-          await tx.educacionPersonMatchReview.create({
-            data: {
-              id: randomUUID(),
-              candidatePersonId: matches[0].id,
-              phone: variants[0],
-              email,
-              reason: 'telefono_compartido_beneficiario',
-              payload: {
-                channel: input.channel,
-                externalId: input.externalId,
-              } as Prisma.InputJsonValue,
-            },
-          });
-          person = await tx.educacionPerson.create({
-            data: {
-              id: randomUUID(),
-              phone: variants[0] ?? null,
-              email,
-              name: input.name?.trim() || null,
-              lastName: input.lastName?.trim() || null,
-              documentId: input.documentId?.trim() || null,
-              phones: variants.length ? (variants as Prisma.InputJsonValue) : Prisma.JsonNull,
-            },
-          });
-        } else {
-          person = matches[0];
-        }
-      } else if (matches.length > 1) {
-        ambiguous = true;
-        await tx.educacionPersonMatchReview.create({
-          data: {
-            id: randomUUID(),
-            candidatePersonId: matches[0].id,
-            phone: variants[0],
-            email,
-            reason: 'telefono_ambiguo',
-            payload: {
-              candidates: matches.map((m) => m.id),
-              channel: input.channel,
-              externalId: input.externalId,
-            } as Prisma.InputJsonValue,
-          },
-        });
-        // No fusionar: crear provisional y marcar revisión.
-        person = await tx.educacionPerson.create({
-          data: {
-            id: randomUUID(),
-            phone: variants[0] ?? null,
-            email,
-            name: input.name?.trim() || null,
-            lastName: input.lastName?.trim() || null,
-            documentId: input.documentId?.trim() || null,
-            phones: variants.length ? (variants as Prisma.InputJsonValue) : Prisma.JsonNull,
-          },
-        });
-      }
-    }
-
-    if (!person) {
-      person = await tx.educacionPerson.create({
-        data: {
-          id: randomUUID(),
-          phone: variants[0] ?? null,
-          email,
-          name: input.name?.trim() || null,
-          lastName: input.lastName?.trim() || null,
-          documentId: input.documentId?.trim() || null,
-          phones: variants.length ? (variants as Prisma.InputJsonValue) : Prisma.JsonNull,
-        },
-      });
-    } else if (!ambiguous) {
-      const phones = Array.isArray(person.phones)
-        ? person.phones.map((item) => String(item)).filter(Boolean)
-        : [];
-      for (const v of variants) if (!phones.includes(v)) phones.push(v);
-      person = await tx.educacionPerson.update({
-        where: { id: person.id },
-        data: {
-          name: input.name?.trim() || person.name,
-          lastName: input.lastName?.trim() || person.lastName,
-          email: email || person.email,
-          phone: variants[0] || person.phone,
-          documentId: input.documentId?.trim() || person.documentId,
-          phones: phones.length ? (phones as Prisma.InputJsonValue) : Prisma.JsonNull,
-        },
-      });
-    }
-
+    const { personId, ambiguous } = await resolvePersonBySignals(tx, input, {
+      channel: input.channel,
+      externalId: input.externalId,
+      notSameAs: input.preferCreateIfSamePhoneAs,
+    });
     await tx.educacionPersonChannelRef.upsert({
       where: {
         channel_externalId: { channel: input.channel, externalId: input.externalId },
       },
       create: {
         id: randomUUID(),
-        personId: person.id,
+        personId,
         channel: input.channel,
         externalId: input.externalId,
       },
-      update: { personId: person.id },
+      update: { personId },
     });
-
-    return { person, ambiguous };
+    return { person: { id: personId }, ambiguous };
   }
 
   private toOpportunityDto(row: {

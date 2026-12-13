@@ -106,35 +106,60 @@ interface EditLinkState {
   catalogCursoId: string;
   catalogProgramaId: string;
   catalogSedeId: string;
+  leadSourceSlug: string;
+  leadCampaign: string;
   saving: boolean;
 }
+
+type CatalogOptions = {
+  cursos: Array<{ id: string; nombre: string }>;
+  programas: Array<{ id: string; nombre: string }>;
+  sedes: Array<{ id: string; nombre: string }>;
+  fuentes: Array<{ id: string; nombre: string }>;
+};
+
+const EMPTY_CATALOG_OPTIONS: CatalogOptions = { cursos: [], programas: [], sedes: [], fuentes: [] };
 
 function CatalogFields({
   options,
   cursoId,
   programaId,
   sedeId,
+  fuenteId,
+  campaign,
   onCurso,
   onPrograma,
   onSede,
+  onFuente,
+  onCampaign,
 }: {
-  options: {
-    cursos: Array<{ id: string; nombre: string }>;
-    programas: Array<{ id: string; nombre: string }>;
-    sedes: Array<{ id: string; nombre: string }>;
-  };
+  options: CatalogOptions;
   cursoId: string;
   programaId: string;
   sedeId: string;
+  fuenteId: string;
+  campaign: string;
   onCurso: (value: string) => void;
   onPrograma: (value: string) => void;
   onSede: (value: string) => void;
+  onFuente: (value: string) => void;
+  onCampaign: (value: string) => void;
 }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
-      <CatalogSelect label="Curso" value={cursoId} options={options.cursos} onChange={onCurso} />
-      <CatalogSelect label="Programa" value={programaId} options={options.programas} onChange={onPrograma} />
-      <CatalogSelect label="Sede" value={sedeId} options={options.sedes} onChange={onSede} />
+    <div className="grid gap-3">
+      <div className="grid gap-3 sm:grid-cols-3">
+        <CatalogSelect label="Curso" value={cursoId} options={options.cursos} onChange={onCurso} />
+        <CatalogSelect label="Programa" value={programaId} options={options.programas} onChange={onPrograma} />
+        <CatalogSelect label="Sede" value={sedeId} options={options.sedes} onChange={onSede} />
+      </div>
+      {/* Captación de CRM Educación: de dónde vienen los leads de este enlace. Un enlace por lugar donde se publica. */}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <CatalogSelect label="Fuente" value={fuenteId} options={options.fuentes} onChange={onFuente} />
+        <label className="grid gap-2 text-sm">
+          <span>Campaña (opcional)</span>
+          <Input placeholder="ej. VeraneArte 2027" value={campaign} onChange={(e) => onCampaign(e.target.value)} maxLength={120} />
+        </label>
+      </div>
     </div>
   );
 }
@@ -249,11 +274,9 @@ export function LinksPage() {
   const [catalogCursoId, setCatalogCursoId] = useState('');
   const [catalogProgramaId, setCatalogProgramaId] = useState('');
   const [catalogSedeId, setCatalogSedeId] = useState('');
-  const [catalogOptions, setCatalogOptions] = useState<{
-    cursos: Array<{ id: string; nombre: string }>;
-    programas: Array<{ id: string; nombre: string }>;
-    sedes: Array<{ id: string; nombre: string }>;
-  }>({ cursos: [], programas: [], sedes: [] });
+  const [leadSourceSlug, setLeadSourceSlug] = useState('');
+  const [leadCampaign, setLeadCampaign] = useState('');
+  const [catalogOptions, setCatalogOptions] = useState<CatalogOptions>(EMPTY_CATALOG_OPTIONS);
   const [customSlug, setCustomSlug] = useState('');
   const [tagsInput, setTagsInput] = useState('');
   const [tagFilter, setTagFilter] = useState('');
@@ -303,7 +326,7 @@ export function LinksPage() {
     void loadDefaultQrStyle();
     void api.whatsappCatalogOptions()
       .then(setCatalogOptions)
-      .catch(() => setCatalogOptions({ cursos: [], programas: [], sedes: [] }));
+      .catch(() => setCatalogOptions(EMPTY_CATALOG_OPTIONS));
   }, [loadDefaultQrStyle]);
 
   useEffect(() => {
@@ -412,6 +435,8 @@ export function LinksPage() {
           catalogCursoId: catalogCursoId || null,
           catalogProgramaId: catalogProgramaId || null,
           catalogSedeId: catalogSedeId || null,
+          leadSourceSlug: leadSourceSlug || null,
+          leadCampaign: leadCampaign.trim() || null,
         },
       );
       setWhatsappPhone('');
@@ -419,6 +444,8 @@ export function LinksPage() {
       setCatalogCursoId('');
       setCatalogProgramaId('');
       setCatalogSedeId('');
+      setLeadSourceSlug('');
+      setLeadCampaign('');
       setCustomSlug('');
       setTagsInput('');
       await loadLinks();
@@ -472,6 +499,8 @@ export function LinksPage() {
         catalogCursoId: link.catalogCurso?.id ?? '',
         catalogProgramaId: link.catalogPrograma?.id ?? '',
         catalogSedeId: link.catalogSede?.id ?? '',
+        leadSourceSlug: link.leadSourceSlug ?? '',
+        leadCampaign: link.leadCampaign ?? '',
         saving: false,
       });
       return;
@@ -486,6 +515,8 @@ export function LinksPage() {
       catalogCursoId: '',
       catalogProgramaId: '',
       catalogSedeId: '',
+      leadSourceSlug: '',
+      leadCampaign: '',
       saving: false,
     });
   }
@@ -507,6 +538,8 @@ export function LinksPage() {
       body.catalogCursoId = editLink.catalogCursoId || null;
       body.catalogProgramaId = editLink.catalogProgramaId || null;
       body.catalogSedeId = editLink.catalogSedeId || null;
+      body.leadSourceSlug = editLink.leadSourceSlug || null;
+      body.leadCampaign = editLink.leadCampaign.trim() || null;
     } else if (editLink.link.type === 'URL') {
       body.url = editLink.url;
     }
@@ -796,9 +829,13 @@ export function LinksPage() {
               cursoId={catalogCursoId}
               programaId={catalogProgramaId}
               sedeId={catalogSedeId}
+              fuenteId={leadSourceSlug}
+              campaign={leadCampaign}
               onCurso={setCatalogCursoId}
               onPrograma={setCatalogProgramaId}
               onSede={setCatalogSedeId}
+              onFuente={setLeadSourceSlug}
+              onCampaign={setLeadCampaign}
             />
             <label className="grid gap-2 text-sm">
               <span>Identificador personalizado (opcional)</span>
@@ -1412,6 +1449,18 @@ export function LinksPage() {
                       cursoId={editLink.catalogCursoId}
                       programaId={editLink.catalogProgramaId}
                       sedeId={editLink.catalogSedeId}
+                      fuenteId={editLink.leadSourceSlug}
+                      campaign={editLink.leadCampaign}
+                      onFuente={(value) =>
+                        setEditLink((current) =>
+                          current ? { ...current, leadSourceSlug: value } : null,
+                        )
+                      }
+                      onCampaign={(value) =>
+                        setEditLink((current) =>
+                          current ? { ...current, leadCampaign: value } : null,
+                        )
+                      }
                       onCurso={(value) =>
                         setEditLink((current) =>
                           current ? { ...current, catalogCursoId: value } : null,

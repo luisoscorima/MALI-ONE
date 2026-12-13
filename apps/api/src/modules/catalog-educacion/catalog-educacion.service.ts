@@ -81,7 +81,7 @@ export class CatalogEducacionService {
       this.prisma.educacionCatalogCurso.findMany({
         where: { activo: true },
         orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }],
-        select: { id: true, nombre: true },
+        select: { id: true, nombre: true, horario: true },
       }),
       this.prisma.educacionCatalogPrograma.findMany({
         where: { activo: true },

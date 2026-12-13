@@ -25,11 +25,17 @@ import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { EducacionSyncListenerService } from './educacion-sync-listener.service';
 import { EducacionLiveService } from './educacion-live.service';
+import { CatalogEducacionModule } from '../catalog-educacion/catalog-educacion.module';
+import { EducacionFamilyService } from './educacion-family.service';
+import { EducacionCaptacionService } from './educacion-captacion.service';
 
 @Module({
+  imports: [CatalogEducacionModule],
   controllers: [CrmEducacionController, CrmEducacionInternalController, AnuraWebhookController, ProspectiaWebhookController],
   providers: [
     CrmEducacionService,
+    EducacionFamilyService,
+    EducacionCaptacionService,
     EducacionActivityService,
     EducacionSaleService,
     EducacionBandejaService,

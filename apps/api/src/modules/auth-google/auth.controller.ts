@@ -2,8 +2,10 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
   Post,
   Put,
+  Query,
   Req,
   Res,
   UnauthorizedException,
@@ -15,6 +17,7 @@ import { User } from '@prisma/client';
 import { Request, Response } from 'express';
 import { Public } from '../../core/guards/public.decorator';
 import { AuthService } from './auth.service';
+import { isLocalDevAuth } from './jwt.strategy';
 import { UpdateAccentThemeDto } from './dto/update-accent-theme.dto';
 
 @Controller('auth')
@@ -40,6 +43,28 @@ export class AuthController {
       throw new UnauthorizedException();
     }
 
+    this.startSession(user, res);
+  }
+
+  /** Local: usuarios con los que se puede entrar sin Google. 404 fuera de local. */
+  @Public()
+  @Get('dev-users')
+  devUsers() {
+    if (!isLocalDevAuth(this.config)) throw new NotFoundException();
+    return this.authService.listUsersForDevLogin();
+  }
+
+  /** Local: entra como el usuario elegido, sin Google. 404 fuera de local. */
+  @Public()
+  @Get('dev-login')
+  async devLogin(@Query('email') email: string, @Res() res: Response) {
+    if (!isLocalDevAuth(this.config)) throw new NotFoundException();
+    const user = await this.authService.findUserByEmail(String(email ?? ''));
+    if (!user) throw new NotFoundException('Usuario no encontrado');
+    this.startSession(user, res);
+  }
+
+  private startSession(user: User, res: Response) {
     const token = this.authService.signToken(user);
     const cookieDomain = this.config.get<string>('COOKIE_DOMAIN');
     const isProduction = this.config.get<string>('NODE_ENV') === 'production';

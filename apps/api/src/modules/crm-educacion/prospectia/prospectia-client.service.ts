@@ -24,6 +24,8 @@ export type ProspectiaContact = {
   created_at?: number | null;
   /** Labels a nivel contacto (Chatwoot); el estado comercial suele estar en la conversación. */
   labels?: string[] | null;
+  /** Chatwoot guarda el BSUID de WhatsApp en contact_inboxes[].source_id, no en el contacto. */
+  contact_inboxes?: Array<{ source_id?: string | null; inbox?: { channel_type?: string | null } | null }> | null;
   /** Score agregado Chatwoot/Prospectia (puede coexistir con custom_attributes.lead_scoring). */
   last_lead_scoring?: number | null;
   additional_attributes?: Record<string, unknown> | null;
@@ -148,6 +150,7 @@ export class ProspectiaClientService {
       `https://prospectia.attachmedia.com/api/v1/accounts/${accountId}/contacts`,
     );
     url.searchParams.set('page', String(Math.max(1, page)));
+    url.searchParams.set('include_contact_inboxes', 'true');
     if (sort) url.searchParams.set('sort', sort);
     try {
       const result = await this.get<{

@@ -1,9 +1,9 @@
 /**
- * Clasifica el estado de un cobro Treasury para la política de asociación:
- * - positive: liquidado/pagado → asociar + cerrar ciclo
- * - authorized: Autorizada/processing → asociar + cerrar ciclo + obs (Caja valida liquidación)
- * - in_progress: Por pagar / pending / mediation → asociar + obs, sin cerrar
- * - negative: rechazo/anulación → no asociar como pago
+ * Clasifica el estado de un cobro Treasury. Ningún estado cierra la venta: solo Caja.
+ * - positive: liquidado/pagado
+ * - authorized: Autorizada/processing (Caja valida liquidación)
+ * - in_progress: Por pagar / pending / mediation
+ * - negative: rechazo/anulación → Caja no puede validarlo
  */
 
 export type TreasurySettlementKind =
@@ -34,7 +34,7 @@ const POSITIVE = new Set([
   'complete',
 ]);
 
-/** Autorización capturada / en liquidación: cierra ciclo comercial; Caja confirma. */
+/** Autorización capturada / en liquidación: Caja confirma. */
 const AUTHORIZED = new Set([
   'autorizada',
   'authorized',
@@ -43,7 +43,7 @@ const AUTHORIZED = new Set([
   'inprocess',
 ]);
 
-/** Orden emitida o en disputa: se puede asociar, pero el ciclo no cierra. */
+/** Orden emitida o en disputa. */
 const IN_PROGRESS = new Set([
   'por_pagar',
   'pending',
@@ -77,36 +77,4 @@ export function classifyTreasurySettlementStatus(
   if (IN_PROGRESS.has(key)) return 'in_progress';
   if (NEGATIVE.has(key)) return 'negative';
   return 'unknown';
-}
-
-/**
- * Cierre automático por estado Treasury (legado WA).
- * En el modelo ONE acordado, solo Caja confirma venta exitosa; la autorización
- * del proveedor deja validación pendiente (ver settlementAwaitsCaja).
- */
-export function settlementClosesCycle(kind: TreasurySettlementKind): boolean {
-  return kind === 'positive' || kind === 'authorized';
-}
-
-/** ONE: autorización del proveedor NO cierra; espera confirmación de Caja. */
-export function settlementAwaitsCaja(kind: TreasurySettlementKind): boolean {
-  return kind === 'authorized' || kind === 'in_progress' || kind === 'positive';
-}
-
-/** ONE: no cerrar ciclo solo por match Treasury (Caja confirma). */
-export function settlementClosesCycleOne(_kind: TreasurySettlementKind): boolean {
-  return false;
-}
-
-/** Obs para Caja: todo lo que no esté liquidado/pagado. */
-export function settlementNeedsConfirmationNote(kind: TreasurySettlementKind): boolean {
-  return kind !== 'positive' && kind !== 'negative';
-}
-
-export function settlementKindLabel(kind: TreasurySettlementKind): string {
-  if (kind === 'positive') return 'Cobro confirmado';
-  if (kind === 'authorized') return 'Autorizado (pendiente liquidación)';
-  if (kind === 'in_progress') return 'En proceso';
-  if (kind === 'negative') return 'No asociable';
-  return 'Estado desconocido';
 }
