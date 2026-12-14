@@ -106,6 +106,8 @@ class DistributeBody {
   @IsIn([...EDUCATION_CATEGORY_SCOPES]) categoria!: string;
   @IsOptional() @IsString() @MaxLength(32) channel?: string;
   @IsOptional() @IsString() @MaxLength(120) q?: string;
+  /** carga: al de menos ciclos abiertos; equitativo: la misma cantidad a cada asesor, sin mirar su carga. */
+  @IsOptional() @IsIn(['carga', 'equitativo']) modo?: 'carga' | 'equitativo';
 }
 
 class ReviewBody {
@@ -712,7 +714,11 @@ export class CrmEducacionController {
 
   @Post('distribute')
   distribute(@Body() body: DistributeBody, @Req() req: Request) {
-    return this.crm.distribute(body, (req.user as User).email);
+    const user = req.user as EducacionAuthUser;
+    return this.cycleService.distributeUnassigned({
+      categoria: body.categoria, modo: body.modo ?? 'carga',
+      actorEmail: educacionActorEmail(user) || user.email, isCoordinator: isEducacionCoordinator(user),
+    });
   }
 
   @Patch('leads/:id/review')
@@ -919,6 +925,7 @@ export class CrmEducacionController {
     @Query('order') order?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('ciclo') opportunityId?: string,
     @Req() req?: Request,
   ) {
     const date = (value?: string) => {
@@ -936,6 +943,7 @@ export class CrmEducacionController {
       limit: limit ? Number(limit) : undefined,
       view: selected,
       contactId: selected === 'portfolio' ? contactId : undefined,
+      opportunityId: opportunityId?.trim().slice(0, 40) || undefined,
       waContactId: selected === 'portfolio' && waContactId && /^\d+$/.test(waContactId) ? Number(waContactId) : undefined,
       advisorEmail: advisor,
       query,

@@ -823,7 +823,7 @@ export class WhatsappCrmClientService {
 
   fetchEducationManagementCatalogs() {
     return this.request<{
-      advisors: Array<{ id: number; label: string; email?: string; areas: string[] }>;
+      advisors: Array<{ id: number; label: string; email?: string; role?: string; all_programs?: boolean; programs?: string[]; areas: string[] }>;
       statuses: Array<{ id: number; area: string; slug: string; label: string; is_default: boolean }>;
     }>('GET', '/api/crm/education/management-catalogs');
   }
@@ -879,10 +879,6 @@ export class WhatsappCrmClientService {
     }>('POST', '/api/crm/education/leads/manual', body);
   }
 
-  distributeEducation(params: { area: string; channel?: string; q?: string; actor_email?: string }) {
-    return this.request<{ assigned: number; by_area: Array<{ area: string; assigned: number }> }>(
-      'POST', '/api/crm/education/distribute', params);
-  }
 
   reviewEducationEntry(id: number, area: string, action: string, actor_email?: string) {
     return this.request('PATCH',

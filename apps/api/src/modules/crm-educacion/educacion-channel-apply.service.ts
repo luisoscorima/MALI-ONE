@@ -215,10 +215,9 @@ export class EducacionChannelApplyService {
     const chat = positiveInt(payload.conversation_id);
     if (chat) {
       const key = { opportunityId, system: 'mali_whatsapp', externalId: String(chat) };
-      await this.prisma.educacionConversation.upsert({
-        where: { opportunityId_system_externalId: key },
-        create: { ...key, channel: 'whatsapp', createdAt: occurredAt },
-        update: {},
+      // ON CONFLICT DO NOTHING: dos llegadas del mismo chat pueden aplicarse a la vez (api y api-worker).
+      await this.prisma.educacionConversation.createMany({
+        data: [{ ...key, channel: 'whatsapp', createdAt: occurredAt }], skipDuplicates: true,
       });
     }
     if (result.joined) {

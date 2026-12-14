@@ -3,15 +3,15 @@
 Escrito el 2026-12-12 para continuar el trabajo con otro agente (Codex). La propuesta aprobada está en
 [propuesta-origen-leads.md](propuesta-origen-leads.md): léela antes de empezar. Este archivo dice qué falta y dónde está el código.
 
-## Estado al 2026-12-13
+## Estado al 2026-12-14
 
 | Fase | Estado |
 | --- | --- |
 | 1. Acordar el catálogo | Terminada |
 | 2. ONE ordena la captación | Publicada en producción el 13 de diciembre de 2026 (commit `534e204`); 8.835 ciclos clasificados |
-| **3. mali-whatsapp avisa cada llegada** | **Hecha, revisada y probada en local; sin commitear ni publicar.** Producción sigue en la fase 2 |
-| **4. Traer los 18.290 históricos** | **Hecha y probada en local; sin commitear ni publicar** (ver «Fase 4») |
-| 5. mali-whatsapp deja de ser dueño del ciclo | En construcción en local; se publica un día después de las fases 3 y 4 |
+| 3. mali-whatsapp avisa cada llegada | Publicada el 13 de diciembre (ONE `3ce08c6`, mali-whatsapp `5a77e73`) |
+| 4. Traer los históricos | Publicada el 13 de diciembre (ver «Resultado en producción») |
+| **5. mali-whatsapp deja de ser dueño del ciclo** | **En curso, solo en local y sin commitear.** Piezas 1, 2, 3 y 5 hechas; la 4 queda sin código; faltan la 6 y la 7 (ver «Fase 5») |
 
 Objetivo de la fase 3: desde que se publica, **ningún lead nuevo queda solo en mali-whatsapp**. Cada llegada que mali-whatsapp
 registra crea o une un ciclo en ONE, con su captación (Fuente, Medio, Campaña, Detalle).
@@ -213,20 +213,26 @@ Mismo evento que la fase 3, sin otro camino de código.
 Fases 3 y 4 salen juntas. Primero ONE (trae la migración `20261213110000`), después mali-whatsapp. Si sale mali-whatsapp
 antes, el ONE viejo marca las llegadas como procesadas sin aplicarlas.
 
-Luego, en el servidor, el loop por tandas (unos 500 por minuto; ~28.000 llegadas ≈ 1 hora). Se puede cortar y retomar
-pasando el último `after`:
+Luego, en el servidor, el loop por tandas (unos 500 cada 8 s; ~29.600 llegadas ≈ 10 a 60 min). El puerto 4000 de
+mali-whatsapp no está abierto en el servidor, así que corre dentro del contenedor con `node` y el token del contenedor.
+Queda en segundo plano y escribe en `~/fase4-backfill.log`. Si se corta, se retoma con `AFTER=<último after>`:
 
 ```bash
-cd ~/mali-whatsapp && TOKEN=$(grep '^CRM_SERVICE_TOKEN=' .env | cut -d= -f2- | tr -d '"')
-URL=http://localhost:4000/api/crm/education/one-arrivals/backfill; after=${AFTER:-0}
-while :; do
-  r=$(curl -sf -X POST -H "X-Crm-Service-Token: $TOKEN" "$URL?after=$after")
-  p=$(echo "$r" | grep -o '"outbox_pending":[0-9]*' | cut -d: -f2); q=$(echo "$r" | grep -o '"remaining":[0-9]*' | cut -d: -f2)
-  [ "$q" = 0 ] && [ "$p" = 0 ] && { echo listo; break; }
-  if [ "$p" != 0 ] || [ "$q" = 0 ]; then sleep 5; continue; fi
-  r=$(curl -sf -X POST -H "X-Crm-Service-Token: $TOKEN" "$URL?after=$after&limit=500&apply=1")
-  after=$(echo "$r" | grep -o '"next_after":[0-9]*' | cut -d: -f2); echo "$(date +%T) after=$after"
-done
+cat > ~/fase4-backfill.js <<'EOF'
+const T = process.env.CRM_SERVICE_TOKEN, U = 'http://localhost:4000/api/crm/education/one-arrivals/backfill';
+let after = Number(process.env.AFTER || 0);
+const post = async q => { const r = await fetch(U + q, { method: 'POST', headers: { 'X-Crm-Service-Token': T } }); if (!r.ok) throw new Error(r.status + ' ' + await r.text()); return (await r.json()).data; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+(async () => { for (;;) {
+  const d = await post('?after=' + after);
+  if (d.remaining === 0 && d.outbox_pending === 0) { console.log(new Date().toISOString(), 'listo'); break; }
+  if (d.outbox_pending !== 0 || d.remaining === 0) { await sleep(5000); continue; }
+  const a = await post('?after=' + after + '&limit=500&apply=1'); after = a.next_after;
+  console.log(new Date().toISOString(), 'after=' + after, 'quedan=' + a.remaining);
+} })().catch(e => { console.error(new Date().toISOString(), 'error after=' + after, e.message); process.exit(1); });
+EOF
+nohup docker exec -i -e AFTER=${AFTER:-0} mali-whatsapp-api node - < ~/fase4-backfill.js > ~/fase4-backfill.log 2>&1 &
+tail -f ~/fase4-backfill.log   # Ctrl+C solo cierra la vista; el envío sigue
 ```
 
 Control: `education_lead_cycles` de mali-whatsapp = ciclos de ONE con `waCycleId` distinto + los que quedaron en «Requiere
@@ -252,6 +258,70 @@ En ONE, los ciclos que vienen de mali-whatsapp quedaron así:
 Ningún cierre de la migración se copió a mali-whatsapp, y no quedó ningún ciclo sin captación.
 
 Producción (lectura del 13 de diciembre): 21.253 ciclos, 29.645 llegadas, unas 1 h de envío.
+
+### Resultado en producción (13 de diciembre)
+
+Envío de 08:00 a 08:41 UTC, sin errores de envío. De los 21.253 ciclos de mali-whatsapp:
+- 21.188 tienen su ciclo en ONE.
+- 58 se unieron a un ciclo de ONE que ya tenía otro ciclo de mali-whatsapp: quedaron en «Requiere revisión» con sus 70
+  llegadas guardadas (72 fichas en revisión en total).
+- 7 no tienen llegadas (los mismos de la lectura previa) y no se envían.
+
+Ciclos de ONE que vienen de mali-whatsapp: 4.414 abiertos (41 en «Pago reportado»), 12.448 cerrados por inactividad de la
+migración, 1.350 cerrados porque ya lo estaban en mali-whatsapp. Ninguno sin captación y ninguna sincronización pendiente a
+mali-whatsapp.
+
+Un evento quedó con error (`wa-entry-educacion-origin:16868`, ciclo 11636): dos llegadas del mismo chat se aplicaron a la vez
+en `api` y `api-worker` y la segunda chocó al guardar la conversación. La ficha quedó bien. Arreglado en local con
+`createMany(..., skipDuplicates)`; sale con la fase 5.
+
+59 cierres de la migración sí llegaron a mali-whatsapp (aparecen allá como «lost»; ciclos sin actividad desde junio a
+noviembre): la sincronización tomó el ciclo entre su alta y su cierre. No se repite, porque la migración ya terminó y una llegada
+en vivo nunca cierra. Otros 2 «lost» son ciclos de Prospectia que ya estaban en «Sin respuesta»: ONE manda, como debe.
+
+## Fase 5: mali-whatsapp deja de ser dueño del ciclo (plan, 13 de diciembre)
+
+Fases 3 y 4 publicadas el 13 de diciembre a las 07:46 UTC (ONE `3ce08c6`, mali-whatsapp `5a77e73`). Respaldo previo de ONE en
+el servidor: `~/mali_one_pre_fase4.dump`.
+
+Decisiones de Luis:
+- El panel junto al chat de mali-whatsapp es **solo lectura** (etapa, asesor, siguiente acción) con «Abrir ficha en ONE».
+- «Tomar lead» en mali-whatsapp **se lo pide a ONE** y muestra lo que ONE responde. La asignación automática de
+  mali-whatsapp se apaga.
+- La pantalla de ciclos de mali-whatsapp se queda. El asesor puede cambiar **algunas etapas** (las mismas que ONE deja cambiar a
+  mano: no «Pago reportado», «Venta exitosa» ni los cierres por tiempo), y **nunca el asesor**: eso solo lo hace el coordinador.
+
+Lo que ya existe: un cambio de etapa en mali-whatsapp viaja a ONE (`education.cycle.update` → `applyWaCycleStage`), ONE decide
+(no acepta ventas, pagos en revisión ni cambios más viejos que uno hecho en ONE) y devuelve el resultado
+(`EducacionWaStageSync` → `applyStageFromOne` / `applyAssigneeFromOne`).
+
+Piezas, en orden:
+
+| # | Repo | Pieza | Dónde |
+| --- | --- | --- | --- |
+| 1 | mali-whatsapp | **Hecho en local.** Apagar los vencimientos propios (vencía a los 60 días de la llegada en todas las categorías) | `maintenance-queue.processor.ts` → `expireDueCycles` |
+| 2 | ambos | **Hecho en local.** Dos botones reparten en ONE los ciclos abiertos sin asesor, los más antiguos primero: «Repartir por carga» (al asesor con menos ciclos abiertos) y «Repartir equitativamente» (la misma cantidad a cada uno, sin mirar lo que ya tiene). Solo entre asesores comerciales a los que mali-whatsapp acepta el ciclo (todos los programas o el de la categoría). Antes, los que ya tienen asesor en mali-whatsapp lo toman (en producción eran 99 el 13/12). ONE ya no llama al reparto de mali-whatsapp | ONE `distributeUnassigned` (`educacion-cycle.service.ts`); WA `catalogs` devuelve `role`, `programs`, `all_programs` |
+| 3 | ambos | **Hecho en local.** Etapas: ya estaba cubierto; el servidor y la pantalla de mali-whatsapp rechazan «Pago reportado» y «Venta exitosa» a mano, igual que ONE. Asesor: solo coordinadores (decisión del 13/12). En mali-whatsapp el rol supervisor ya no tiene `conversations.assign` (asignar un chat cambia el asesor del ciclo y llega a ONE por `education.cycle.update`); en producción quedan 13 coordinadores y master. En ONE no hay rol: el botón para reasignar de la ficha solo aparece en la vista Coordinador («Cola del equipo») | WA `role-permissions.ts` (`SUPERVISOR` sin `CONVERSATIONS_ASSIGN`); ONE `crm-educacion-cola-panel.tsx` (`fromTeamView`) |
+| 4 | mali-whatsapp | **Decidido el 13/12: se deja como está por ahora, sin código.** «Tomar lead» solo toma ciclos sin asesor en mali-whatsapp, y ese asesor llega a ONE por `education.cycle.update` (`adoptAdvisor`). No hay autoasignación al responder. Se quita el botón cuando el CRM esté listo | WA `attention/start` (`startAttention`) |
+| 5 | ambos | **Hecho en local.** La cabecera del chat muestra el bloque «En MALI ONE», de solo lectura: etapa y asesor según ONE, próxima tarea (o ciclo cerrado / pago en revisión) y el enlace «Abrir ficha en ONE» (`/admin/crm-educacion?ciclo=<id>` abre esa ficha). Revisado en pantalla el 14/12 con un usuario de Educación, angosta y ancha; el bloque tiene fila propia en la cabecera (`inbox.css`, `.inbox-chat-header-context--one`). El selector de etapas permitidas de mali-whatsapp se mantiene por ahora (decisión del 14/12). Si ONE no responde, el chat sigue sin el bloque | ONE `GET internal/cycles/by-wa/:waCycleId` (`summaryForWaCycle`), cola con `?ciclo=`; WA `GET leads/one/cycle` (`cycleSummary`, `labelsForOne`), `ConversationsInboxPage.tsx` (`ProfileBlock`) |
+| 6 | ONE | **Revisado, sin código todavía.** Retirar las filas leídas al vuelo (`readStandaloneWa`), conservando el «no leído». Lectura de producción del 14/12: 66 ciclos de mali-whatsapp no tienen ciclo en ONE; 51 están cerrados (28 duplicados unidos, 17 vencidos, 6 vendidos el 18/11) y 15 abiertos. Los 15 abiertos son segundos ciclos de personas que ya tienen un ciclo abierto en ONE (las llegadas que se unieron, ver «Resultado en producción»), así que nadie desaparece de ONE. Pero el «no leído» se busca hoy por ciclo de mali-whatsapp (`waUnread` por `waCycleId`): hay que buscarlo también por contacto (`waContactId`), o el chat sin leer de esos 15 deja de marcarse. Lo que se quita: `readStandaloneWa`, `getStandaloneWaDetail`, `waQueueItem` y el filtrado de filas `wa` en `listQueue`, `queueFilterOptions` y `listQueueAdvisors`; cambian `educacion-cycle.scope.test.ts` y `educacion-autoclose.test.ts` (`waToReassign`) | `educacion-cycle.service.ts`; el panel web ya trata `origin: 'wa'` y seguiría sin filas de ese tipo |
+| 7 | ONE | Sin empezar. Dejar de copiar la ficha web a mali-whatsapp. Pregunta abierta: si los asesores usan esa copia para escribir primero a los leads de la web | ingesta `widget.lead`; `syncEducacionLead` en `whatsapp-crm-client.service.ts`, llamado desde `widgets/educacion/educacion-leads.service.ts` |
+
+### Para publicar la fase 5
+
+- Sale junto con lo pendiente de las fases 3 y 4: `createMany(..., skipDuplicates)` en `educacion-channel-apply.service.ts`.
+- Primero ONE, después mali-whatsapp: el bloque «En MALI ONE» y el reparto con `programs` / `all_programs` necesitan las rutas
+  nuevas de cada lado. Si sale uno solo, el bloque no aparece y el reparto se queda sin asesores elegibles, sin romper nada más.
+- ONE necesita `APP_URL` para el enlace «Abrir ficha en ONE»; mali-whatsapp usa `MALI_ONE_API_URL` y
+  `MALI_ONE_CRM_EDUCACION_SERVICE_TOKEN`, los mismos de los pagos.
+- Los 2 supervisores de mali-whatsapp dejan de poder asignar chats (avisarles).
+- En ONE el cambio de asesor solo se limita en la pantalla (vista Coordinador); el servidor no lo restringe, porque ONE todavía
+  no tiene rol coordinador (`EDUCACION_ROLES_ACTIVE = false`).
+- En local, `WA_STAGE_SYNC_ENABLED` está apagado: el asesor que reparte ONE no llega a mali-whatsapp. En producción está
+  encendido y por eso las dos pantallas coinciden.
+
+Fuera de la fase 5, para después: retirar `commercialAuthority` (29 usos en ONE) y el reconocimiento de enlaces de
+mali-whatsapp (no estorba: ONE ya reconoce los enlaces desde la fase 3).
 
 ## Cómo probar (en local, nunca en producción)
 

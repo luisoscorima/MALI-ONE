@@ -31,6 +31,24 @@ export async function adoptAdvisor(prisma: PrismaService, input: {
   return 'aplicado';
 }
 
+/**
+ * Asesores comerciales a los que mali-whatsapp acepta el ciclo (su userWorksArea): acceso a todos los programas de
+ * Educación, o el programa de la categoría (CA, EP); para general y otras, cualquier programa.
+ */
+export function advisorsForCategory(
+  directory: Array<{ email?: string; role?: string; all_programs?: boolean; programs?: string[] }>, category: string,
+): string[] {
+  const byProgram = category === 'ca' || category === 'ep';
+  return [...new Set(directory.flatMap(advisor => advisor.role === 'asesor_comercial' && advisor.email
+    && (advisor.all_programs || (byProgram ? advisor.programs?.includes(category) : advisor.programs?.length))
+    ? [advisor.email.toLowerCase()] : []))].sort();
+}
+
+/** Igual que el reparto de mali-whatsapp: el de menos ciclos abiertos; empate, el primero por correo. */
+export function pickLeastLoaded(candidates: string[], workload: Map<string, number>): string | null {
+  return [...candidates].sort((a, b) => (workload.get(a) ?? 0) - (workload.get(b) ?? 0) || a.localeCompare(b))[0] ?? null;
+}
+
 export function validEmail(value: unknown): string | null {
   const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;

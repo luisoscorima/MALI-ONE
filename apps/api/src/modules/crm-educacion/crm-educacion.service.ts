@@ -206,16 +206,6 @@ export class CrmEducacionService {
     }
   }
 
-  distribute(params: { categoria: string; channel?: string; q?: string }, actorEmail: string) {
-    this.ensureConfigured();
-    return this.crm.distributeEducation({
-      area: toWhatsAppAreaQuery(params.categoria),
-      channel: params.channel,
-      q: params.q,
-      actor_email: actorEmail,
-    });
-  }
-
   review(id: number, body: {
     area: string; action: 'open_new' | 'keep_existing' | 'dismiss';
   }, actorEmail: string) {

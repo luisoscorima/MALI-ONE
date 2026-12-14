@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
 } from '@dnd-kit/core';
@@ -495,6 +496,18 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- params se resume en paramsKey
   }, [paramsKey, page, ready, revision, live, display]);
 
+  // ?ciclo=<id>: «Abrir ficha en ONE» desde mali-whatsapp abre esa ficha sobre la lista.
+  const [searchParams] = useSearchParams();
+  const linkedCycle = searchParams.get('ciclo');
+  useEffect(() => {
+    if (!linkedCycle) return;
+    let cancelled = false;
+    void api.listCrmEducationQueue({ view: 'all_cycles', ciclo: linkedCycle, limit: 1 }).then(result => {
+      if (!cancelled && result.items[0]) setRelatedRow(result.items[0]);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [linkedCycle]);
+
   // Contadores de las tarjetas superiores: misma cartera y categoría, sin búsqueda ni otros filtros.
   useEffect(() => {
     if (!ready) return;
@@ -532,6 +545,8 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const detailProps = {
     live, portfolioAdvisor: view === 'cycles' ? advisor : undefined, onAssociatePayment,
     advisors, actor, canAssign: Boolean(queue?.can_assign),
+    // Cambiar el asesor solo desde la vista Coordinador (Cola del equipo), no desde la bandeja del asesor.
+    fromTeamView: view === 'queue',
     onSaved: () => setRevision(value => value + 1), onAssigned: onOwnersChanged,
   };
 
@@ -1066,7 +1081,7 @@ function StageStepper({ cycle }: { cycle: { stage_slug: string; closed_at: strin
   </ol>;
 }
 
-function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors, actor, canAssign, onSaved, onAssigned, onAssociatePayment }: {
+function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors, actor, canAssign, fromTeamView, onSaved, onAssigned, onAssociatePayment }: {
   row: QueueItem;
   live: number;
   onBack: () => void;
@@ -1075,6 +1090,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   advisors: Advisor[];
   actor: string;
   canAssign: boolean;
+  fromTeamView: boolean;
   onSaved: () => void;
   onAssigned: () => void;
   onAssociatePayment: (id: number) => void;
@@ -1138,7 +1154,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   // La etapa se sincroniza con WA y Prospectia: se cambia en cualquier ciclo guardado en ONE.
   const isOwner = Boolean(actor && [detail?.advisor_email?.toLowerCase(), detail?.next_action_owner_email?.toLowerCase()].includes(actor));
   const canChangeStage = row.origin === 'one' && detail && !detail.closed_at && (isOwner || canAssign);
-  const canReassign = canAssign && inOne && detail && !detail.closed_at && advisors.length > 0;
+  const canReassign = canAssign && fromTeamView && inOne && detail && !detail.closed_at && advisors.length > 0;
   const selectedStage = stageDraft || cycle.stage_slug;
   const whatsappChats = detail?.whatsapp_chats ?? [];
   // Solo chats de WhatsApp: conversation_url puede ser de Prospectia, que tiene su propio botón.

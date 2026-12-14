@@ -1197,9 +1197,12 @@ export const api = {
     origin?: 'whatsapp' | 'prospectia' | 'web' | 'meta' | 'tiktok' | 'anura' | 'manual';
     interaction?: 'whatsapp' | 'prospectia' | 'anura' | 'manual' | 'none';
     source?: string; medium?: string; campaign?: string;
+    /** Un ciclo por id (enlace «Abrir ficha en ONE»). */
+    ciclo?: string;
   }) => {
     const qs = new URLSearchParams();
     if (params?.categoria) qs.set('categoria', params.categoria);
+    if (params?.ciclo) qs.set('ciclo', params.ciclo);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.limit) qs.set('limit', String(params.limit));
     if (params?.view) qs.set('view', params.view);
@@ -1388,8 +1391,8 @@ export const api = {
     }>('/api/crm-educacion/activities/anura/import', {
       method: 'POST', body: JSON.stringify(body ?? { hours: 24, limit: 40 }),
     }),
-  distributeCrmEducation: (params: { categoria: EducationCategoryScope; channel?: string; q?: string }) =>
-    request<{ assigned: number; by_area: Array<{ area: string; assigned: number }> }>(
+  distributeCrmEducation: (params: { categoria: EducationCategoryScope; channel?: string; q?: string; modo?: 'carga' | 'equitativo' }) =>
+    request<{ assigned: number; by_area: Array<{ area: string; assigned: number }>; kept_wa_advisor?: number }>(
       '/api/crm-educacion/distribute', { method: 'POST', body: JSON.stringify(params) }),
   reviewCrmEducationLead: (id: number, body: { area: EducationArea;
     action: 'open_new' | 'keep_existing' | 'dismiss' }) =>

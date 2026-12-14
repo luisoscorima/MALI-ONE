@@ -23,6 +23,7 @@ import { EducacionChannelEventService } from './educacion-channel-event.service'
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
+import { EducacionCycleService } from './educacion-cycle.service';
 
 class WaContactSnapshot {
   @IsOptional() @IsString() @MaxLength(150) name?: string;
@@ -72,6 +73,7 @@ export class CrmEducacionInternalController {
     private readonly waStageSync: EducacionWaStageSyncService,
     private readonly paymentFlow: EducacionPaymentFlowService,
     private readonly config: ConfigService,
+    private readonly cycles: EducacionCycleService,
   ) {}
 
   private assertServiceToken(headerToken?: string, authorization?: string): void {
@@ -165,6 +167,27 @@ export class CrmEducacionInternalController {
     this.assertServiceToken(headerToken, authorization);
     const sale = await this.sales.getByCycle(waCycleId);
     return { payment_link: this.sales.paymentLinkOf(sale) };
+  }
+
+  /** Panel de solo lectura junto al chat de mali-whatsapp: el ciclo según ONE y el enlace a su ficha. */
+  @Public()
+  @Get('cycles/by-wa/:waCycleId')
+  async cycleByWa(
+    @Param('waCycleId', ParseIntPipe) waCycleId: number,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    const cycle = await this.cycles.summaryForWaCycle(waCycleId);
+    if (!cycle) return { cycle: null };
+    const appUrl = String(this.config.get('APP_URL') ?? '').replace(/\/$/, '');
+    return {
+      cycle: {
+        ...cycle,
+        payment_link: this.sales.paymentLinkOf(await this.sales.getByCycle(waCycleId)),
+        ficha_url: appUrl ? `${appUrl}/admin/crm-educacion?ciclo=${encodeURIComponent(cycle.opportunity_id)}` : null,
+      },
+    };
   }
 
   /**

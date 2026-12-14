@@ -267,7 +267,7 @@ export function CrmEducacionPage() {
   const [reviewEntryError, setReviewEntryError] = useState('');
   const [managementCatalog, setManagementCatalog] = useState<EducationManagementCatalog>({ advisors: [], statuses: [] });
   const [managementSaving, setManagementSaving] = useState(false);
-  const [distributing, setDistributing] = useState(false);
+  const [distributing, setDistributing] = useState<'carga' | 'equitativo' | null>(null);
   const [paymentDialogCycle, setPaymentDialogCycle] = useState<number | null>(null);
   const [paymentCyclePrefill, setPaymentCyclePrefill] = useState('');
   const [ingestingProspectia, setIngestingProspectia] = useState(false);
@@ -625,14 +625,14 @@ export function CrmEducacionPage() {
     }
   }
 
-  async function distributeLeads() {
-    setDistributing(true);
+  async function distributeLeads(modo: 'carga' | 'equitativo') {
+    setDistributing(modo);
     try {
-      const result = await api.distributeCrmEducation(needsTeamWork ? { categoria } : { categoria, channel, q: debouncedOpportunityQ });
-      toast.success(`${result.assigned} leads asignados`);
+      const result = await api.distributeCrmEducation(needsTeamWork ? { categoria, modo } : { categoria, channel, q: debouncedOpportunityQ, modo });
+      toast.success(`${result.assigned} leads asignados${result.kept_wa_advisor ? ` · ${result.kept_wa_advisor} conservaron su asesor de WhatsApp` : ''}`);
       await (needsTeamWork ? Promise.all([loadSla(), loadReviewEntries()]) : Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]));
     } catch (error) { toast.error(error instanceof Error ? error.message : 'No se pudieron asignar los leads'); }
-    finally { setDistributing(false); }
+    finally { setDistributing(null); }
   }
 
   const areaAttributes = useMemo(() => catalog.attributes.filter((d) =>
@@ -1126,9 +1126,16 @@ export function CrmEducacionPage() {
           onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-4">
             <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
             {slaSummary}
-            <Button disabled={distributing} onClick={() => void distributeLeads()}>
-              {distributing ? 'Asignando…' : 'Asignar automáticamente en WhatsApp'}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={!!distributing} onClick={() => void distributeLeads('carga')}
+                title="Cada lead va al asesor con menos ciclos abiertos">
+                {distributing === 'carga' ? 'Asignando…' : 'Repartir por carga'}
+              </Button>
+              <Button variant="outline" disabled={!!distributing} onClick={() => void distributeLeads('equitativo')}
+                title="La misma cantidad de leads a cada asesor, sin mirar lo que ya tiene">
+                {distributing === 'equitativo' ? 'Asignando…' : 'Repartir equitativamente'}
+              </Button>
+            </div>
             {reentries}
           </div>} />
       </TabsContent>
@@ -1276,11 +1283,18 @@ export function CrmEducacionPage() {
               </SelectContent>
             </Select>
           </div>
-          {(opportunityView === 'open' || opportunityView === 'unassigned') && <Button disabled={distributing}
-            onClick={() => void distributeLeads()}>
-            <UsersRound className="mr-1 size-4" />
-            {distributing ? 'Asignando…' : 'Asignar automáticamente'}
-          </Button>}
+          {(opportunityView === 'open' || opportunityView === 'unassigned') && <>
+            <Button disabled={!!distributing} onClick={() => void distributeLeads('carga')}
+              title="Cada lead va al asesor con menos ciclos abiertos">
+              <UsersRound className="mr-1 size-4" />
+              {distributing === 'carga' ? 'Asignando…' : 'Repartir por carga'}
+            </Button>
+            <Button variant="outline" disabled={!!distributing} onClick={() => void distributeLeads('equitativo')}
+              title="La misma cantidad de leads a cada asesor, sin mirar lo que ya tiene">
+              <UsersRound className="mr-1 size-4" />
+              {distributing === 'equitativo' ? 'Asignando…' : 'Repartir equitativamente'}
+            </Button>
+          </>}
           <Button variant="outline"
             disabled={ingestingProspectia || prospectiaIngest.running || !prospectiaIngest.enabled}
             onClick={() => void ingestProspectia()}>

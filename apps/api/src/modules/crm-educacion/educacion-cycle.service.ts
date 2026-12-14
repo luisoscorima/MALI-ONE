@@ -16,6 +16,8 @@ import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { missingSaleData } from './educacion-sale-data';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import { classifyWaChannel, type Captacion, type LinkSourceMap } from './educacion-captacion';
+import { advisorsForCategory, pickLeastLoaded } from './educacion-advisor';
+import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import {
   EDUCACION_LEGACY_STAGE_MAP,
   limaDayKey,
@@ -178,6 +180,7 @@ export class EducacionCycleService {
     private readonly waQueue?: EducacionWaQueueService,
     private readonly prospectia?: ProspectiaClientService,
     private readonly captacion?: EducacionCaptacionService,
+    private readonly waStageSync?: EducacionWaStageSyncService,
   ) {}
 
   private async readStandaloneWa() {
@@ -305,6 +308,54 @@ export class EducacionCycleService {
         include: { person: true, beneficiary: true },
       });
     });
+  }
+
+  /**
+   * Reparto automático de los ciclos abiertos sin asesor, los más antiguos primero. Modo «carga»: al asesor comercial
+   * con menos ciclos abiertos (la regla que usaba mali-whatsapp). Modo «equitativo»: la misma cantidad a cada asesor,
+   * sin mirar lo que ya tiene. Cada uno pasa por assignFromQueue.
+   */
+  async distributeUnassigned(input: {
+    categoria: string; modo?: 'carga' | 'equitativo'; actorEmail: string; isCoordinator: boolean;
+  }) {
+    if (!input.isCoordinator) throw new ForbiddenException('Solo el coordinador puede repartir la cola');
+    if (!this.waQueue || !this.waStageSync) throw new BadRequestException('mali-whatsapp no configurado: no hay lista de asesores');
+    const directory = await this.waQueue.advisorDirectory();
+    const categoria = input.categoria === 'all' ? null : input.categoria;
+    const where: Prisma.EducacionOpportunityWhereInput = {
+      closedAt: null, commercialAuthority: 'one', OR: [{ advisorEmail: null }, { advisorEmail: '' }],
+      ...(categoria === 'otros' ? { category: { notIn: ['ca', 'ep'] } } : categoria ? { category: categoria } : {}),
+    };
+    // Antes de repartir, los que ya tienen asesor en mali-whatsapp lo toman (no se le cambia el dueño a un chat).
+    const linked = await this.prisma.educacionOpportunity.findMany({
+      where: { ...where, waCycleId: { not: null } }, select: { id: true },
+    });
+    const adopted = linked.length ? (await this.waStageSync.reconcileAdvisors(true, linked.map(row => row.id))).to_one : 0;
+    const pending = await this.prisma.educacionOpportunity.findMany({
+      where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, category: true },
+    });
+    const open = input.modo === 'equitativo' ? [] : await this.prisma.educacionOpportunity.groupBy({
+      by: ['advisorEmail'], where: { closedAt: null, advisorEmail: { not: null } }, _count: { _all: true },
+    });
+    // Equitativo: solo cuenta lo repartido en esta vuelta. shortcut: el sobrante va a los primeros por correo; rotarlo si se nota.
+    const workload = new Map(open.map(row => [row.advisorEmail!.toLowerCase(), row._count._all]));
+    const byArea = new Map<string, number>();
+    for (const opp of pending) {
+      const area = opp.category === 'ca' || opp.category === 'ep' ? opp.category : 'general';
+      const advisor = pickLeastLoaded(advisorsForCategory(directory, area), workload);
+      if (!advisor) continue;
+      // shortcut: sin bloqueo; si dos coordinadores reparten a la vez, el segundo puede reasignar un ciclo recién repartido.
+      const fresh = await this.prisma.educacionOpportunity.findUnique({ where: { id: opp.id }, select: { advisorEmail: true, closedAt: true } });
+      if (fresh?.advisorEmail || fresh?.closedAt) continue;
+      await this.assignFromQueue({
+        opportunityId: opp.id, advisorEmail: advisor, actorEmail: input.actorEmail, isCoordinator: true,
+        reason: input.modo === 'equitativo' ? 'Reparto automático (equitativo)' : 'Reparto automático (menos ciclos abiertos)',
+      });
+      workload.set(advisor, (workload.get(advisor) ?? 0) + 1);
+      byArea.set(area, (byArea.get(area) ?? 0) + 1);
+    }
+    const by_area = [...byArea].map(([area, assigned]) => ({ area, assigned }));
+    return { assigned: by_area.reduce((sum, row) => sum + row.assigned, 0), by_area, kept_wa_advisor: adopted };
   }
 
   /** Reasignación manual (solo coordinador) con motivo. */
@@ -591,6 +642,31 @@ export class EducacionCycleService {
   }
 
   /** Detalle de ciclo para ficha del asesor. */
+  /** Resumen de solo lectura para el panel junto al chat de mali-whatsapp (fase 5). null si el ciclo no está en ONE. */
+  async summaryForWaCycle(waCycleId: number) {
+    const row = await this.prisma.educacionOpportunity.findFirst({
+      where: { waCycleId }, orderBy: { createdAt: 'desc' },
+      select: {
+        id: true, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true, paymentReviewPending: true,
+        nextActionType: true, nextActionAt: true, interestCourse: true, category: true,
+        captureSourceSlug: true, captureMedium: true, captureCampaign: true, captureDetail: true, captureSystem: true,
+        captureAt: true,
+      },
+    });
+    if (!row) return null;
+    return {
+      opportunity_id: row.id, category: row.category, stage_slug: normalizeEducacionStage(row.stageSlug),
+      closed_at: row.closedAt?.toISOString() ?? null, close_reason: row.closeReason,
+      advisor_email: row.advisorEmail?.toLowerCase() ?? null, payment_review_pending: row.paymentReviewPending,
+      next_action_type: row.nextActionType, next_action_at: row.nextActionAt?.toISOString() ?? null,
+      interest_course: row.interestCourse,
+      captacion: captacionDto(row.captureSourceSlug ? {
+        source: row.captureSourceSlug, medium: row.captureMedium as Captacion['medium'], campaign: row.captureCampaign,
+        detail: row.captureDetail, system: row.captureSystem as Captacion['system'],
+      } : null, row.captureAt),
+    };
+  }
+
   async getCycleDetail(
     opportunityId: string,
     access?: { actorEmail: string; isCoordinator: boolean },
@@ -851,6 +927,8 @@ export class EducacionCycleService {
     /** Rango sobre la fecha de último contacto. */
     from?: Date;
     to?: Date;
+    /** Un ciclo de ONE por id: enlace «Abrir ficha en ONE» desde mali-whatsapp. */
+    opportunityId?: string;
   }) {
     const page = Number.isSafeInteger(params.page) ? Math.max(1, params.page!) : 1;
     const limit = Number.isSafeInteger(params.limit) ? Math.min(100, Math.max(1, params.limit!)) : 25;
@@ -867,6 +945,10 @@ export class EducacionCycleService {
     const owned = { advisorEmail: advisorIs };
     const covered = { closedAt: null, nextActionOwnerEmail: advisorIs, nextActionType: { not: null } };
     const scope = { OR: [owned, covered] };
+    if (params.opportunityId) {
+      clauses.push({ id: params.opportunityId });
+      params = { ...params, system: 'one' };
+    }
     if (portfolio) {
       if (!isCoordinator || advisor || (!params.contactId && !params.waContactId)) clauses.push(scope);
       if (params.cycleState) clauses.push({ closedAt: params.cycleState === 'open' ? null : { not: null } });

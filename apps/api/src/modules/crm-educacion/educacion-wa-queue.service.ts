@@ -13,6 +13,11 @@ export class EducacionWaQueueService {
 
   constructor(private readonly client: WhatsappCrmClientService) {}
 
+  /** Asesores de mali-whatsapp con rol y áreas; falla si mali-whatsapp no responde. */
+  advisorDirectory() {
+    return this.client.educationAdvisorDirectory();
+  }
+
   /** correo → «Primer nombre Primer apellido» (catálogo de asesores de WA). */
   async advisorLabels() {
     try {
