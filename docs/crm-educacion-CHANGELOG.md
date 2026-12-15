@@ -2,12 +2,18 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
-## [2026-12-15] — la cola deja de leer ciclos de mali-whatsapp (local, sin commit)
+## [2026-12-15] — la ficha web deja de copiarse a mali-whatsapp (local, sin commit)
+
+- `EducacionLeadsService.createLead` ya no llama a mali-whatsapp (`/api/crm/origins`) y guarda `waStatus = 'skipped'`. Se
+  retiran `syncEducacionLead*` del cliente de mali-whatsapp, el reintento y `POST widgets/educacion/leads/retry-wa-sync`.
+  Las columnas `waStatus` y `waError` se conservan. Cierra la fase 5.
+
+## [2026-12-15] — la cola deja de leer ciclos de mali-whatsapp (publicado)
 
 - Se retiran las filas leídas al vuelo (`readStandaloneWa`, `getStandaloneWaDetail`, `waQueueItem`): la cola, los filtros y la
   lista de asesores solo leen ciclos de ONE. El «no leído» de un ciclo de mali-whatsapp sin ciclo en ONE se marca por contacto
   en los ciclos abiertos de la persona. `wa-cycle-<id>` abre el ciclo de ONE enlazado.
-- Un ciclo abierto de mali-whatsapp sin llegada («Iniciar atención») entra a ONE como llegada de «Registro del asesor» al recibir
+- Un ciclo abierto de mali-whatsapp sin llegada (botón «Iniciar ciclo») entra a ONE como llegada de «Registro del asesor» al recibir
   `education.cycle.insert/update` (`applyWaCycleEvent` en `educacion-channel-apply.service.ts`). Espera 2 minutos a la llegada
   y deja de reintentar al día si mali-whatsapp no muestra el ciclo.
 

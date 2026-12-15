@@ -87,7 +87,7 @@ editable en ONE. La Campaña y el Detalle se guardan tal como llegan, sin agrupa
 | mali-whatsapp | Botón de la web | Web MALI | Botón o anuncio a WhatsApp | Página |
 | mali-whatsapp | Mensaje que viene de un enlace de ONE | La del enlace (o Sin dato) | Enlace MALI ONE | Etiqueta |
 | mali-whatsapp | Mensaje sin pista | Directo | Mensaje directo | — |
-| mali-whatsapp | «Iniciar atención» sin llegada previa | Sin dato | Registro del asesor | Iniciar atención en mali-whatsapp |
+| mali-whatsapp | Botón «Iniciar ciclo» del chat, sin llegada previa | Sin dato | Registro del asesor | Botón «Iniciar ciclo» en mali-whatsapp |
 | ONE | Ficha web (widget) | Web MALI | Formulario | Página |
 | ONE | Registro del asesor | La elige el asesor | Registro del asesor | — |
 | ONE | Importación | Columna del archivo | Importación | Nombre del archivo |
@@ -120,8 +120,8 @@ Fuente aprobada de las etiquetas existentes (12/12):
 ### Ficha web (widget)
 
 Es de ONE. El widget recibe del documento padre la URL, el referrer, el origen (`wordpress_widget` o `landing`), las UTM y los
-click ids (`gclid`, `fbclid`), y los conserva en la sesión hasta el envío. Hoy ONE además copia la ficha a mali-whatsapp; esa copia
-se retira (ver pendientes).
+click ids (`gclid`, `fbclid`), y los conserva en la sesión hasta el envío. ONE ya no copia la ficha a mali-whatsapp: el contacto
+aparece allí cuando la persona escribe.
 
 ### Cuándo nace un ciclo nuevo
 
@@ -233,7 +233,6 @@ otro curso, nace otro ciclo del mismo lead.
 - Quién registra la matrícula y qué requisitos la habilitan (pago, datos, sin observaciones).
 - Observación como lista cerrada por etapa: hay que definir las opciones.
 - Quitar «Tomar lead» de mali-whatsapp cuando el CRM esté cerrado.
-- Si los asesores usan la copia de la ficha web en mali-whatsapp para escribir primero, cómo se envía la bienvenida al retirarla.
 - Con marketing: si la pauta de Meta y TikTok se detuvo a fin de noviembre (los contactos de diciembre sin atributos pasarían a
   «Directo»), si los formularios de Meta se dejaron de usar y si los anuncios de TikTok a WhatsApp ya usan enlaces de ONE.
 - Ratificar estas reglas con asesor, coordinador y Caja con cinco casos: compra normal, captación repetida por otro medio,

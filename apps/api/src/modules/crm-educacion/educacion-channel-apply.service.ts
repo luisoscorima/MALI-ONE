@@ -122,7 +122,7 @@ export class EducacionChannelApplyService {
   }
 
   /**
-   * Un ciclo abierto en mali-whatsapp sin ninguna llegada («Iniciar atención») no avisaría nunca a ONE:
+   * Un ciclo abierto en mali-whatsapp sin ninguna llegada (botón «Iniciar ciclo») no avisaría nunca a ONE:
    * ONE crea el suyo como registro del asesor. Si tuvo llegada, la llegada crea o une el ciclo.
    */
   private async applyWaCycleEvent(payload: Record<string, unknown>, occurredAt: Date) {
@@ -143,7 +143,7 @@ export class EducacionChannelApplyService {
     if (!cycle) return age < DAY_MS ? { deferred: true, reason: 'ciclo_no_visible_en_wa' } : { skipped: true, reason: 'ciclo_no_visible_en_wa' };
     if (cycle.closed_at) return { skipped: true, reason: 'cerrado_en_wa' };
     return this.applyWaArrival({
-      area: 'educacion', event_key: `cycle:${waCycleId}`, channel: 'other', source_label: 'Iniciar atención en mali-whatsapp',
+      area: 'educacion', event_key: `cycle:${waCycleId}`, channel: 'other', source_label: 'Botón «Iniciar ciclo» en mali-whatsapp',
       wa_cycle_id: waCycleId, wa_contact_id: cycle.contact_id, conversation_id: cycle.conversation_id, category: cycle.category,
       name: cycle.name, last_name: cycle.last_name, phone: cycle.phone, email: cycle.email, document_id: cycle.dni,
       wa_username: cycle.wa_username, wa_user_id: cycle.whatsapp_user_id, course: cycle.interest_course,

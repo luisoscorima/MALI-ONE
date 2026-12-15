@@ -41,7 +41,7 @@ secretos de producción a la máquina local.
 | `prospectia/` | Importación, webhook, etapa hacia Prospectia, mapeo de atributos |
 | `anura/` | Webhook e importación de llamadas |
 | `../links/whatsapp-ref.util.ts` | `matchWhatsappLink`: reconoce enlaces de ONE en el primer mensaje |
-| `../widgets/educacion/educacion-leads.service.ts` | Ficha web; hoy aún copia a mali-whatsapp (`syncEducacionLead*`) |
+| `../widgets/educacion/educacion-leads.service.ts` | Ficha web; crea el ciclo en ONE y no copia a mali-whatsapp |
 
 Web: `apps/web/src/pages/crm-educacion-page.tsx`, `crm-educacion-cola-panel.tsx` (cola y ficha), `crm-educacion-caja-panel.tsx`,
 `crm-educacion-family-panel.tsx`. Ruta `/admin/crm-educacion` (`?ciclo=<id>` abre una ficha).
@@ -88,7 +88,7 @@ aviso inmediato). Tipos que aplica `applyOne`:
 | Evento | Efecto en ONE |
 | --- | --- |
 | `education.lead.arrival` | Crea o une el ciclo con su captación (`sourceChannel: 'wa_mirror'`, `externalId: area:event_key`); guarda `waCycleId`, conversación y reconoce enlaces en `first_message_text` |
-| `education.cycle.insert/update` | Etapa y asesor de mali-whatsapp (`applyWaCycleStage`); ONE arbitra. Un ciclo abierto sin llegada en ONE («Iniciar atención») entra como llegada de «Registro del asesor» (`applyWaCycleEvent`) |
+| `education.cycle.insert/update` | Etapa y asesor de mali-whatsapp (`applyWaCycleStage`); ONE arbitra. Un ciclo abierto sin llegada en ONE (botón «Iniciar ciclo») entra como llegada de «Registro del asesor» (`applyWaCycleEvent`) |
 | `wa.message.inbound` / `wa.message.ambiguous` | Respuesta del cliente (reinicia toques) o mensaje por atribuir |
 | `wa.message.outbound`, `wa.template.followup`, `wa.campaign.send` | Toques |
 | `meta.leadgen`, `tiktok.leadgen`, `widget.lead`, `web.lead` | Formularios; se omiten si la llegada del mismo origen ya está en la cola |

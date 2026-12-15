@@ -32,23 +32,17 @@ primero ONE y después mali-whatsapp (ver [técnico §9](./crm-educacion/tecnico
 
 En orden. Cada bloque se puede publicar solo.
 
-### 1. Terminar la fase 5 (ONE deja de leer ciclos de mali-whatsapp)
+### 1. Fase 5 (ONE deja de leer ciclos de mali-whatsapp): cerrada
 
-- **Retirar las filas leídas al vuelo: hecho en local el 15/12, sin commit.** La cola, los filtros y la lista de asesores
-  solo leen ciclos de ONE (`educacion-cycle.service.ts`). El chat sin leer de un ciclo de mali-whatsapp que no tiene ciclo en ONE
-  marca por contacto los ciclos abiertos de esa persona. Un enlace viejo `wa-cycle-<id>` abre el ciclo de ONE enlazado. Probado
-  con una copia de producción del 15/12: 68 ciclos de mali-whatsapp sin ciclo en ONE, 17 abiertos, todos con ficha en ONE.
-- **Ciclos sin llegada: hecho en local el 15/12, sin commit.** «Iniciar atención / Tomar lead» de mali-whatsapp
-  (`startAttention`) abre un ciclo sin registrar llegada. Ahora ONE, al recibir el aviso de un ciclo abierto que no conoce y que
-  nunca tuvo llegada, lo trata como una llegada con Medio «Registro del asesor» y detalle «Iniciar atención en mali-whatsapp»:
-  crea el ciclo o lo une al ciclo abierto de la persona, como cualquier llegada. Espera 2 minutos por si la llegada viene detrás.
-  Probado con la copia de producción: el ciclo 21548 quedó abierto en ONE y el 21331 se unió al ciclo abierto de su persona.
-- **Al publicar estos dos cambios:** los avisos de los ciclos 21331 (13/12) y 21548 (15/12) ya se procesaron en producción y no se
-  repiten solos. El ciclo se crea en ONE con el próximo cambio de etapa en mali-whatsapp, o volviendo a marcar esos avisos como
-  pendientes (`processedAt = null` en `EducacionChannelEvent`, escritura en producción que hay que autorizar).
-- **Dejar de copiar la ficha web a mali-whatsapp** (`syncEducacionLead*` en `widgets/educacion/educacion-leads.service.ts`).
-  Antes: decidir si los asesores usan esa copia para escribir primero y, si es así, que ONE pida la bienvenida a mali-whatsapp y
-  enlace esa conversación al ciclo.
+- **Hecho y publicado el 15/12:** la cola, los filtros y la lista de asesores solo leen ciclos de ONE
+  (`educacion-cycle.service.ts`). El chat sin leer de un ciclo de mali-whatsapp sin ciclo en ONE marca por contacto los ciclos
+  abiertos de esa persona, y un enlace viejo `wa-cycle-<id>` abre el ciclo de ONE enlazado. Un ciclo abierto en mali-whatsapp
+  sin llegada (botón «Iniciar ciclo») entra a ONE como llegada de «Registro del asesor» (`applyWaCycleEvent`). El ciclo 21548, que
+  quedó fuera antes de publicar, se creó en producción volviendo a procesar su aviso (autorizado).
+- **Ficha web sin copia a mali-whatsapp: hecho en local el 15/12, sin commit.** La ficha solo crea el ciclo en ONE
+  (`waStatus = 'skipped'`); se retiraron `syncEducacionLead*`, el reintento y `POST widgets/educacion/leads/retry-wa-sync`. En
+  60 días, de 609 fichas web, un asesor escribió primero por mali-whatsapp en 3 y un envío masivo llegó primero en 10: eso ya no
+  es posible para quien no escribió. Si la persona escribe, mali-whatsapp crea el contacto y su llegada se une al ciclo de ONE.
 
 ### 2. Encender los roles (regla final de asignación)
 

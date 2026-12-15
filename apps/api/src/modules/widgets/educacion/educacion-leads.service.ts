@@ -4,10 +4,8 @@ import {
   EDUCACION_LEAD_SOURCE,
   normalizePersonName,
 } from '@mali-one/shared';
-import type { EducacionLead } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { RedisService } from '../../../core/redis/redis.service';
-import { WhatsappCrmClientService } from '../../crm/whatsapp-crm-client.service';
 import { EducacionOpportunityService } from '../../crm-educacion/prospectia/educacion-opportunity.service';
 import { EducacionIntakeService } from '../../crm-educacion/educacion-intake.service';
 import { CreateEducacionLeadDto } from '../dto/create-educacion-lead.dto';
@@ -20,7 +18,6 @@ export class EducacionLeadsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
-    private readonly crm: WhatsappCrmClientService,
     private readonly sheets: EducacionLeadsSheetsService,
     private readonly opportunities: EducacionOpportunityService,
     private readonly intake: EducacionIntakeService,
@@ -66,13 +63,14 @@ export class EducacionLeadsService {
         gclid: dto.gclid?.trim() || null,
         fbclid: dto.fbclid?.trim() || null,
         whatsappArea,
+        // La ficha ya no se copia a mali-whatsapp: el ciclo vive en ONE y el chat llega cuando la persona escribe.
+        waStatus: 'skipped',
         fuente: EDUCACION_LEAD_FUENTE,
         source: EDUCACION_LEAD_SOURCE,
         sheetStatus: this.sheets.enabled ? 'pending' : 'disabled',
       },
     });
 
-    await this.syncWhatsapp(lead);
     void this.syncSheet(lead.id);
     // Captación idempotente ONE (externalId = lead.id). Reintentos → un solo pendiente.
     let oneOpportunityId: string | null = null;
@@ -117,49 +115,6 @@ export class EducacionLeadsService {
       sheetStatus: updated.sheetStatus,
       oneOpportunityId,
     };
-  }
-
-  private async syncWhatsapp(lead: EducacionLead): Promise<void> {
-    if (!this.crm.configured) {
-      await this.prisma.educacionLead.update({
-        where: { id: lead.id },
-        data: { waStatus: 'skipped', waError: 'WhatsApp CRM no configurado' },
-      });
-      return;
-    }
-
-    try {
-      // Idempotente por (area, channel, external_id=lead.id) en WhatsApp.
-      await this.crm.syncEducacionLeadAsync(lead);
-      await this.prisma.educacionLead.update({
-        where: { id: lead.id },
-        data: { waStatus: 'ok', waError: null },
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`CRM sync falló para lead ${lead.id}: ${message}`);
-      await this.prisma.educacionLead.update({
-        where: { id: lead.id },
-        data: { waStatus: 'error', waError: message.slice(0, 500) },
-      });
-      // Un solo reintento diferido (evita doble fire inmediato).
-      setTimeout(() => {
-        this.crm.syncEducacionLead(lead);
-      }, 15_000);
-    }
-  }
-
-  /** Reintenta leads con waStatus=error (ops / cron). Idempotente por external_id. */
-  async retryFailedWhatsappSync(limit = 50): Promise<{ retried: number }> {
-    const failed = await this.prisma.educacionLead.findMany({
-      where: { waStatus: 'error' },
-      orderBy: { updatedAt: 'asc' },
-      take: Math.min(Math.max(limit, 1), 200),
-    });
-    for (const lead of failed) {
-      await this.syncWhatsapp(lead);
-    }
-    return { retried: failed.length };
   }
 
   private async syncSheet(leadId: string): Promise<void> {

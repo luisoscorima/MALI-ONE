@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { EducacionLead, PamRegistration } from '@prisma/client';
+import type { PamRegistration } from '@prisma/client';
 import { planToPamSegmentSlug } from '@mali-one/shared';
 import { PrismaService } from '../../core/prisma/prisma.service';
 
@@ -371,95 +371,6 @@ export class WhatsappCrmClientService {
         }`,
       );
     }
-  }
-
-  /** Fire-and-forget sync de lead Educación → WhatsApp CRM. */
-  syncEducacionLead(lead: EducacionLead): void {
-    void this.syncEducacionLeadAsync(lead).catch((err) => {
-      this.logger.warn(
-        `CRM sync failed for EducacionLead ${lead.id}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    });
-  }
-
-  async syncEducacionLeadAsync(lead: EducacionLead): Promise<void> {
-    if (!this.configured) {
-      this.logger.debug('WhatsApp CRM no configurado; omitiendo sync Educación');
-      return;
-    }
-
-    const phone = this.toE164Pe(lead.celular);
-    const email = String(lead.email ?? '').trim() || undefined;
-    const dni = String(lead.dni ?? '').trim() || null;
-    if (!phone && !email && !dni) {
-      throw new Error(
-        `Lead ${lead.id} sin phone, email ni dni; no se puede sincronizar`,
-      );
-    }
-
-    const lastName = String(lead.apellidos ?? '').trim();
-    const isLanding = lead.captureSource === 'landing';
-    const categoria = this.resolveEducacionCategoria(lead);
-
-    // Área canónica educacion + categoría (no educacion_ep/ca como área).
-    await this.request('POST', '/api/crm/origins', {
-      area: 'educacion',
-      categoria,
-      channel: 'widget',
-      external_id: String(lead.id),
-      source_key: isLanding
-        ? 'educacion_landing'
-        : 'educacion_lead_widget',
-      source_label: isLanding
-        ? 'Landing MALI Educación'
-        : 'Ficha web MALI Educación',
-      name: lead.nombres,
-      last_name: lastName,
-      phone: phone || undefined,
-      email,
-      dni,
-      opt_in: true,
-      opt_in_email: Boolean(lead.optInMarketing && email),
-      payload: {
-        fuente: lead.fuente,
-        source: lead.source,
-        programa: this.resolveEducacionPrograma(lead),
-        curso: lead.courseTitle ?? lead.courseSlug,
-        curso_url: lead.pageUrl,
-        page_url: lead.pageUrl,
-        capture_source: lead.captureSource,
-        referrer: lead.referrer,
-        utm_source: lead.utmSource,
-        utm_medium: lead.utmMedium,
-        utm_campaign: lead.utmCampaign,
-        utm_content: lead.utmContent,
-        utm_term: lead.utmTerm,
-        gclid: lead.gclid,
-        fbclid: lead.fbclid,
-        educacion_lead_id: lead.id,
-      },
-    });
-  }
-
-  /** Categoría comercial ca|ep (aliases legacy whatsappArea → categoría). */
-  private resolveEducacionCategoria(lead: EducacionLead): 'ca' | 'ep' {
-    const area = String(lead.whatsappArea ?? '').trim().toLowerCase();
-    if (area === 'educacion_ca' || area === 'ca') return 'ca';
-    return 'ep';
-  }
-
-  /** Segmento web para tipificación (EP / Diseño / CA). */
-  private resolveEducacionPrograma(lead: EducacionLead): string {
-    const url = String(lead.pageUrl ?? '').toLowerCase();
-    if (url.includes('/diseno-y-comunicaciones/')) {
-      return 'diseno-y-comunicaciones';
-    }
-    if (this.resolveEducacionCategoria(lead) === 'ca') {
-      return 'cursos-de-arte';
-    }
-    return 'extension-profesional';
   }
 
   private setAttr(

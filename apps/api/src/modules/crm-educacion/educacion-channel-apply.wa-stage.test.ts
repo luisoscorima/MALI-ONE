@@ -100,7 +100,7 @@ describe('channel-apply · etapa desde mali-whatsapp', () => {
   });
 });
 
-describe('channel-apply · ciclo de mali-whatsapp sin llegada («Iniciar atención»)', () => {
+describe('channel-apply · ciclo de mali-whatsapp sin llegada (botón «Iniciar ciclo»)', () => {
   const now = Date.now();
   async function run(opts: { age: number; arrival?: boolean; cycle?: Record<string, unknown> | null; eventType?: string }) {
     const arrivals: Array<{ payload: Record<string, unknown>; occurredAt: Date }> = [];
@@ -140,7 +140,7 @@ describe('channel-apply · ciclo de mali-whatsapp sin llegada («Iniciar atenci�
     assert.deepEqual(
       { ...arrivals[0].payload, wa_last_interaction_at: undefined },
       {
-        area: 'educacion', event_key: 'cycle:21548', channel: 'other', source_label: 'Iniciar atención en mali-whatsapp',
+        area: 'educacion', event_key: 'cycle:21548', channel: 'other', source_label: 'Botón «Iniciar ciclo» en mali-whatsapp',
         wa_cycle_id: 21548, wa_contact_id: 38882, conversation_id: 900, category: 'ca', name: 'Ana', last_name: 'Pérez',
         phone: '999888777', email: undefined, document_id: undefined, wa_username: undefined, wa_user_id: undefined,
         course: null, stage_slug: 'por_contactar', assigned_email: 'asesor@mali.pe', wa_last_interaction_at: undefined,
