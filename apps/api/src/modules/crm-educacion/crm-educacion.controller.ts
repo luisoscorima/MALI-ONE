@@ -42,10 +42,12 @@ import { EducacionPaymentFlowService, SIN_OPERACION } from './educacion-payment-
 import { DOCUMENT_PATTERN, PAYMENT_METHODS_WITHOUT_TREASURY, type PaymentMethodWithoutTreasury } from './educacion-sale-data';
 import { CatalogEducacionService } from '../catalog-educacion/catalog-educacion.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
+import { EducacionOwnerReviewService } from './educacion-owner-review.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { commercialStagesCatalog } from './educacion-stages';
 import {
   educacionActorEmail,
+  hasEducacionCoordinatorRole,
   isEducacionCoordinator,
   type EducacionAuthUser,
 } from './educacion-access';
@@ -163,7 +165,7 @@ class AddLeadBody {
   @IsIn(['ca', 'ep', 'general']) category!: 'ca' | 'ep' | 'general';
   @IsOptional() @IsString() @MaxLength(200) course?: string;
   @IsOptional() @IsString() @MaxLength(200) sede?: string;
-  @IsIn(['llamada', 'mali_whatsapp', 'prospectia', 'manual']) channel!: 'llamada' | 'mali_whatsapp' | 'prospectia' | 'manual';
+  @IsIn(['llamada', 'whatsapp_corporativo', 'presencial', 'correo', 'manual']) channel!: 'llamada' | 'manual' | 'whatsapp_corporativo' | 'presencial' | 'correo';
   /** Fuente elegida por el asesor (slug o nombre de la lista de fuentes). */
   @IsOptional() @IsString() @MaxLength(60) source?: string;
 }
@@ -290,13 +292,22 @@ class ReversePaymentBody {
 
 class FirstContactBody {
   @IsIn(['no_exchange', 'conversation']) outcome!: 'no_exchange' | 'conversation';
-  @IsOptional() @IsIn(['call', 'whatsapp', 'other']) channel?: 'call' | 'whatsapp' | 'other';
+  @IsOptional() @IsIn(['call', 'whatsapp', 'other', 'whatsapp_corporativo', 'presencial', 'correo']) channel?: 'call' | 'whatsapp' | 'other' | 'whatsapp_corporativo' | 'presencial' | 'correo';
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   @IsOptional() @IsString() @MaxLength(80) technical_result?: string;
 }
 
 class AssignBody {
   @IsEmail() advisor_email!: string;
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
+class ReviewOwnerBody extends AssignBody {
+  @IsString() @MaxLength(64) version!: string;
+}
+
+class OwnerBatchBody {
+  @IsBoolean() dry_run!: boolean;
   @IsOptional() @IsString() @MaxLength(500) reason?: string;
 }
 
@@ -401,7 +412,24 @@ class CaptureBody {
   @IsOptional() @IsObject() payload?: Record<string, unknown>;
 }
 
+class FamilyRoleBody {
+  @IsIn(['', 'Madre', 'Padre', 'Hijo', 'Hija', 'Apoderado', 'Otro']) role!: string;
+}
+
+class FamilyShare {
+  @IsString() cycleId!: string;
+  @IsString() participantId!: string;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) amount!: number;
+}
+
+class FamilyPaymentBody {
+  @IsString() @MaxLength(100) code!: string;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) total!: number;
+  @IsArray() @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => FamilyShare) shares!: FamilyShare[];
+}
+
 class AdditionalCycleBody {
+  @IsOptional() @IsString() member_id?: string;
   @IsIn(['ca', 'ep', 'general']) category!: 'ca' | 'ep' | 'general';
   @IsOptional() @IsString() interest_course?: string;
   @IsOptional() @IsString() interest_sede?: string;
@@ -433,6 +461,7 @@ export class CrmEducacionController {
     private readonly shifts: EducacionShiftService,
     private readonly paymentFlow: EducacionPaymentFlowService,
     private readonly channelApply: EducacionChannelApplyService,
+    private readonly ownerReview: EducacionOwnerReviewService,
     private readonly waStageSync: EducacionWaStageSyncService,
     private readonly live: EducacionLiveService,
     private readonly leadEntry: EducacionLeadEntryService,
@@ -594,7 +623,7 @@ export class CrmEducacionController {
   }
 
   @Post('opportunities')
-  createOneOpportunity(@Body() body: CreateOneOpportunityBody) {
+  createOneOpportunity(@Body() body: CreateOneOpportunityBody, @Req() req: Request) {
     return this.opportunities.createNative({
       channel: body.channel,
       category: body.category,
@@ -603,7 +632,7 @@ export class CrmEducacionController {
       phone: body.phone,
       email: body.email,
       interestCourse: body.interest_course,
-      advisorEmail: body.advisor_email,
+      advisorEmail: body.channel === 'manual' ? (req.user as User).email : undefined,
       sourceLabel: body.source_label,
     });
   }
@@ -664,6 +693,7 @@ export class CrmEducacionController {
     try {
       oneOpportunity = await this.opportunities.createNative({
         channel: 'manual',
+        advisorEmail: (req.user as User).email,
         category: body.categoria === 'ca' || body.categoria === 'ep' ? body.categoria : 'general',
         name: body.name,
         lastName: body.last_name,
@@ -799,6 +829,18 @@ export class CrmEducacionController {
   @Get('persons/:id/family')
   personFamily(@Param('id') id: string) {
     return this.families.family(id);
+  }
+
+  @Put('persons/:id/family/:memberId/role')
+  familyRole(@Param('id') id: string, @Param('memberId') memberId: string, @Body() body: FamilyRoleBody) {
+    return this.families.setRole(id, memberId, body.role);
+  }
+
+  @Post('persons/:id/family/payment')
+  reportFamily(@Param('id') id: string, @Body() body: FamilyPaymentBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    return this.paymentFlow.reportFamily({ ...body, contactId: id,
+      actorEmail: educacionActorEmail(user), coordinator: isEducacionCoordinator(user) });
   }
 
   @Post('persons/:id/family/join')
@@ -953,6 +995,26 @@ export class CrmEducacionController {
       technicalResult: body.technical_result,
       actorEmail: (req.user as User).email,
     });
+  }
+
+  @Get('owner-review')
+  listOwnerReview(@Req() req: Request) {
+    if (!hasEducacionCoordinatorRole(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación');
+    return this.ownerReview.list();
+  }
+
+  @Post('owner-review/batch')
+  batchOwnerReview(@Body() body: OwnerBatchBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!hasEducacionCoordinatorRole(user)) throw new ForbiddenException('Solo coordinación');
+    return this.ownerReview.batch(body.dry_run, educacionActorEmail(user), body.reason);
+  }
+
+  @Post('owner-review/:id')
+  resolveOwner(@Param('id') id: string, @Body() body: ReviewOwnerBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!hasEducacionCoordinatorRole(user)) throw new ForbiddenException('Solo coordinación');
+    return this.ownerReview.resolve(id, body.version, body.advisor_email, educacionActorEmail(user), body.reason ?? '');
   }
 
   @Post('opportunities/:id/assign')
@@ -1121,6 +1183,7 @@ export class CrmEducacionController {
     @Req() req: Request,
   ) {
     return this.intake.openAdditionalCycle({
+      memberId: body.member_id,
       personId: id,
       category: body.category,
       interestCourse: body.interest_course,
@@ -1131,6 +1194,7 @@ export class CrmEducacionController {
             lastName: body.beneficiary.last_name,
             phone: body.beneficiary.phone,
             email: body.beneficiary.email,
+            documentId: body.beneficiary.document_id,
           }
         : undefined,
       actorEmail: (req.user as User).email,
@@ -1157,11 +1221,6 @@ export class CrmEducacionController {
   @Post('shifts/heartbeat')
   shiftHeartbeat(@Req() req: Request) {
     return this.shifts.heartbeat((req.user as User).email);
-  }
-
-  @Post('shifts/distribute')
-  distributeShift(@Req() req: Request) {
-    return this.shifts.distributeShiftQueue((req.user as User).email);
   }
 
   @Post('channel-events/apply')

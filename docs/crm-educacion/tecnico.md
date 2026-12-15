@@ -30,8 +30,9 @@ secretos de producción a la máquina local.
 | `educacion-stages.ts` | Catálogo de 10 etapas, normalización de slugs viejos, plazos de inactividad |
 | `educacion-touch.ts` | `recordTouch` / `recordReply`: toques, 8.º intento, reinicio |
 | `educacion-shift.service.ts` | Cierres automáticos (`applyAutoCloses`) cada 10 min; el reparto por turnos está apagado |
-| `educacion-advisor.ts` | `adoptAdvisor`: propagación del asesor entre sistemas |
-| `educacion-wa-stage-sync.service.ts` / `educacion-wa-queue.service.ts` | Etapa y asesor de ONE hacia mali-whatsapp |
+| `educacion-advisor.ts` | `initialAdvisor`, `programOwner`, `assignGroup` y bloqueo transaccional por persona y programa |
+| `educacion-wa-stage-sync.service.ts` / `educacion-wa-queue.service.ts` | Etapa y asesor de ONE hacia mali-whatsapp; `reconcileAdvisors` solo planifica (ya no escribe) |
+| `educacion-owner-review.service.ts` / `educacion-owner-batch.ts` | Bandeja de titulares inconsistentes + lote 189 (dry-run/apply) |
 | `educacion-payment-flow.service.ts` | Reportar pago, depósito compartido, confirmar y observar en Caja |
 | `educacion-sale-data.ts` | Datos mínimos para reportar un pago |
 | `educacion-family.service.ts` | Familia y participantes |
@@ -44,7 +45,13 @@ secretos de producción a la máquina local.
 | `../widgets/educacion/educacion-leads.service.ts` | Ficha web; crea el ciclo en ONE y no copia a mali-whatsapp |
 
 Web: `apps/web/src/pages/crm-educacion-page.tsx`, `crm-educacion-cola-panel.tsx` (cola y ficha), `crm-educacion-caja-panel.tsx`,
-`crm-educacion-family-panel.tsx`. Ruta `/admin/crm-educacion` (`?ciclo=<id>` abre una ficha).
+`crm-educacion-family-panel.tsx`, `crm-educacion-owner-review-panel.tsx` (Coordinador → Titulares). Ruta `/admin/crm-educacion`
+(`?ciclo=<id>` abre una ficha).
+
+**Titulares inconsistentes:** `GET /api/crm-educacion/owner-review`, `POST /api/crm-educacion/owner-review/:id`,
+`POST /api/crm-educacion/owner-review/batch` (`dry_run: true|false`). Exigen `hasEducacionCoordinatorRole` (módulo
+`crm_educacion_coordinator` o admin), no el permiso provisional de roles apagados. mali-whatsapp expone
+`POST /api/crm/education/cycles/owner-review` y valida `review_version` en `PATCH .../assignee`.
 
 **mali-whatsapp** (`api/src/leads/`):
 
@@ -87,8 +94,8 @@ aviso inmediato). Tipos que aplica `applyOne`:
 
 | Evento | Efecto en ONE |
 | --- | --- |
-| `education.lead.arrival` | Crea o une el ciclo con su captación (`sourceChannel: 'wa_mirror'`, `externalId: area:event_key`); guarda `waCycleId`, conversación y reconoce enlaces en `first_message_text` (con curso, programa y sede del enlace); un ciclo nuevo sin asesor toma el anterior de la persona (`keepPreviousAdvisor`) |
-| `education.cycle.insert/update` | Etapa y asesor de mali-whatsapp (`applyWaCycleStage`); ONE arbitra. Un ciclo abierto sin llegada en ONE (botón «Iniciar ciclo») entra como llegada de «Registro del asesor» (`applyWaCycleEvent`) |
+| `education.lead.arrival` | Crea o une el ciclo con su captación (`sourceChannel: 'wa_mirror'`, `externalId: area:event_key`); guarda `waCycleId`, conversación y reconoce enlaces en `first_message_text` (con curso, programa y sede del enlace); la continuidad se resuelve en ONE por persona y programa |
+| `education.cycle.insert/update` | Etapa de mali-whatsapp (`applyWaCycleStage`). El correo identifica al autor y no cambia al titular. Un ciclo abierto sin llegada en ONE (botón «Iniciar ciclo») entra como llegada de «Registro del asesor» (`applyWaCycleEvent`) |
 | `wa.message.inbound` / `wa.message.ambiguous` | Respuesta del cliente (reinicia toques) o mensaje por atribuir |
 | `wa.message.outbound`, `wa.template.followup`, `wa.campaign.send` | Toques |
 | `meta.leadgen`, `tiktok.leadgen`, `widget.lead`, `web.lead` | Formularios; se omiten si la llegada del mismo origen ya está en la cola |
@@ -97,14 +104,16 @@ aviso inmediato). Tipos que aplica `applyOne`:
 
 Trigger `enqueue_educacion_wa_stage` → `EducacionWaStageSync` → `PATCH /api/crm/education/cycles/:id/stage` y `/assignee` en
 mali-whatsapp (30 por vuelta, aviso inmediato). mali-whatsapp no reabre ciclos cerrados. Se activa con `WA_STAGE_SYNC_ENABLED=1`
-(en local está apagado).
+(en local está apagado). El alta o vínculo de una oportunidad ya asignada también encola el envío. Los rechazos de
+asesor quedan en `lastError` para reintento. El valor explícito `advisor_email: null` libera la asignación.
+Actualizar primero la API de WhatsApp para que acepte ese contrato. Antes de conciliar, revisar el plan sin `apply`.
 
 ### Prospectia
 
 - Importación incremental cada 10 min por `-last_activity_at` hasta la marca anterior. Ciclo cerrado + la persona vuelve = ciclo
   nuevo; ciclo abierto + cambia el curso = mismo ciclo (`courseChange`).
 - Webhook `POST /api/crm-educacion/webhooks/prospectia?token=…` (`conversation_updated`, `message_created`). Relee la conversación
-  por API; no confía en el aviso. Adopta el asesor solo si cambia `assignee_id`.
+  por API; no confía en el aviso. Un cambio de `assignee_id` no transfiere el ciclo.
 - Etapa de ONE → atributo de conversación «Estados CRM» (`mali_one_stage`), cola `EducacionProspectiaStageSync`
   (`PROSPECTIA_STAGE_SYNC_ENABLED=1`). Revisión de respaldo cada 5 min, gana la etapa más avanzada.
 - Contrato de la API: [../prospectia-contract.md](../prospectia-contract.md).
@@ -143,7 +152,7 @@ Pantalla, prefijo `/api/crm-educacion`: `queue`, `queue/filter-options`, `queue/
 
 Servicio (`/internal`): `channel-events`, `channel-events/apply`, `captures`, `cycles/by-wa/:waCycleId`, `payments/lookup`,
 `payments/associate`, `sales/by-cycle/:id`, `opportunities/link-cycle`, `reconcile/wa-stages`,
-`reconcile/wa-advisors` (sin `apply=1` solo devuelven el plan).
+`reconcile/wa-advisors` (solo plan; `apply=1` rechaza — usar la bandeja de titulares).
 
 ## 7. Variables de entorno (ONE)
 
@@ -237,3 +246,11 @@ volúmenes. No revertir migraciones aplicadas.
 - 4 oportunidades sin conversación quedan para siempre en la cola de Prospectia (no causan errores).
 - El @username de contactos de Prospectia importados hace tiempo puede faltar hasta que se reimporten.
 - En ONE el cambio de asesor solo se limita en pantalla mientras los roles estén apagados.
+
+### Toques y pago por participante (2026-12-15)
+
+El resumen de ciclo para WhatsApp incluye payment_data. El POST interno payments/complete comprueba el participante y completa datos sin registrar un pago. El reporte posterior en payments/associate comprueba el identificador de participante cuando se envía. Publicar la API de ONE antes de actualizar WhatsApp.
+
+### Familia y Caja
+
+Aplicar 20261215160000_educacion_family_role y regenerar Prisma. El campo familyRole de EducacionPerson es nullable y se limpia al desvincular a la persona. El endpoint additional-cycle admite member_id y conserva el ID del contacto. POST persons/:id/family/payment crea las ventas y EducacionPaymentPool con estado family y sus asignaciones dentro de una sola transacción serializable. La primera confirmación de Caja vincula el proveedor y la operación. Las demás verifican esa referencia, el importe total y el asignado. El código de operación es único en el registro de depósitos compartidos.

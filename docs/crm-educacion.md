@@ -19,7 +19,7 @@ Estado al 15 de diciembre de 2026. Ruta en la web: `/admin/crm-educacion`.
 | Tramo | Qué pasa | Estado |
 | --- | --- | --- |
 | 1. Captación | Cada llegada (formulario, anuncio, botón, enlace, mensaje, ficha web, Prospectia, registro, importación) crea o une un ciclo en ONE con Fuente, Medio y Campaña | **Hecho y en producción** (fases 2 a 4, 13/12). Los 21.253 ciclos de mali-whatsapp ya están en ONE |
-| 2. Asignación | ONE reparte los ciclos sin asesor («por carga» o «equitativo»); un asesor por lead; «Para reasignar» a los 3 días | **Hecho** (fase 5). Falta encender los roles |
+| 2. Asignación | ONE reparte los ciclos sin asesor («por carga» o «equitativo»); un asesor por persona y programa; «Para reasignar» a los 3 días | **Hecho** (fase 5). Falta encender los roles |
 | 3. Negociación | Toques por canal y día, etapas automáticas, observación con fecha, Pendientes, cierres por Sin respuesta e Inactividad, etapa sincronizada con mali-whatsapp y Prospectia, bloque «En MALI ONE» junto al chat | **Hecho** (fase 5, cerrada el 15/12) |
 | 4. Venta | Promesa de compra → el asesor reporta el pago con datos mínimos → Pago reportado | **Hecho** |
 | 5. Validación | Caja aplica la operación de Treasury (o «sin operación»), registra el comprobante y cierra en Venta exitosa; puede observar; depósitos compartidos | **Hecho**. Falta el rol de Caja |
@@ -49,7 +49,16 @@ En orden. Cada bloque se puede publicar solo.
 - Definir quién es coordinador y quién es Caja, y encender `EDUCACION_ROLES_ACTIVE`.
 - Cerrar lo que hoy está abierto a todos: «Ver como», ver ciclos ajenos, familia y participante sin revisión en el servidor,
   validar pagos sin rol de Caja, y reasignar asesor limitado solo en pantalla.
-- Al final, quitar «Tomar lead» de mali-whatsapp: cada asesor ve solo lo que el coordinador le asignó.
+- En local, WhatsApp ya no toma leads por lectura, respuesta o asignación desde el chat. La cobertura conserva al titular.
+
+### 2b. Titulares inconsistentes ONE ↔ WhatsApp (local, sin commit ni prod)
+
+- Auditoría del 15/12: 489 ciclos con titular distinto; 189 sincronizables (146 ONE→WhatsApp + 43 reconocimiento
+  WhatsApp→ONE) y el resto a coordinación.
+- **Hecho en local:** bandeja Coordinador → «Titulares» (`GET/POST /api/crm-educacion/owner-review*`) con permiso real
+  `crm_educacion_coordinator`/admin; lote cerrado de 189 huellas con `POST owner-review/batch` (`dry_run` primero);
+  la conciliación antigua ya no escribe asesores (`reconcile/wa-advisors` solo planifica y exige la bandeja).
+- **Pendiente de autorización:** aplicar el lote en el entorno acordado (`dry_run: false`). No se tocó producción.
 
 ### 3. Postventa: matrícula
 
@@ -79,7 +88,7 @@ En orden. Cada bloque se puede publicar solo.
   revisar, y una llegada que se une a un ciclo de ONE ya le pone el vínculo.
 - **Hecho en local el 15/12, sin commit:** mali-whatsapp ya no hereda el asesor del ciclo anterior ni el del chat (pasaba en 140
   de 2.901 ciclos en 30 días). Ahora ONE, cuando una llegada crea un ciclo nuevo sin asesor, le pone el asesor del ciclo más
-  reciente de la persona si sigue atendiendo esa línea; si no, el ciclo espera el reparto. En Educación, mali-whatsapp ya no
+  reciente habilitado de la persona en ese mismo programa; si no, el ciclo espera el reparto. En Educación, mali-whatsapp ya no
   reconoce los enlaces de ONE (PAM sí): los reconoce ONE con el primer mensaje y toma del enlace el curso, el programa y la sede.
 
 ### 6. Decisiones de negocio abiertas

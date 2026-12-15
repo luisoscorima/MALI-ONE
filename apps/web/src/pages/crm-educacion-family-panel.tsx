@@ -32,6 +32,13 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
   const [draft, setDraft] = useState({ name: '', last_name: '', document_id: '' });
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<CrmEducationFamilyMember[]>();
+  const [extra, setExtra] = useState(false);
+  const [course, setCourse] = useState('');
+  const [sede, setSede] = useState('');
+  const [paying, setPaying] = useState(false);
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [code, setCode] = useState('');
+  const [total, setTotal] = useState('');
   const [joining, setJoining] = useState(false);
 
   useEffect(() => {
@@ -93,6 +100,15 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
         </span>
         {extra}
       </span>
+      <select className="rounded-md border bg-background p-2 text-sm" aria-label={'Parentesco de ' + fullName(member)}
+        value={member.family_role ?? ''} disabled={!canEdit || busy}
+        onChange={event => {
+          const role = event.target.value;
+          void run(() => api.saveFamilyRole(contactId, member.id, role), 'Parentesco actualizado.');
+        }}>
+        <option value="">Sin parentesco indicado</option>
+        {['Madre', 'Padre', 'Hijo', 'Hija', 'Apoderado', 'Otro'].map(role => <option key={role}>{role}</option>)}
+      </select>
       <Button type="button" size="sm" variant="ghost" disabled={busy}
         onClick={() => void run(() => api.leaveCrmEducationFamily(member.id), `${fullName(member)} ya no está en esta familia.`)}>Quitar</Button>
     </li>;
@@ -122,6 +138,27 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
     .map(member => ({ member, cycles: family.cycles.filter(cycle => cycle.participant.id === member.id) }))
     .filter(group => group.cycles.length);
 
+  const active = family.cycles.find(c => c.id === opportunityId);
+  const available = family.cycles.filter(c => !c.closed_at && !c.payment_pending &&
+    memberIds.has(c.contact.id) && memberIds.has(c.participant.id));
+  const paid = (cycle: typeof available[number]) => cycle.payments.reduce((n, p) => n + p.amount, 0);
+  const agreedTotal = available.reduce((n, c) => n + (c.amount_agreed ?? 0), 0);
+  const paidTotal = available.reduce((n, c) => n + paid(c), 0);
+  const shares = available.filter(c => Number(amounts[c.id]) > 0).map(c => ({
+    cycleId: c.id, participantId: c.participant.id, amount: Number(amounts[c.id]),
+  }));
+  const difference = Math.round(Number(total) * 100) - shares.reduce((n, s) => n + Math.round(s.amount * 100), 0);
+  const addCycle = () => run(async () => {
+    await api.additionalFamilyCycle(contactId, {
+      category: active!.category, interest_course: course.trim(), interest_sede: sede.trim() || undefined,
+      ...(choice === NEW ? { beneficiary: draft } : { member_id: choice }),
+    });
+    setExtra(false);
+    setChoice(current);
+    setDraft({ name: '', last_name: '', document_id: '' });
+    setCourse('');
+    setSede('');
+  }, 'Ciclo creado. El participante original se conserva.');
   const saveParticipant = () => run(() => api.setCrmEducationParticipant(opportunityId,
     choice === NEW
       ? { person: { name: draft.name.trim(), last_name: draft.last_name.trim() || undefined, document_id: draft.document_id.trim() || undefined } }
@@ -130,7 +167,11 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
 
   return <div className="space-y-6">
     <section className="space-y-3" aria-labelledby="participant-title">
-      <h4 id="participant-title" className="font-semibold">Participante de este ciclo</h4>
+      <h4 id="participant-title" className="font-semibold">{extra ? 'Nuevo ciclo · ' + active?.category.toUpperCase() : 'Participante de este ciclo'}</h4>
+      {canEdit && active && <Button type="button" variant="outline" disabled={busy} onClick={() => {
+        setChoice(extra ? current : NEW);
+        setExtra(!extra);
+      }}>{extra ? 'Cancelar nuevo ciclo' : 'Añadir participante o curso en otro ciclo'}</Button>}
       <p className="text-sm text-muted-foreground">Un ciclo por participante. Si escriben por dos hijos, cada hijo va en su propio ciclo.</p>
       <fieldset className="space-y-2" disabled={!canEdit || busy}>
         <legend className="sr-only">Participante</legend>
@@ -154,7 +195,13 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
           <p className="basis-full text-xs text-muted-foreground">Con DNI, si ya estuvo matriculado (lo trajo otro familiar), se usa su misma ficha.</p>
         </div>}
       </fieldset>
-      {canEdit && <Button type="button" disabled={busy || choice === current || (choice === NEW && !draft.name.trim())}
+      {extra && <div className="flex flex-wrap gap-3">
+        <Label>Curso<Input value={course} onChange={e => setCourse(e.target.value)} /></Label>
+        <Label>Sede (opcional)<Input value={sede} onChange={e => setSede(e.target.value)} /></Label>
+        <Button type="button" disabled={busy || !course.trim() || (choice === NEW && !draft.name.trim())}
+          onClick={() => void addCycle()}>Crear ciclo</Button>
+      </div>}
+      {canEdit && !extra && <Button type="button" disabled={busy || choice === current || (choice === NEW && !draft.name.trim())}
         onClick={() => void saveParticipant()}>Guardar participante</Button>}
       {!canEdit && <p className="text-sm text-muted-foreground">El participante se cambia mientras el ciclo esté abierto y en ONE.</p>}
     </section>
@@ -183,6 +230,36 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
     </>}
 
     {!solo && <>
+    {canEdit && available.length >= 2 && <section className="space-y-3 rounded-lg border p-4">
+      <p className="text-sm">Ciclos abiertos disponibles · Acordado {money(agreedTotal)} · Validado {money(paidTotal)} · Saldo {money(agreedTotal - paidTotal)}</p>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => setPaying(!paying)}>
+        {paying ? 'Cerrar reparto' : 'Reportar pago familiar'}
+      </Button>
+      {paying && <form className="space-y-3" onSubmit={event => {
+        event.preventDefault();
+        void run(async () => {
+          await api.reportFamilyPayment(contactId, { code, total: Number(total), shares });
+          setPaying(false);
+          setAmounts({});
+          setCode('');
+          setTotal('');
+        }, 'Reparto enviado a Caja para validación.');
+      }}>
+        <p className="text-sm">Completa al menos dos ciclos. Deja en blanco los demás. El importe cubre el saldo del ciclo o fija su precio si aún no se acordó.</p>
+        <div className="flex flex-wrap gap-3">
+          <Label>Operación<Input required minLength={4} value={code} onChange={e => setCode(e.target.value)} /></Label>
+          <Label>Depósito total (S/)<Input required type="number" min="0.01" step="0.01" value={total} onChange={e => setTotal(e.target.value)} /></Label>
+        </div>
+        {available.map(c => <Label key={c.id} className="flex items-center justify-between gap-2">
+          {c.participant.name} · {c.interest_course || 'Por definir'} · {c.category.toUpperCase()} · {day(c.created_at)}
+          {c.amount_agreed != null && ' · Saldo ' + money(c.amount_agreed - paid(c))}
+          <Input className="w-32" type="number" min="0.01" step="0.01" placeholder="S/" value={amounts[c.id] ?? ''}
+            onChange={e => setAmounts({ ...amounts, [c.id]: e.target.value })} />
+        </Label>)}
+        <p aria-live="polite">{difference < 0 ? 'Exceso ' : 'Por repartir '}{money(Math.abs(difference) / 100)}</p>
+        <Button disabled={busy || shares.length < 2 || difference !== 0 || code.trim().length < 4} type="submit">Enviar reparto a Caja</Button>
+      </form>}
+    </section>}
     <section className="space-y-3" aria-labelledby="history-title">
       <h4 id="history-title" className="font-semibold">Historial por participante</h4>
       {!byParticipant.length && <p className="text-sm text-muted-foreground">Aún no hay ciclos de esta familia.</p>}
@@ -192,6 +269,7 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
           {cycles.map(cycle => <li key={cycle.id} className={`rounded-md border p-2 text-sm ${cycle.id === opportunityId ? 'border-primary' : ''}`}>
             <p className="font-medium">
               {day(cycle.created_at)} · {[cycle.sold ?? cycle.interest_course, cycle.interest_sede].filter(Boolean).join(' · ') || 'Curso por definir'}
+              {cycle.id !== opportunityId && <a className="ml-2 text-primary underline" href={'?ciclo=' + encodeURIComponent(cycle.id)}>Ver ficha</a>}
               {cycle.id === opportunityId ? ' (este ciclo)' : ''}
             </p>
             <p className="text-muted-foreground">

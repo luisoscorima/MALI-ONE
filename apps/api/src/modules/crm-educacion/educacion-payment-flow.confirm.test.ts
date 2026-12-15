@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Prisma } from '@prisma/client';
 import { describe, it } from 'node:test';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
@@ -55,6 +56,8 @@ function makeService(opts: {
 
   const tx = {
     $queryRaw: async () => [],
+    educacionPaymentPool: { findUnique: async () => null, update: async () => ({}) },
+    educacionPaymentAllocation: { update: async () => ({}) },
     educacionSale: {
       findUnique: async () => opts.sale,
       findFirst: async () => opts.sale,
@@ -144,6 +147,17 @@ const confirm = (service: EducacionPaymentFlowService, extra: Partial<Parameters
   });
 
 describe('confirmByCaja · Treasury y Venta exitosa', () => {
+  it('Caja respeta el importe y la operación del reparto familiar', async () => {
+    const pool = { status: 'family', transactionCode: 'TX-1', amountTotal: new Prisma.Decimal(500), provider: 'niubiz', providerPaymentId: 'pay-1' };
+    const sale = { ...baseSale, reportedTxnCode: 'TX-1', allocations: [{ amount: new Prisma.Decimal(100), pool }] };
+    const { service, apps } = makeService({ sale, opp: baseOpp });
+    await assert.rejects(confirm(service, { amountApplied: 101 }), /reparto familiar/);
+    await assert.rejects(confirm(service, { providerPaymentId: 'otra' }), /reparto familiar/);
+    assert.equal(apps.length, 0);
+    await confirm(service);
+    assert.equal(apps.length, 1);
+  });
+
   it('rechaza depósito inexistente', async () => {
     const { service } = makeService({ sale: { ...baseSale }, treasury: null, opp: baseOpp });
     await assert.rejects(() => confirm(service), (err: unknown) => err instanceof NotFoundException);
@@ -268,6 +282,32 @@ describe('reportPayment · un solo camino', () => {
     service.reportPayment({
       opportunityId: 'opp-1', amountAgreed: 500, transactionCode: 'TX-1', actorEmail: 'asesor@mali.pe', ...extra,
     });
+
+  it('completa el documento del hijo y el correo del contacto sin sobrescribir el resto ni reportar el pago', async () => {
+    const writes: unknown[] = [];
+    const tx = {
+      educacionOpportunity: { findFirst: async () => ({
+        person: { ...fullPerson, email: null },
+        beneficiary: { ...fullPerson, id: 'hijo', name: 'Luis', documentId: null, email: null, phone: null },
+      }) },
+      educacionPerson: { findFirst: async () => null, update: async (data: unknown) => writes.push(data) },
+    };
+    const service = new EducacionPaymentFlowService({ $transaction: (fn: Function) => fn(tx) } as never);
+    const input = { waCycleId: 77, participantId: 'hijo', name: 'Otro', documentId: 'ce123456', email: 'ANA@mail.pe' };
+    await assert.rejects(service.completePaymentData({ ...input, participantId: 'otro' }), /participante cambió/);
+    await assert.rejects(service.completePaymentData({ ...input, documentId: '123' }), /documento/);
+    assert.equal(writes.length, 0);
+    await service.completePaymentData(input);
+    assert.deepEqual(writes, [
+      { where: { id: 'hijo' }, data: { documentId: 'CE123456' } },
+      { where: { id: 'p-1' }, data: { email: 'ana@mail.pe' } },
+    ]);
+  });
+
+  it('no atribuye un pago a otro participante si se cambia la ficha', async () => {
+    const { service } = makeService({ sale: null, opp });
+    await assert.rejects(report(service, { participantId: 'hijo' }), /participante cambió/);
+  });
 
   it('exige el importe acordado', async () => {
     const { service } = makeService({ sale: null, opp });

@@ -20,7 +20,7 @@ export function missingSaleData(contact: SalePerson, participant?: SalePerson | 
   if (!person.lastName?.trim()) missing.push('apellido');
   if (!DOCUMENT_PATTERN.test(person.documentId?.trim() ?? '')) missing.push('documento');
   if (!(person.phone?.trim() || contact.phone?.trim())) missing.push('celular');
-  if (!(person.email?.trim() || contact.email?.trim())?.includes('@')) missing.push('correo');
+  if (!person.email?.includes('@') && !contact.email?.includes('@')) missing.push('correo');
   return missing;
 }
 

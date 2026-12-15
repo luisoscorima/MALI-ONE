@@ -796,6 +796,7 @@ model EducacionPerson {
   prospectiaContactId        String?
   /// Familia: agrupa a papá, mamá e hijos aunque escriban desde números distintos (mismo id = misma familia).
   familyId                   String?
+  familyRole                 String?
   /// meta | tiktok | wa | anura | … → external id
   channelRefs                EducacionPersonChannelRef[]
   /// Ciclos donde esta persona es el contacto (cliente)
@@ -1111,7 +1112,7 @@ model EducacionPaymentPool {
   providerPaymentId String?
   amountTotal       Decimal                      @db.Decimal(12, 2)
   currency          String                       @default("PEN")
-  /// pending_distribution | partial | allocated
+  /// pending_distribution | partial | allocated | family
   status            String                       @default("pending_distribution")
   reportedByEmail   String?
   allocations       EducacionPaymentAllocation[]

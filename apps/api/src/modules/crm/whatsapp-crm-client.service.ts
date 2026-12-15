@@ -662,9 +662,17 @@ export class WhatsappCrmClientService {
     return this.request('GET', `/api/crm/education/cycles?${qs}`);
   }
 
-  setEducationCycleAssignee(id: number, advisorEmail: string) {
+  reviewEducationOwners(ids: number[]) {
+    return this.request<Array<{
+      id: number; contact: number; program: string; owner: string | null; assigned: string | null;
+      updated: string; flagged: boolean; stage: string; claim: string | null; claimant: string | null;
+      reply: string | null; sender: string | null; participants: string[]; unknown: boolean; version: string;
+    }>>('POST', '/api/crm/education/cycles/owner-review', { ids });
+  }
+
+  setEducationCycleAssignee(id: number, advisorEmail: string | null, review?: { review_version: string; actor_email: string }) {
     return this.request<{ changed: boolean; reason?: string }>(
-      'PATCH', `/api/crm/education/cycles/${id}/assignee`, { advisor_email: advisorEmail },
+      'PATCH', `/api/crm/education/cycles/${id}/assignee`, { advisor_email: advisorEmail, ...review },
     );
   }
 
@@ -678,7 +686,7 @@ export class WhatsappCrmClientService {
   fetchEducationCycleHistory(id: number) {
     return this.request<{
       stages: Array<{ id: string; date: string; previous: string; next: string; actor: string; note: string | null }>;
-      chats: Array<{ id: number; date: string; count: number }>;
+      chats: Array<{ id: number; date: string; count: number; line_phone?: string | null; line_program?: string | null }>;
     }>('GET', `/api/crm/education/cycles/${id}/history`);
   }
 
@@ -722,7 +730,7 @@ export class WhatsappCrmClientService {
     }>('GET', `/api/crm/education/sla?${qs}`);
   }
 
-  private advisorCache?: { at: number; rows: Array<{ id: number; label: string; email?: string; areas: string[] }> };
+  private advisorCache?: { at: number; rows: Awaited<ReturnType<WhatsappCrmClientService["fetchEducationManagementCatalogs"]>>["advisors"] };
 
   /** Asesores de WA (etiqueta «Primer nombre Primer apellido» y correo), guardados 10 min. */
   async educationAdvisorDirectory() {
@@ -732,11 +740,11 @@ export class WhatsappCrmClientService {
     return this.advisorCache.rows;
   }
 
-  fetchEducationManagementCatalogs() {
+  fetchEducationManagementCatalogs(readOnly = false) {
     return this.request<{
       advisors: Array<{ id: number; label: string; email?: string; role?: string; all_programs?: boolean; programs?: string[]; areas: string[] }>;
       statuses: Array<{ id: number; area: string; slug: string; label: string; is_default: boolean }>;
-    }>('GET', '/api/crm/education/management-catalogs');
+    }>('GET', '/api/crm/education/management-catalogs' + (readOnly ? '?readonly=1' : ''));
   }
 
   fetchEducationStatuses() {

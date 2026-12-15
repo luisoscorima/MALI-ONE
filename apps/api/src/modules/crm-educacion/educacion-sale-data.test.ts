@@ -12,6 +12,7 @@ describe('missingSaleData', () => {
   it('el participante usa celular y correo del contacto', () => {
     const child = { name: 'Luis', lastName: 'Pérez', documentId: 'CE0012345', phone: null, email: null };
     assert.deepEqual(missingSaleData(complete, child), []);
+    assert.deepEqual(missingSaleData(complete, { ...child, email: 'inválido' }), []);
   });
 
   it('pide los datos del participante, no los del contacto', () => {

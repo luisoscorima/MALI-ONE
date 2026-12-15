@@ -18,13 +18,37 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     started_at: '2026-02-01T12:00:00Z', updated_at: '2026-02-01T12:00:00Z', closed_at: null,
   });
 
+  it('Pendientes prioriza no leídos y luego recordatorios de Lima antes de paginar', async () => {
+    const reminder = oneRow('hoy', { nextActionType: 'observacion', nextActionAt: new Date() });
+    const unread = oneRow('sin-leer', { waCycleId: 80, nextActionType: 'observacion', nextActionAt: new Date() });
+    const regular = oneRow('nuevo', { stageSlug: 'por_contactar' });
+    const prisma = { educacionOpportunity: {
+      count: async () => 3,
+      findMany: async (q: { select?: unknown; where: any; take: number }) => {
+        if (q.select) return [];
+        const group = q.where.AND[1];
+        if (group.nextActionType) assert.equal(group.nextActionAt.lte.toISOString().slice(11), '04:59:59.999Z');
+        const rows = group.OR ? [unread] : group.nextActionType ? [unread, reminder] : [regular, unread, reminder];
+        return rows.filter(row => !q.where.id?.notIn.includes(row.id)).slice(0, q.take);
+      },
+    } };
+    const wa = { read: async () => ({ status: 'ok', rows: [waCycle(80, 5, true)] }) };
+    const service = new EducacionCycleService(prisma as never, wa as never);
+    const ids = [];
+    for (const page of [1, 2, 3]) {
+      const queue = await service.listQueue({ view: 'portfolio', actorEmail: 'asesor@mali.pe', bucket: 'pending', page, limit: 1 });
+      ids.push(queue.items[0].id);
+    }
+    assert.deepEqual(ids, ['sin-leer', 'hoy', 'nuevo']);
+  });
+
   it('solo lista ciclos de ONE: los de mali-whatsapp sin ciclo en ONE ya no aparecen como filas', async () => {
     const queries: { where?: unknown; select?: unknown }[] = [];
     const prisma = { educacionOpportunity: {
       count: async () => 2,
       findMany: async (q: { where?: unknown; select?: unknown }) => {
         queries.push(q);
-        return q.select ? [{ waCycleId: 80 }] : [oneRow('one-80', { waCycleId: 80 }), oneRow('one-7', { waContactId: 7 })];
+        return q.select ? [{ waCycleId: 80 }] : (q.where as { id?: unknown }).id ? [] : [oneRow('one-80', { waCycleId: 80 }), oneRow('one-7', { waContactId: 7 })];
       },
     } };
     const whatsapp = { read: async () => ({ status: 'ok', rows: [waCycle(80, 5, true), waCycle(81, 7, true)] }) };
@@ -57,6 +81,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const prisma = {
       educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
+        findMany: async () => [],
         findFirst: async (q: unknown) => { asked.push(q); return { id: 'one-80' }; },
         findUnique: async ({ where }: { where: { id: string } }) => ({
           ...oneRow(where.id), sales: [], attemptLogs: [], ownershipChanges: [], activities: [], captures: [], conversations: [],
@@ -163,6 +188,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const prisma = {
       educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
+        findMany: async () => [],
         findUnique: async () => ({
           id: 'opp-cover',
           stageSlug: 'evaluando',
@@ -212,6 +238,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const prisma = {
       educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
+        findMany: async () => [],
         findUnique: async () => ({
           id: 'opp-ajeno',
           advisorEmail: 'otro@mali.pe',
@@ -254,6 +281,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const prisma = {
       educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
+        findMany: async () => [],
         findUnique: async () => ({
           id: 'opp-equipo',
           prospectiaConversationId: 123,

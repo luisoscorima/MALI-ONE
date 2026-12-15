@@ -32,7 +32,15 @@ class WaContactSnapshot {
   @IsOptional() @IsString() @MaxLength(20) documentId?: string;
 }
 
+class CompletePaymentDataBody extends WaContactSnapshot {
+  @IsInt() @Min(1) waCycleId!: number;
+  @IsString() @MaxLength(120) participantId!: string;
+  @IsOptional() @IsString() @MaxLength(20) phone?: string;
+  @IsOptional() @IsEmail() @MaxLength(180) declare email?: string;
+}
+
 class InternalAssociateBody extends AssociatePaymentBody {
+  @IsOptional() @IsString() @MaxLength(120) participantId?: string;
   @IsOptional() @IsString() @MaxLength(200) actorEmail?: string;
   /** Datos del contacto en mali-whatsapp para completar los vacíos en ONE. */
   @IsOptional() @ValidateNested() @Type(() => WaContactSnapshot) contact?: WaContactSnapshot;
@@ -113,6 +121,17 @@ export class CrmEducacionInternalController {
   }
 
   @Public()
+  @Post('payments/complete')
+  completePaymentData(
+    @Body() body: CompletePaymentDataBody,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    return this.paymentFlow.completePaymentData(body);
+  }
+
+  @Public()
   @Post('payments/associate')
   associate(
     @Body() body: InternalAssociateBody,
@@ -128,6 +147,7 @@ export class CrmEducacionInternalController {
       withoutTreasury: body.withoutTreasuryMethod ? { method: body.withoutTreasuryMethod, note: body.note } : undefined,
       itemLabel: body.itemLabel,
       contact: body.contact,
+      participantId: body.participantId,
       actorEmail: body.actorEmail?.trim().toLowerCase() || 'mali-whatsapp@system',
     });
   }

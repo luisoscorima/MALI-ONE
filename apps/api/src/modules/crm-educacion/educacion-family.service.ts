@@ -67,6 +67,7 @@ export class EducacionFamilyService {
       });
       if (!opp) throw new NotFoundException('Ciclo no encontrado');
       if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado: su participante ya no se cambia');
+      if (opp.paymentReviewPending) throw new BadRequestException('Caja está revisando el pago. No se puede cambiar de participante.');
       if (opp.sales.some((sale) => sale.applications.length)) {
         throw new BadRequestException('Caja ya validó un pago de este ciclo: su participante ya no se cambia');
       }
@@ -108,12 +109,22 @@ export class EducacionFamilyService {
     }));
   }
 
+  async setRole(contactId: string, memberId: string, role: string) {
+    const contact = await this.prisma.educacionPerson.findUnique({ where: { id: contactId } });
+    if (!contact?.familyId) throw new BadRequestException('El contacto no tiene familia');
+    const saved = await this.prisma.educacionPerson.updateMany({
+      where: { id: memberId, familyId: contact.familyId }, data: { familyRole: role || null },
+    });
+    if (!saved.count) throw new BadRequestException('La persona no pertenece a esta familia');
+    return { ok: true };
+  }
+
   async leave(personId: string, actorEmail: string) {
     return this.prisma.$transaction(async (tx) => {
       const person = await tx.educacionPerson.findUnique({ where: { id: personId }, select: { familyId: true } });
       if (!person) throw new NotFoundException('Persona no encontrada');
       if (!person.familyId) return { ok: true };
-      await tx.educacionPerson.update({ where: { id: personId }, data: { familyId: null } });
+      await tx.educacionPerson.update({ where: { id: personId }, data: { familyId: null, familyRole: null } });
       await tx.educacionFamilyChange.create({
         data: { familyId: person.familyId, personId, action: 'leave', source: 'manual', actorEmail },
       });
@@ -188,6 +199,7 @@ export class EducacionFamilyService {
           /** Otros números de la misma persona (no de otros familiares). */
           other_phones: (Array.isArray(row.phones) ? row.phones.map(String) : []).filter((value, index, list) =>
             phoneKey(value) && phoneKey(value) !== key && list.findIndex((item) => phoneKey(item) === phoneKey(value)) === index),
+          family_role: row.familyRole,
           titular: row.id === titular.id,
           is_contact: contactIds.has(row.id),
           conversations: [...new Map(conversations.map((item) => [item.url, item])).values()]
@@ -204,6 +216,7 @@ export class EducacionFamilyService {
           interest_course: row.interestCourse,
           interest_sede: row.interestSede,
           stage_slug: row.stageSlug,
+          payment_pending: row.paymentReviewPending,
           closed_at: row.closedAt?.toISOString() ?? null,
           advisor_email: row.advisorEmail,
           contact: { id: row.person.id, name: personName(row.person) },

@@ -9,9 +9,10 @@ export const MAX_TOUCHES = 8;
  * Canal del toque. Cuenta como mucho un toque por canal y por día (hora de Lima):
  * 13 mensajes por Mali WhatsApp + 11 llamadas en el mismo día = 2 toques.
  */
-export type TouchChannel = 'llamada' | 'mali_whatsapp' | 'prospectia' | 'masivo' | 'manual';
+export type TouchChannel = 'llamada' | 'mali_whatsapp' | 'prospectia' | 'masivo' | 'manual' | 'whatsapp_corporativo' | 'presencial' | 'correo';
 
 const STAGE_SOURCE: Record<TouchChannel, string> = {
+  whatsapp_corporativo: 'mali_one', presencial: 'mali_one', correo: 'mali_one',
   llamada: 'anura', mali_whatsapp: 'mali_whatsapp', prospectia: 'prospectia', masivo: 'mali_whatsapp', manual: 'mali_one',
 };
 

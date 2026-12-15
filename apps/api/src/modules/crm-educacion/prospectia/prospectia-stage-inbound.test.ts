@@ -36,13 +36,13 @@ describe('etapa Prospectia → ONE', () => {
     assert.deepEqual(patches, [['opp-1', { stageSlug: 'interesado' }, { actorEmail: 'asesor@mali.pe', isCoordinator: true, source: 'prospectia' }]]);
   });
 
-  it('adopta el asesor de Prospectia solo cuando el aviso dice que cambió', async () => {
+  it('un cambio de asesor en Prospectia no transfiere la oportunidad', async () => {
     const quiet = setup([opp({ advisorEmail: 'otro@mali.pe' })], 'Contactado');
     assert.equal((await quiet.service.applyConversation(5)).advisor, undefined);
     assert.equal(quiet.owners.length, 0);
     const changed = setup([opp({ advisorEmail: 'otro@mali.pe' })], 'Contactado');
-    assert.equal((await changed.service.applyConversation(5, { assigneeChanged: true })).advisor, 'aplicado');
-    assert.deepEqual(changed.owners.map(row => [row.toEmail, row.source]), [['asesor@mali.pe', 'prospectia']]);
+    assert.equal((await changed.service.applyConversation(5, { assigneeChanged: true })).advisor, undefined);
+    assert.deepEqual(changed.owners.map(row => [row.toEmail, row.source]), []);
   });
 
   it('revisión periódica: gana el mayor rango; el webhook aplica aunque baje', async () => {

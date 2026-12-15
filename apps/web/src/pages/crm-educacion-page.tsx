@@ -60,13 +60,6 @@ function categoryLabel(categoria?: string | null, categorias?: string[] | null) 
   return value.toUpperCase();
 }
 
-function worksEducation(areas: string[]) {
-  return areas.includes(EDUCATION_AREA)
-    || areas.includes('educacion_ca')
-    || areas.includes('educacion_ep')
-    || areas.length === 0;
-}
-
 function paymentLinkLabel(status: EducationPaymentLink['status']) {
   if (status === 'pagado') return 'Pagado';
   if (status === 'parcial') return 'Parcial';
@@ -628,7 +621,7 @@ export function CrmEducacionPage() {
     setDistributing(modo);
     try {
       const result = await api.distributeCrmEducation(needsTeamWork ? { categoria, modo } : { categoria, channel, q: debouncedOpportunityQ, modo });
-      toast.success(`${result.assigned} leads asignados${result.kept_wa_advisor ? ` · ${result.kept_wa_advisor} conservaron su asesor de WhatsApp` : ''}`);
+      toast.success(`${result.assigned} ciclos asignados${result.conflicts ? ` · ${result.conflicts} grupos requieren revisión` : ""}`);
       await (needsTeamWork ? Promise.all([loadSla(), loadReviewEntries()]) : Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]));
     } catch (error) { toast.error(error instanceof Error ? error.message : 'No se pudieron asignar los leads'); }
     finally { setDistributing(null); }
@@ -641,11 +634,6 @@ export function CrmEducacionPage() {
   const segments = useMemo(() => catalog.segments.filter((s) => s.area === EDUCATION_AREA), [catalog]);
   const segmentOptions = useMemo(() => [...new Set(segments.map((s) => s.slug))], [segments]);
   const attrOptions = useMemo(() => [...new Set(areaAttributes.map((d) => d.slug))], [areaAttributes]);
-  const educationAdvisors = useMemo(
-    () => managementCatalog.advisors.filter((advisor) => worksEducation(advisor.areas)),
-    [managementCatalog.advisors],
-  );
-
   const contactColumns = useMemo<ColumnDef<EducationContact>[]>(() => {
     const cols: ColumnDef<EducationContact>[] = [];
     if (visible.has('name')) cols.push({ id: 'name', header: 'Nombre', cell: ({ row }) => row.original.name || '—' });
@@ -711,20 +699,7 @@ export function CrmEducacionPage() {
             : rule === 'reassignable' ? 'Puede reasignarse' : 'Conflicto'}
       </Badge> : '—';
     } },
-    { id: 'advisor', header: 'Asesor', cell: ({ row }) => {
-      const cycle = row.original;
-      return <Select value={cycle.assigned_user_id ? String(cycle.assigned_user_id) : '__none__'}
-        disabled={Boolean(cycle.closed_at) || managementSaving}
-        onValueChange={(value) => void updateManagement(cycle.contact_id,
-          { assigned_user_id: Number(value), lead_id: cycle.id })}>
-        <SelectTrigger className="min-w-40"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="__none__" disabled>Sin asignar</SelectItem>
-          {educationAdvisors.map((advisor) =>
-            <SelectItem key={advisor.id} value={String(advisor.id)}>{advisor.label}</SelectItem>)}
-        </SelectContent>
-      </Select>;
-    } },
+    { id: 'advisor', header: 'Asesor', cell: ({ row }) => row.original.assigned_user_label || 'Sin asignar' },
     { id: 'status', header: 'Estado del lead', cell: ({ row }) => {
       const cycle = row.original;
       return <LeadStatusSelect
@@ -748,14 +723,9 @@ export function CrmEducacionPage() {
           }}>
           Asociar pago
         </Button>
-        {cycle.requires_review && cycle.assigned_user_id && !cycle.closed_at
-          ? <Button size="sm" variant="outline" disabled={managementSaving}
-            onClick={() => void updateManagement(cycle.contact_id,
-              { assigned_user_id: cycle.assigned_user_id!, lead_id: cycle.id })}>Confirmar asesor</Button>
-          : null}
       </div>;
     } },
-  ], [educationAdvisors, managementCatalog.statuses, managementSaving, requestStatusChange, updateManagement]);
+  ], [managementCatalog.statuses, managementSaving, requestStatusChange]);
 
   const reviewEntryColumns = useMemo<ColumnDef<EducationLead>[]>(() => [
     { id: 'area', header: 'Área', cell: () => 'Educación' },
@@ -922,24 +892,7 @@ export function CrmEducacionPage() {
           </fieldset>
           <div className="space-y-1">
             <Label>Asesor responsable</Label>
-            <Select value={contact.assigned_user_id ? String(contact.assigned_user_id) : '__none__'}
-              disabled={managementSaving}
-              onValueChange={(value) => void updateManagement(contact.contact_id,
-                { assigned_user_id: Number(value), ...(contact.lead_id ? { lead_id: contact.lead_id } : {}) })}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__" disabled>Sin asignar</SelectItem>
-                {educationAdvisors.map((advisor) =>
-                  <SelectItem key={advisor.id} value={String(advisor.id)}>{advisor.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            {contact.requires_review && contact.assigned_user_id &&
-              <Button size="sm" variant="outline" disabled={managementSaving}
-                onClick={() => void updateManagement(contact.contact_id,
-                  { assigned_user_id: contact.assigned_user_id!,
-                    ...(contact.lead_id ? { lead_id: contact.lead_id } : {}) })}>
-                Confirmar asesor
-              </Button>}
+            <p>{contact.assigned_user_label || 'Sin asignar'}</p>
           </div>
           <div className="space-y-1">
             <Label>Estado del lead</Label>

@@ -30,6 +30,15 @@ function fakeTx(stageSlug = 'por_contactar') {
 }
 
 describe('toques: un intento por canal y por día', () => {
+  it('distingue WhatsApp corporativo, mali-whatsapp, correo y presencial', async () => {
+    const { opp, touch } = fakeTx();
+    for (const channel of ['whatsapp_corporativo', 'mali_whatsapp', 'correo', 'presencial', 'correo'] as const) {
+      await touch(channel, '2026-12-15T15:00:00Z');
+    }
+    assert.equal(opp.totalMessageAttempts, 4);
+    assert.equal(opp.stageChangeSource, 'mali_one');
+  });
+
   it('cuenta un toque por canal al día y pasa Por contactar → Contactado', async () => {
     const { opp, logs, touch } = fakeTx();
     // Mismo día en Lima: 3 mensajes por WA + 2 llamadas + 1 masivo + 1 por Prospectia = 4 toques.

@@ -6,7 +6,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
 import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, normalizeEducacionStage } from './educacion-stages';
-import { adoptAdvisor, advisorsForCategory, validEmail } from './educacion-advisor';
+import { validEmail } from './educacion-advisor';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import { historicalClose, waReportedSale } from './educacion-captacion';
 import { matchWhatsappLink } from '../links/whatsapp-ref.util';
@@ -166,21 +166,16 @@ export class EducacionChannelApplyService {
       where: { waCycleId },
       orderBy: { createdAt: 'desc' },
       select: {
-        id: true, stageSlug: true, closedAt: true, closeReason: true, paymentReviewPending: true, advisorEmail: true,
+        id: true, stageSlug: true, closedAt: true, closeReason: true, paymentReviewPending: true,
         activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { occurredAt: true } },
-        ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
       },
     });
     // Ciclo solo en WA (su llegada se unió a otro ciclo de ONE): no hay nada que escribir.
     if (!opp) return { skipped: true, reason: 'ciclo_solo_en_wa' };
-    const advisor = advisorEmail ? await adoptAdvisor(this.prisma, {
-      opportunityId: opp.id, currentEmail: opp.advisorEmail, closed: Boolean(opp.closedAt), email: advisorEmail,
-      source: 'mali_whatsapp', occurredAt, lastOwnershipChangeAt: opp.ownershipChanges?.[0]?.createdAt,
-    }) : undefined;
     const stage = toSlug
       ? await this.applyWaStage(opp, normalizeEducacionStage(toSlug), payload, occurredAt, advisorEmail)
       : { skipped: true, reason: 'sin_etapa' };
-    return advisor ? { ...stage, advisor } : stage;
+    return stage;
   }
 
   private async applyWaStage(opp: {
@@ -277,7 +272,6 @@ export class EducacionChannelApplyService {
     const adopted = await this.applyWaCycleStage({
       wa_cycle_id: waCycleId, to_stage_slug: payload.stage_slug, to_assigned_email: payload.assigned_email,
     }, occurredAt);
-    if (result.created) await this.keepPreviousAdvisor(opportunityId, current.category);
     // Último contacto real de mali-whatsapp, no la hora en que ONE recibió la llegada (cuenta para la inactividad).
     const lastWa = str(payload.wa_last_interaction_at);
     if (result.created && lastWa && !Number.isNaN(Date.parse(lastWa))) {
@@ -317,32 +311,6 @@ export class EducacionChannelApplyService {
       this.prisma.educacionWaStageSync.deleteMany({ where: { opportunityId } }),
     ]);
     return { ...result, adopted, closed: close.note };
-  }
-
-  /**
-   * Un ciclo nuevo sin asesor toma el del ciclo más reciente de la persona (primero los abiertos), si sigue atendiendo
-   * esa línea en mali-whatsapp. Si no, espera el reparto. Solo ONE asigna: mali-whatsapp ya no hereda el asesor.
-   */
-  private async keepPreviousAdvisor(opportunityId: string, category: string) {
-    if (!this.waQueue) return null;
-    const opp = await this.prisma.educacionOpportunity.findUnique({
-      where: { id: opportunityId }, select: { personId: true, advisorEmail: true, closedAt: true },
-    });
-    if (!opp || opp.advisorEmail || opp.closedAt) return null;
-    const last = await this.prisma.educacionOpportunity.findFirst({
-      where: { personId: opp.personId, id: { not: opportunityId }, advisorEmail: { not: null } },
-      orderBy: [{ closedAt: { sort: 'desc', nulls: 'first' } }, { createdAt: 'desc' }],
-      select: { advisorEmail: true },
-    });
-    const email = validEmail(last?.advisorEmail);
-    if (!email) return null;
-    const directory = await this.waQueue.advisorDirectory().catch(() => null);
-    const area = category === 'ca' || category === 'ep' ? category : 'general';
-    if (!directory || !advisorsForCategory(directory, area).includes(email)) return null;
-    return adoptAdvisor(this.prisma, {
-      opportunityId, currentEmail: null, closed: false, email, source: 'asesor_anterior',
-      reason: 'Mismo asesor del ciclo anterior de la persona',
-    });
   }
 
   /** Un ciclo cerrado por inactividad en la migración se reabre solo si la persona vuelve a escribir. */
@@ -389,22 +357,6 @@ export class EducacionChannelApplyService {
       payload,
     });
 
-    if (result.created && result.opportunity?.id) {
-      const rotated = await this.shifts.rotateNewLead(result.opportunity.id);
-      if (!rotated.assigned) {
-        // Fuera de horario / sin conectados: plazo de reasignación desde apertura del próximo turno.
-        const within = await this.shifts.isWithinActiveShift();
-        if (!within) {
-          const nextOpen = await this.shifts.nextShiftOpenAt();
-          if (nextOpen) {
-            await this.prisma.educacionOpportunity.update({
-              where: { id: result.opportunity.id },
-              data: { deadlineStartedAt: nextOpen },
-            });
-          }
-        }
-      }
-    }
     return result;
   }
 

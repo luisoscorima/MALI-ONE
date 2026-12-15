@@ -1,3 +1,5 @@
+import { initialAdvisor } from '../educacion-advisor';
+import { EducacionWaQueueService } from '../educacion-wa-queue.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BackgroundJobType, Prisma } from '@prisma/client';
@@ -42,6 +44,7 @@ export class ProspectiaIngestService {
     private readonly prospectia: ProspectiaClientService,
     private readonly jobs: BackgroundJobsService,
     @Optional() private readonly captacion?: EducacionCaptacionService,
+    @Optional() private readonly waQueue?: EducacionWaQueueService,
   ) {}
 
   async status() {
@@ -298,7 +301,6 @@ export class ProspectiaIngestService {
     const initialCommercialData = {
       category: enrichment.category,
       stageSlug: enrichment.stageSlug,
-      advisorEmail: enrichment.advisorEmail,
       interestCourse: enrichment.interestCourse,
     };
 
@@ -332,20 +334,25 @@ export class ProspectiaIngestService {
       await this.prisma.educacionOpportunity.update({ where: { id: latest.id }, data: { prospectiaConversationId: null } });
     }
     const link = linkedConversation ? await this.oneLink(linkedConversation, returned ? latest?.closedAt : null) : null;
-    const created = await this.prisma.educacionOpportunity.create({
-      data: {
-        personId: person.personId,
-        channel: CHANNEL,
-        externalId,
-        ...channelData,
-        ...(link ? { payload: { ...(payload as Prisma.JsonObject), link } } : {}),
-        ...initialCommercialData,
-        ...(link?.curso && !initialCommercialData.interestCourse ? { interestCourse: link.curso } : {}),
-        ...(link?.sede ? { interestSede: link.sede } : {}),
-        prospectiaConversationId: linkedConversation,
-        cameWithInbound: hasProspectiaChat,
-        lastInteractionAt,
-      },
+    const directory = await this.waQueue?.advisorDirectory().catch(() => []) ?? [];
+    const created = await this.prisma.$transaction(async tx => {
+      const advisorEmail = await initialAdvisor(tx, person.personId, enrichment.category, directory);
+      return tx.educacionOpportunity.create({
+        data: {
+          advisorEmail, nextActionOwnerEmail: advisorEmail,
+          personId: person.personId,
+          channel: CHANNEL,
+          externalId,
+          ...channelData,
+          ...(link ? { payload: { ...(payload as Prisma.JsonObject), link } } : {}),
+          ...initialCommercialData,
+          ...(link?.curso && !initialCommercialData.interestCourse ? { interestCourse: link.curso } : {}),
+          ...(link?.sede ? { interestSede: link.sede } : {}),
+          prospectiaConversationId: linkedConversation,
+          cameWithInbound: hasProspectiaChat,
+          lastInteractionAt,
+        },
+      });
     });
     await this.captacion?.fillOne(created.id).catch(error => this.logger.warn(`Captación: ${error}`));
     return 'created';

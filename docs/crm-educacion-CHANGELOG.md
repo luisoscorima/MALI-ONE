@@ -2,6 +2,29 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-15] — titulares inconsistentes ONE ↔ WhatsApp (local, sin prod)
+
+- Bandeja Coordinador → «Titulares»: listado con evidencia, decisión manual y simulación del lote 189.
+- API `owner-review` / `owner-review/batch` con permiso real de coordinación; lote cerrado en `educacion-owner-batch.ts`.
+- `reconcileAdvisors` ya no escribe asesores (evita sobrescribir WhatsApp). mali-whatsapp: `education-owner-review.ts` +
+  `review_version` al aplicar titular desde ONE.
+
+## [2026-12-15] — Familia, ciclos adicionales y reparto de depósitos (local)
+
+- Familia permite indicar el parentesco, abrir otro ciclo para el mismo contacto y consultar las fichas desde el historial.
+- El reporte familiar distribuye una operación entre varios ciclos. Caja ve el total y valida cada importe por separado.
+- Migración aditiva 20261215160000_educacion_family_role. No cambia las familias existentes.
+
+## [2026-12-15] — Pendientes y pago por participante (local)
+
+La vista del asesor oculta fuente, medio y campaña. En Resumen se registra el toque manual. En Pendientes aparecen primero los no leídos, luego los recordatorios de hoy y vencidos (Lima) y después el resto. WhatsApp puede completar los datos que ONE pide para el pago.
+
+## [2026-12-15] — asignación por persona y programa (local)
+
+- Alta, continuidad histórica y reparto usan el mismo programa. El reparto bloquea el grupo, respeta los titulares activos y cuenta ciclos.
+- ONE valida al asesor y conserva los rechazos de WhatsApp para reintento. La ficha identifica líneas y otros programas.
+- Prueba de integración con dos repartos concurrentes, continuidad y reasignación independiente de CA y EP.
+
 ## [2026-12-15] — captación: Prospectia, Anura y reporte (local, sin commit)
 
 - Prospectia: `ProspectiaClientService.firstClientMessage` y `ProspectiaIngestService.oneLink`. Al crear un ciclo se guarda

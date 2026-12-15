@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { test } from 'node:test';
 import { PrismaClient } from '@prisma/client';
+import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionFamilyService } from './educacion-family.service';
 import { EducacionIntakeService, type IntakeCaptureInput } from './educacion-intake.service';
 
@@ -29,6 +30,9 @@ test('familia: papá y mamá escriben desde números distintos y matriculan a lo
   };
   context.after(async () => {
     const ids = [...people];
+    await prisma.educacionPaymentPool.deleteMany({ where: { transactionCode: 'FAM-' + run } });
+    await prisma.educacionSale.deleteMany({ where: { reportedTxnCode: 'FAM-' + run } });
+    await prisma.educacionCapture.deleteMany({ where: { personId: { in: ids }, sourceLabel: 'ciclo_adicional' } });
     await prisma.educacionOpportunity.deleteMany({ where: { OR: [{ personId: { in: ids } }, { beneficiaryPersonId: { in: ids } }] } });
     await prisma.educacionCapture.deleteMany({ where: { externalId: { startsWith: `family-test-${run}` } } });
     await prisma.educacionPersonMatchReview.deleteMany({ where: { candidatePersonId: { in: ids } } });
@@ -103,6 +107,30 @@ test('familia: papá y mamá escriben desde números distintos y matriculan a lo
   assert.equal((await prisma.educacionOpportunity.findUniqueOrThrow({ where: { id: mateo2.id } })).beneficiaryPersonId, null);
   await prisma.educacionOpportunity.update({ where: { id: mateo2.id }, data: { closedAt: new Date() } });
   await assert.rejects(families.setParticipant(mateo2.id, { personId: mateo }, 'asesor@example.test'), /cerrado/);
+
+  await families.setRole(papa, lucia, 'Hija');
+  assert.equal((await families.family(papa)).members.find(m => m.id === lucia)?.family_role, 'Hija');
+  await assert.rejects(families.setRole(papa, abuela, 'Madre'), /no pertenece/);
+  await prisma.educacionPerson.update({ where: { id: papa }, data: { email: 'papa' + run + '@example.test' } });
+  await prisma.educacionPerson.updateMany({ where: { id: { in: [lucia, mateo] } }, data: { lastName: 'Prueba' } });
+  const add = (memberId: string) => intake.openAdditionalCycle({ personId: papa, memberId, category: 'general', interestCourse: 'Arte' });
+  await assert.rejects(add(abuela), /no pertenece/);
+  const first = (await add(lucia)).opportunity;
+  const second = (await add(mateo)).opportunity;
+  assert.equal(first.person.id, papa);
+  assert.equal(first.beneficiary?.id, lucia);
+  assert.equal(second.beneficiary?.id, mateo);
+  const payments = new EducacionPaymentFlowService(prisma as never);
+  const report = { contactId: papa, actorEmail: 'asesor@example.test', coordinator: true, code: 'FAM-' + run, total: 750,
+    shares: [{ cycleId: first.id, participantId: lucia, amount: 350 }, { cycleId: second.id, participantId: mateo, amount: 400 }] };
+  await assert.rejects(payments.reportFamily({ ...report, total: 700 }), /reparto/);
+  await assert.rejects(payments.reportFamily({ ...report, shares: [report.shares[0], { ...report.shares[1], participantId: lucia }] }), /participante cambió/);
+  assert.equal(await prisma.educacionSale.count({ where: { reportedTxnCode: report.code } }), 0);
+  const pool = await payments.reportFamily(report);
+  await assert.rejects(payments.reportFamily(report), /Ya se reportó/);
+  const rows = await prisma.educacionPaymentAllocation.findMany({ where: { poolId: pool.id }, orderBy: { amount: 'asc' } });
+  assert.deepEqual(rows.map(a => [Number(a.amount), a.confirmedByCaja]), [[350, false], [400, false]]);
+  await assert.rejects(families.setParticipant(first.id, { personId: mateo }, report.actorEmail), /revisando/);
 
   // Buscar para unir: teléfono escrito de otra forma, DNI o nombre.
   assert.ok((await families.search(`+51 9${run + 2}`)).some((row) => row.id === abuela));

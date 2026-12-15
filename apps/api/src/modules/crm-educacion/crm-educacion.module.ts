@@ -21,6 +21,7 @@ import { EducacionShiftService } from './educacion-shift.service';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
+import { EducacionOwnerReviewService } from './educacion-owner-review.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { EducacionSyncListenerService } from './educacion-sync-listener.service';
 import { EducacionLiveService } from './educacion-live.service';
@@ -43,6 +44,7 @@ import { EducacionCaptacionService } from './educacion-captacion.service';
     EducacionCycleService,
     EducacionWaQueueService,
     EducacionWaStageSyncService,
+    EducacionOwnerReviewService,
     EducacionSyncListenerService,
     EducacionLiveService,
     EducacionShiftService,

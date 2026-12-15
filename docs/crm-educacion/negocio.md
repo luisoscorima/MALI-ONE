@@ -11,7 +11,7 @@ Si cambia el rumbo del producto, se edita **este** archivo y después el código
 | Término | Qué es |
 | --- | --- |
 | **Persona** | Quién es. Una sola ficha en ONE, con sus teléfonos, correos, documento y referencias a WhatsApp, Prospectia y Anura. |
-| **Lead** | La persona que nos consulta, con todo lo suyo. Tiene un solo asesor para todos sus ciclos abiertos. |
+| **Lead** | La persona que nos consulta, con todo lo suyo. Tiene un asesor por programa para sus ciclos abiertos. |
 | **Ciclo** | Un interés: un curso (o «por definir») para un participante. Tiene su propia etapa, captación y cierre. En el código es `EducacionOpportunity`. |
 | **Contacto y participante** | El contacto pregunta y paga; el participante usa el servicio. Pueden ser la misma persona. |
 | **Familia** | Agrupa personas. Otro hijo, otro curso u otra persona = otro ciclo del mismo lead. |
@@ -173,12 +173,14 @@ Completar ficha para facturación, Otro.
 
 - Solo ONE asigna asesor. El reparto por turnos está apagado: los ciclos sin asesor esperan en «Para repartir» y el coordinador
   reparte con «Repartir por carga» (al que tiene menos ciclos abiertos) o «Repartir equitativamente», los más antiguos primero.
-- Un lead tiene un solo asesor: asignar un ciclo asigna todos los abiertos de esa persona.
-- Cuando una llegada de WhatsApp crea un ciclo nuevo, ONE le pone el asesor del ciclo más reciente de la persona (primero los
-  abiertos) si ese asesor sigue atendiendo la línea; si no, el ciclo queda en «Para repartir». mali-whatsapp no hereda asesores.
-- Si al conciliar un ciclo ONE y mali-whatsapp tienen asesores distintos, gana quien escribió el último mensaje al lead; sin
-  mensajes no se toca. Un lado vacío se completa con el otro.
-- «Tomar lead» en mali-whatsapp sigue activo por ahora: toma ciclos sin asesor y el asesor llega a ONE.
+- La asignación y la reasignación afectan solo a los ciclos abiertos de la persona en el programa elegido. CA y EP son independientes aunque un asesor atienda ambos. Los ciclos cerrados conservan su titular.
+- Al crear un ciclo, ONE conserva al titular habilitado del programa. Si no hay titular abierto, recupera al último asesor habilitado del mismo programa entre los ciclos cerrados, sin límite de antigüedad. Después considera al asesor que registra o atiende una llamada. Si no hay candidato, espera el reparto.
+- El reparto agrupa los pendientes por persona y programa y cuenta los ciclos efectivamente asignados. Si hay titulares abiertos distintos o un titular inhabilitado, el grupo queda para revisión.
+- Leer o responder un chat, cubrir al titular y enviar plantillas no cambian la asignación. Si el lead está libre se puede responder y queda pendiente de reparto.
+- WhatsApp y Prospectia no sustituyen al titular de ONE. Los casos con titular distinto entre ONE y WhatsApp van a la bandeja
+  «Titulares» (coordinación/admin). Un lote cerrado de 189 casos (15/12/2026) se puede sincronizar automáticamente tras
+  revalidar: 146 con titular solo en ONE → WhatsApp; 43 con toma y atención en WhatsApp y sin titular en ONE → se reconoce
+  ese asesor en ONE. El resto lo decide coordinación con la evidencia (dos asesores, toma, último mensaje, toques, pagos).
 
 | Acción | Hoy | Regla final |
 | --- | --- | --- |
@@ -189,7 +191,7 @@ Completar ficha para facturación, Otro.
 | Familia y participante | El dueño del ciclo (solo pantalla) | El dueño o el coordinador, revisado en el servidor |
 | «Ver como» y ver ciclos ajenos | Todos | Solo coordinador; cada asesor ve solo los suyos |
 | Validar pagos (Caja) | Todos los usuarios del CRM | Rol de Caja |
-| Asignar chats en mali-whatsapp | Coordinadores y master (supervisor ya no) | Igual |
+| Asignar chats de Educación | Reflejan la decisión de ONE por persona y programa | Igual |
 
 **Regla final de asignación**, cuando el CRM esté cerrado: cada asesor ve solo los leads que el coordinador le asignó en ONE y no
 puede cambiar el asesor. El control por rol ya está escrito y apagado (`EDUCACION_ROLES_ACTIVE`).
@@ -237,8 +239,17 @@ otro curso, nace otro ciclo del mismo lead.
 
 - Quién registra la matrícula y qué requisitos la habilitan (pago, datos, sin observaciones).
 - Observación como lista cerrada por etapa: hay que definir las opciones.
-- Quitar «Tomar lead» de mali-whatsapp cuando el CRM esté cerrado.
 - Con marketing: si la pauta de Meta y TikTok se detuvo a fin de noviembre (los contactos de diciembre sin atributos pasarían a
   «Directo»), si los formularios de Meta se dejaron de usar y si los anuncios de TikTok a WhatsApp ya usan enlaces de ONE.
 - Ratificar estas reglas con asesor, coordinador y Caja con cinco casos: compra normal, captación repetida por otro medio,
   retorno tras inactividad, nuevo interés tras un cierre y pago parcial u observado.
+
+### Toques y pago por participante (2026-12-15)
+
+En Resumen → Registrar toque, WhatsApp corporativo corresponde al teléfono del asesor. También se admite llamada, presencial, correo y otro. Se cuenta un toque por canal y día. En Familia se elige un participante por ciclo. Para el pago se requiere su identidad y se acepta el celular y correo del contacto o del participante.
+
+### Familia y depósitos compartidos
+
+En Familia, el parentesco describe a cada miembro dentro del grupo. Es opcional. Guardar participante cambia el alumno del ciclo actual. Añadir participante o curso en otro ciclo conserva el original y usa el mismo contacto y programa. El asesor se obtiene con la regla vigente del programa.
+
+Reportar pago familiar requiere una operación en soles y dos o más ciclos abiertos de la familia sin revisión pendiente. Se dejan en blanco los ciclos que no participan. Si existe un precio acordado se cubre el saldo íntegro. En un ciclo sin venta el importe indicado fija el precio. La suma debe coincidir al céntimo. Caja confirma cada ciclo con la misma operación de Treasury. La emisión de un comprobante fiscal conjunto sigue pendiente.

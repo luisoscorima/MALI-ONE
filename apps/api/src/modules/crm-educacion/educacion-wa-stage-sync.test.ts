@@ -22,6 +22,7 @@ describe('sincronización de etapa ONE → mali-whatsapp', () => {
     const calls: unknown[] = [];
     const writes: Array<[string, unknown]> = [];
     let fail = false;
+    let rejected = false;
     const tx = {
       $queryRaw: async () => [{ acquired: true }],
       educacionWaStageSync: {
@@ -40,19 +41,24 @@ describe('sincronización de etapa ONE → mali-whatsapp', () => {
         if (fail) throw new Error('WA caído');
         calls.push(args);
       },
-      setEducationCycleAssignee: async (...args: unknown[]) => { calls.push(['asesor', ...args]); },
+      setEducationCycleAssignee: async (...args: unknown[]) => { calls.push(['asesor', ...args]); return { changed: !rejected, reason: 'asesor_sin_acceso_al_programa' }; },
     };
     const service = new EducacionWaStageSyncService(prisma as never, wa as never, {} as never);
     await service.publish('opp-1');
     assert.deepEqual(calls, [[7, 'interesado', 'asesor@mali.pe'], ['asesor', 7, 'titular@mali.pe']]);
     assert.deepEqual(writes, [['delete', { where: { opportunityId: 'opp-1', revision: 2 } }]]);
+    rejected = true;
+    writes.length = 0;
+    await service.publish('opp-1');
+    assert.equal(writes[0][0], 'retry');
+    assert.match(JSON.stringify(writes), /asesor_sin_acceso_al_programa/);
     fail = true;
     writes.length = 0;
     await service.publish('opp-1');
     assert.equal(writes[0][0], 'retry');
   });
 
-  it('asesores: completa el lado vacío y en conflicto conserva el de ONE (solo el coordinador transfiere)', async () => {
+  it('asesores: deja para revisión cuando solo WA tiene asesor y en conflicto conserva el de ONE (solo el coordinador transfiere)', async () => {
     const opps = [
       { id: 'vacio-wa', waCycleId: 1, advisorEmail: 'a@mali.pe' },
       { id: 'vacio-one', waCycleId: 2, advisorEmail: null },
@@ -73,10 +79,10 @@ describe('sincronización de etapa ONE → mali-whatsapp', () => {
     };
     const service = new EducacionWaStageSyncService(prisma as never, {} as never, waQueue as never);
     const plan = await service.reconcileAdvisors(false);
-    assert.deepEqual(plan, { applied: false, compared: 4, same: 1, to_wa: 1, to_one: 1, conflict_kept_one: 1 });
+    assert.deepEqual(plan, { applied: false, compared: 4, same: 1, to_wa: 1, review: 1, conflict_kept_one: 1 });
     assert.equal(requeued.length + owners.length, 0);
-    await service.reconcileAdvisors(true);
-    assert.deepEqual(requeued, ['vacio-wa', 'conflicto']);
-    assert.deepEqual(owners.map(row => [row.opportunityId, row.toEmail, row.source]), [['vacio-one', 'b@mali.pe', 'mali_whatsapp']]);
+    await assert.rejects(service.reconcileAdvisors(true), /revisión/);
+    assert.deepEqual(requeued, []);
+    assert.deepEqual(owners.map(row => [row.opportunityId, row.toEmail, row.source]), []);
   });
 });

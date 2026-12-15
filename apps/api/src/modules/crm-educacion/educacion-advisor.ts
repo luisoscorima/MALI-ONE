@@ -1,46 +1,75 @@
-import type { PrismaService } from '../../core/prisma/prisma.service';
+import { BadRequestException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import type { EducacionWaQueueService } from './educacion-wa-queue.service';
 
-export const ADVISOR_SOURCE_LABEL = {
-  mali_whatsapp: 'mali-whatsapp', prospectia: 'Prospectia', conciliacion: 'Conciliación ONE ↔ WA', asesor_anterior: 'MALI ONE',
-} as const;
+export type AdvisorDirectory = Awaited<ReturnType<EducacionWaQueueService['advisorDirectory']>>;
 
-/**
- * Asesor que llega de WA, de Prospectia o de la conciliación. ONE lo adopta y sus colas lo difunden
- * a los demás sistemas (el mismo valor no hace nada, así se cortan los ecos).
- * Un cambio de asesor hecho en ONE después del aviso gana.
- */
-export async function adoptAdvisor(prisma: PrismaService, input: {
-  opportunityId: string; currentEmail: string | null; closed: boolean; email: string;
-  source: keyof typeof ADVISOR_SOURCE_LABEL; occurredAt?: Date; lastOwnershipChangeAt?: Date | null; reason?: string;
-}): Promise<'aplicado' | 'sin_cambio' | 'cerrado_en_one' | 'cambio_posterior_en_one'> {
-  const email = input.email.trim().toLowerCase();
-  if (input.currentEmail?.trim().toLowerCase() === email) return 'sin_cambio';
-  if (input.closed) return 'cerrado_en_one';
-  if (input.occurredAt && input.lastOwnershipChangeAt && input.lastOwnershipChangeAt > input.occurredAt) {
-    return 'cambio_posterior_en_one';
+export async function lockProgram(tx: Prisma.TransactionClient, personId: string, category: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${personId}), hashtext(${category}))`;
+}
+
+// Nunca desempatar automáticamente entre titulares activos distintos.
+export async function programOwner(tx: Prisma.TransactionClient, personId: string, category: string, eligible: string[]) {
+  const where = { personId, category, advisorEmail: { not: null } };
+  const open = await tx.educacionOpportunity.findMany({
+    where: { ...where, closedAt: null }, select: { advisorEmail: true }, distinct: ['advisorEmail'],
+  });
+  const owners = [...new Set(open.map(row => row.advisorEmail?.trim().toLowerCase()).filter(Boolean))];
+  if (owners.length) {
+    const email = owners[0]!;
+    return { email: owners.length === 1 && eligible.includes(email) ? email : null, hasOwner: true };
   }
-  await prisma.$transaction([
-    prisma.educacionOwnershipChange.create({ data: {
-      opportunityId: input.opportunityId, fromEmail: input.currentEmail, toEmail: email,
-      actorEmail: ADVISOR_SOURCE_LABEL[input.source], source: input.source,
-      reason: input.reason ?? `Asignado en ${ADVISOR_SOURCE_LABEL[input.source]}`,
-    } }),
-    prisma.educacionOpportunity.update({
-      where: { id: input.opportunityId },
-      data: { advisorEmail: email, nextActionOwnerEmail: email },
-    }),
-  ]);
-  return 'aplicado';
+  const last = await tx.educacionOpportunity.findFirst({
+    where: { ...where, closedAt: { not: null }, advisorEmail: { in: eligible, mode: 'insensitive' } },
+    orderBy: [{ closedAt: 'desc' }, { id: 'desc' }], select: { advisorEmail: true },
+  });
+  return { email: last?.advisorEmail?.toLowerCase() ?? null, hasOwner: false };
+}
+
+export async function initialAdvisor(tx: Prisma.TransactionClient, personId: string, category: string,
+  directory: AdvisorDirectory, actor?: string | null) {
+  await lockProgram(tx, personId, category);
+  const eligible = advisorsForCategory(directory, category);
+  if (!eligible.length) return null;
+  const owner = await programOwner(tx, personId, category, eligible);
+  const fallback = actor?.trim().toLowerCase();
+  const email = owner.email ?? (!owner.hasOwner && fallback && eligible.includes(fallback) ? fallback : null);
+  if (email) {
+    const pending = await tx.educacionOpportunity.findMany({
+      where: { personId, category, closedAt: null, OR: [{ advisorEmail: null }, { advisorEmail: '' }] },
+      select: { id: true, advisorEmail: true },
+    });
+    await assignGroup(tx, pending, email, 'MALI ONE', 'Continuidad en el mismo programa', 'continuity');
+  }
+  return email;
+}
+
+export async function assignGroup(tx: Prisma.TransactionClient, rows: Array<{ id: string; advisorEmail: string | null }>,
+  email: string, actorEmail: string, reason: string, source = 'coordinator') {
+  const changed = rows.filter(row => row.advisorEmail?.toLowerCase() !== email);
+  if (!changed.length) return;
+  const where = { id: { in: changed.map(row => row.id) }, closedAt: null };
+  const result = await tx.educacionOpportunity.updateMany({
+    where, data: { advisorEmail: email, nextActionOwnerEmail: email },
+  });
+  if (result.count !== changed.length) throw new BadRequestException('Los ciclos cambiaron. Actualiza la cola');
+  const now = new Date();
+  await tx.educacionOpportunity.updateMany({ where: { ...where, nextActionType: null }, data: { nextActionType: 'primer_contacto' } });
+  await tx.educacionOpportunity.updateMany({ where: { ...where, nextActionAt: null }, data: { nextActionAt: now } });
+  await tx.educacionOpportunity.updateMany({ where: { ...where, deadlineStartedAt: null }, data: { deadlineStartedAt: now } });
+  await tx.educacionOwnershipChange.createMany({ data: changed.map(row => ({
+    opportunityId: row.id, fromEmail: row.advisorEmail, toEmail: email, actorEmail, source, reason,
+  })) });
 }
 
 /**
  * Asesores comerciales a los que mali-whatsapp acepta el ciclo (su userWorksArea): acceso a todos los programas de
- * Educación, o el programa de la categoría (CA, EP); para general y otras, cualquier programa.
+ * Educación, o el programa de la categoría (CA, EP); para general, cualquier programa.
  */
 export function advisorsForCategory(
   directory: Array<{ email?: string; role?: string; all_programs?: boolean; programs?: string[] }>, category: string,
 ): string[] {
-  const byProgram = category === 'ca' || category === 'ep';
+  const byProgram = category !== 'general';
   return [...new Set(directory.flatMap(advisor => advisor.role === 'asesor_comercial' && advisor.email
     && (advisor.all_programs || (byProgram ? advisor.programs?.includes(category) : advisor.programs?.length))
     ? [advisor.email.toLowerCase()] : []))].sort();

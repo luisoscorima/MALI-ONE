@@ -1,3 +1,5 @@
+import { initialAdvisor } from './educacion-advisor';
+import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import {
   BadRequestException,
   Injectable,
@@ -56,13 +58,14 @@ export class EducacionIntakeService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly captacion?: EducacionCaptacionService,
+    @Optional() private readonly waQueue?: EducacionWaQueueService,
   ) {}
 
   /**
    * Alta atómica e idempotente: captura → persona → ciclo «Por contactar» + pendiente primer contacto.
    * Reintentos con el mismo (sourceChannel, externalId) reutilizan el mismo pendiente.
    */
-  async ingestCapture(input: IntakeCaptureInput) {
+  async ingestCapture(input: IntakeCaptureInput, family?: { contactId: string; memberId?: string }) {
     const sourceChannel = String(input.sourceChannel ?? '').trim();
     const externalId = String(input.externalId ?? '').trim();
     if (!sourceChannel || !externalId) {
@@ -75,6 +78,7 @@ export class EducacionIntakeService {
     }
 
     const leadSource = input.leadSource?.trim() || undefined;
+    const directory = await this.waQueue?.advisorDirectory().catch(() => []) ?? [];
     const waArrival = sourceChannel === 'wa_mirror' && !input.forceNewCycle;
     const result = await this.prisma.$transaction(async (tx) => {
       // El enlace previo (linkCycle), el outbox y su reintento pueden concurrir.
@@ -116,7 +120,10 @@ export class EducacionIntakeService {
         }
       }
 
-      const { person, ambiguous } = await this.resolvePerson(tx, {
+      const contact = family ? await tx.educacionPerson.findUniqueOrThrow({ where: { id: family.contactId } }) : null;
+      const { person, ambiguous } = contact
+        ? { person: contact, ambiguous: false }
+        : await this.resolvePerson(tx, {
         phone,
         email,
         name: input.name,
@@ -131,7 +138,14 @@ export class EducacionIntakeService {
       });
 
       let beneficiaryPersonId: string | null = null;
-      if (input.beneficiary) {
+      if (family?.memberId) {
+        if (family.memberId !== person.id) {
+          if (!contact?.familyId || !await tx.educacionPerson.findFirst({
+            where: { id: family.memberId, familyId: contact.familyId },
+          })) throw new BadRequestException('El participante no pertenece a la familia');
+          beneficiaryPersonId = family.memberId;
+        }
+      } else if (input.beneficiary) {
         const b = await this.resolvePerson(tx, {
           phone: input.beneficiary.phone,
           email: input.beneficiary.email,
@@ -208,6 +222,12 @@ export class EducacionIntakeService {
           },
           include: { person: true, beneficiary: true },
         });
+        if (!openSameDecision.waCycleId && updated.waCycleId && updated.advisorEmail) {
+          await tx.educacionWaStageSync.upsert({
+            where: { opportunityId: updated.id }, create: { opportunityId: updated.id },
+            update: { revision: { increment: 1 }, nextAttemptAt: new Date() },
+          });
+        }
         const capture = await tx.educacionCapture.upsert({
           where: { sourceChannel_externalId: { sourceChannel, externalId } },
           create: {
@@ -264,6 +284,7 @@ export class EducacionIntakeService {
       }
 
       const now = new Date();
+      const advisorEmail = await initialAdvisor(tx, person.id, category, directory, input.advisorEmail);
       const created = await tx.educacionOpportunity.create({
         data: {
           personId: person.id,
@@ -272,7 +293,7 @@ export class EducacionIntakeService {
           externalId: channelExternal,
           category,
           stageSlug: 'por_contactar',
-          advisorEmail: input.advisorEmail?.trim() || null,
+          advisorEmail,
           interestCourse: input.interestCourse?.trim() || null,
           interestSede: input.interestSede?.trim() || null,
           interestOptions: this.mergeInterestOptions(
@@ -287,7 +308,7 @@ export class EducacionIntakeService {
           waContactId: input.waContactId ?? null,
           nextActionType: 'primer_contacto',
           nextActionAt: now,
-          nextActionOwnerEmail: input.advisorEmail?.trim() || null,
+          nextActionOwnerEmail: advisorEmail,
           deadlineStartedAt: now,
           inactivitySide: 'team',
           lastInteractionAt: now,
@@ -297,6 +318,9 @@ export class EducacionIntakeService {
         include: { person: true, beneficiary: true },
       });
 
+      if (created.waCycleId && advisorEmail) {
+        await tx.educacionWaStageSync.create({ data: { opportunityId: created.id } });
+      }
       const capture = await tx.educacionCapture.upsert({
         where: { sourceChannel_externalId: { sourceChannel, externalId } },
         create: {
@@ -330,6 +354,7 @@ export class EducacionIntakeService {
   /** Abre un segundo ciclo (otra matrícula / otro beneficiario) sobre la misma ficha de contacto. */
   async openAdditionalCycle(input: {
     personId: string;
+    memberId?: string;
     category: 'ca' | 'ep' | 'general';
     beneficiary?: IntakeCaptureInput['beneficiary'];
     interestCourse?: string;
@@ -358,7 +383,7 @@ export class EducacionIntakeService {
       forceNewCycle: true,
       sourceLabel: input.sourceLabel ?? 'ciclo_adicional',
       advisorEmail: input.actorEmail,
-    });
+    }, { contactId: person.id, memberId: input.memberId });
   }
 
   private mergeInterestOptions(

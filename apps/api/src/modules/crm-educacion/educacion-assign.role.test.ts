@@ -4,33 +4,24 @@ import { ForbiddenException } from '@nestjs/common';
 import { EducacionCycleService } from './educacion-cycle.service';
 
 function makeService(
-  opp: { id: string; advisorEmail: string | null; closedAt: Date | null },
-  siblings: Array<{ id: string; advisorEmail: string | null }> = [],
+  opp: { id: string; advisorEmail: string | null; closedAt: Date | null; category?: string },
+  siblings: Array<{ id: string; advisorEmail: string | null; category?: string }> = [],
+  directory: unknown[] = [{ email: 'nuevo@mali.pe', role: 'asesor_comercial', all_programs: true }],
 ) {
   const ownershipCreates: unknown[] = [];
   const updates: unknown[] = [];
   const prisma = {
-    educacionOpportunity: {
-      findUnique: async () => opp,
-      update: async (q: unknown) => {
-        updates.push(q);
-        return { ...opp, ...(q as { data: object }).data, person: {}, beneficiary: null };
-      },
-    },
-    educacionOwnershipChange: {
-      create: async (q: unknown) => {
-        ownershipCreates.push(q);
-        return q;
-      },
-    },
+    educacionOpportunity: { findUnique: async () => opp },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
+      $executeRaw: async () => 1,
       educacionOpportunity: {
-        findMany: async () => siblings,
-        updateMany: async (q: unknown) => { updates.push(q); return { count: siblings.length }; },
-        update: async (q: unknown) => {
+        findMany: async ({ where }: { where: { category?: string } }) =>
+          [opp, ...siblings].filter(row => row.category === where.category),
+        updateMany: async (q: { where: { id: { in: string[] } } }) => {
           updates.push(q);
-          return { ...opp, ...(q as { data: object }).data, person: {}, beneficiary: null };
+          return { count: q.where.id.in.length };
         },
+        findUniqueOrThrow: async () => ({ ...opp, advisorEmail: (updates[0] as any).data.advisorEmail }),
       },
       educacionOwnershipChange: {
         createMany: async (q: { data: unknown[] }) => {
@@ -41,7 +32,7 @@ function makeService(
     }),
   };
   return {
-    service: new EducacionCycleService(prisma as never),
+    service: new EducacionCycleService(prisma as never, { advisorDirectory: async () => directory } as never),
     ownershipCreates,
     updates,
   };
@@ -82,7 +73,7 @@ describe('assignFromQueue · rol real', () => {
     assert.equal(ownershipCreates.length, 1);
   });
 
-  it('un asesor por lead: los otros ciclos abiertos de la persona pasan al mismo asesor', async () => {
+  it('cambia todos los ciclos abiertos del mismo programa', async () => {
     const { service, ownershipCreates, updates } = makeService(
       { id: 'opp-1', advisorEmail: 'viejo@mali.pe', closedAt: null },
       [{ id: 'opp-2', advisorEmail: 'otro@mali.pe' }],
@@ -92,5 +83,20 @@ describe('assignFromQueue · rol real', () => {
     });
     assert.deepEqual(ownershipCreates.map(row => (row as { opportunityId: string }).opportunityId), ['opp-1', 'opp-2']);
     assert.deepEqual((updates[0] as { where: unknown; data: { advisorEmail: string } }).data.advisorEmail, 'nuevo@mali.pe');
+  });
+
+  it('un asesor por persona y programa: no transfiere otro programa aunque el asesor atienda ambos', async () => {
+    const sibling = [{ id: 'opp-ep', advisorEmail: null, category: 'ep' }];
+    const assign = async (directory: unknown[]) => {
+      const built = makeService({ id: 'opp-ca', advisorEmail: null, closedAt: null, category: 'ca' }, sibling, directory);
+      await built.service.assignFromQueue({
+        opportunityId: 'opp-ca', advisorEmail: 'ana@mali.pe', actorEmail: 'coord@mali.pe', isCoordinator: true,
+      });
+      return built.ownershipCreates.map(row => (row as { opportunityId: string }).opportunityId);
+    };
+    assert.deepEqual(await assign([{ email: 'ana@mali.pe', role: 'asesor_comercial', programs: ['ca'] }]), ['opp-ca']);
+    assert.deepEqual(await assign([{ email: 'ana@mali.pe', role: 'asesor_comercial', programs: ['ca', 'ep'] }]), ['opp-ca']);
+    await assert.rejects(assign([{ email: 'ana@mali.pe', role: 'asesor_comercial', programs: ['ep'] }]), /habilitado/);
+    await assert.rejects(assign([]), /habilitado/);
   });
 });

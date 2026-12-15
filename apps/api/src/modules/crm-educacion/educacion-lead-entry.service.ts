@@ -53,9 +53,9 @@ export class EducacionLeadEntryService {
     const course = input.course?.trim() || undefined;
     if (person) {
       const open = await this.prisma.educacionOpportunity.findMany({
-        where: { personId: person.id, closedAt: null },
+        where: { personId: person.id, category: input.category, closedAt: null },
         orderBy: { createdAt: 'desc' },
-        select: { id: true, interestCourse: true, advisorEmail: true },
+        select: { id: true, interestCourse: true },
       });
       const same = open.find(cycle => !course || !cycle.interestCourse
         || cycle.interestCourse.trim().toLowerCase() === course.toLowerCase());
@@ -65,9 +65,7 @@ export class EducacionLeadEntryService {
         }));
         return { action: 'touch' as const, opportunity_id: same.id, touch };
       }
-      // Un asesor por lead: el ciclo nuevo hereda el de los demás ciclos abiertos.
-      const advisor = open.find(cycle => cycle.advisorEmail)?.advisorEmail ?? actorEmail;
-      const created = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, advisor, true);
+      const created = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, actorEmail, true);
       return { action: 'new_cycle' as const, opportunity_id: created.opportunity.id };
     }
     const created = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, actorEmail, false);

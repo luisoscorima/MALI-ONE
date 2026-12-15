@@ -14,8 +14,7 @@ import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { missingSaleData } from './educacion-sale-data';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import type { Captacion } from './educacion-captacion';
-import { advisorsForCategory, pickLeastLoaded } from './educacion-advisor';
-import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
+import { assignGroup, advisorsForCategory, pickLeastLoaded, lockProgram, programOwner } from './educacion-advisor';
 import {
   EDUCACION_LEGACY_STAGE_MAP,
   limaDayKey,
@@ -106,7 +105,6 @@ export class EducacionCycleService {
     private readonly waQueue?: EducacionWaQueueService,
     private readonly prospectia?: ProspectiaClientService,
     private readonly captacion?: EducacionCaptacionService,
-    private readonly waStageSync?: EducacionWaStageSyncService,
   ) {}
 
   /**
@@ -117,7 +115,7 @@ export class EducacionCycleService {
   async registerFirstContact(input: {
     opportunityId: string;
     outcome: 'no_exchange' | 'conversation';
-    channel?: 'call' | 'whatsapp' | 'other';
+    channel?: 'call' | 'whatsapp' | 'other' | 'whatsapp_corporativo' | 'presencial' | 'correo';
     actorEmail: string;
     notes?: string;
     /** Resultado técnico Anura (si aplica). */
@@ -130,7 +128,8 @@ export class EducacionCycleService {
     if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
 
     const now = new Date();
-    const channel: TouchChannel = input.channel === 'call' ? 'llamada' : input.channel === 'whatsapp' ? 'mali_whatsapp' : 'manual';
+    const channel: TouchChannel = input.channel === 'call' ? 'llamada' : input.channel === 'whatsapp'
+      ? 'whatsapp_corporativo' : !input.channel || input.channel === 'other' ? 'manual' : input.channel;
 
     return this.prisma.$transaction(async (tx) => {
       await tx.educacionCrmActivity.create({
@@ -138,7 +137,7 @@ export class EducacionCycleService {
           opportunityId: opp.id,
           waCycleId: opp.waCycleId,
           waContactId: opp.waContactId,
-          channel: input.channel ?? 'other',
+          channel: input.channel === 'whatsapp' ? 'whatsapp_corporativo' : input.channel ?? 'other',
           direction: 'outbound',
           occurredAt: now,
           actorEmail: input.actorEmail,
@@ -180,73 +179,40 @@ export class EducacionCycleService {
     if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
 
     const toEmail = input.advisorEmail.trim().toLowerCase();
-    const fromEmail = opp.advisorEmail;
-    const now = new Date();
-
-    const reason = input.reason?.trim() || 'Asignación manual desde cola';
-    return this.prisma.$transaction(async (tx) => {
-      // Un asesor por lead: los demás ciclos abiertos de la persona pasan al mismo asesor.
-      const siblings = await tx.educacionOpportunity.findMany({
-        where: {
-          personId: opp.personId, id: { not: opp.id }, closedAt: null,
-          NOT: { advisorEmail: { equals: toEmail, mode: 'insensitive' } },
-        },
+    const directory = await this.waQueue?.advisorDirectory();
+    if (!directory || !advisorsForCategory(directory, opp.category).includes(toEmail)) {
+      throw new BadRequestException('El asesor no está habilitado para este programa');
+    }
+    return this.prisma.$transaction(async tx => {
+      await lockProgram(tx, opp.personId, opp.category);
+      const rows = await tx.educacionOpportunity.findMany({
+        where: { personId: opp.personId, category: opp.category, closedAt: null },
         select: { id: true, advisorEmail: true },
       });
-      await tx.educacionOwnershipChange.createMany({
-        data: [{ id: opp.id, advisorEmail: fromEmail }, ...siblings].map(row => ({
-          id: randomUUID(),
-          opportunityId: row.id,
-          fromEmail: row.advisorEmail,
-          toEmail,
-          actorEmail: input.actorEmail,
-          source: 'coordinator',
-          reason: row.id === opp.id ? reason : `${reason} (mismo lead)`,
-        })),
-      });
-      if (siblings.length) {
-        await tx.educacionOpportunity.updateMany({
-          where: { id: { in: siblings.map(row => row.id) } },
-          data: { advisorEmail: toEmail, nextActionOwnerEmail: toEmail },
-        });
-      }
-      return tx.educacionOpportunity.update({
-        where: { id: opp.id },
-        data: {
-          advisorEmail: toEmail,
-          nextActionOwnerEmail: toEmail,
-          nextActionType: opp.nextActionType ?? 'primer_contacto',
-          nextActionAt: opp.nextActionAt ?? now,
-          deadlineStartedAt: opp.deadlineStartedAt ?? now,
-        },
-        include: { person: true, beneficiary: true },
-      });
+      if (!rows.some(row => row.id === opp.id)) throw new BadRequestException('El ciclo ya no está abierto en este programa');
+      await assignGroup(tx, rows, toEmail, input.actorEmail, input.reason?.trim() || 'Asignación manual desde cola');
+      return tx.educacionOpportunity.findUniqueOrThrow({ where: { id: opp.id }, include: { person: true, beneficiary: true } });
     });
   }
 
   /**
    * Reparto automático de los ciclos abiertos sin asesor, los más antiguos primero. Modo «carga»: al asesor comercial
    * con menos ciclos abiertos (la regla que usaba mali-whatsapp). Modo «equitativo»: la misma cantidad a cada asesor,
-   * sin mirar lo que ya tiene. Cada uno pasa por assignFromQueue.
+   * sin mirar lo que ya tiene. Se agrupan por persona y programa.
    */
   async distributeUnassigned(input: {
     categoria: string; modo?: 'carga' | 'equitativo'; actorEmail: string; isCoordinator: boolean;
   }) {
     if (!input.isCoordinator) throw new ForbiddenException('Solo el coordinador puede repartir la cola');
-    if (!this.waQueue || !this.waStageSync) throw new BadRequestException('mali-whatsapp no configurado: no hay lista de asesores');
+    if (!this.waQueue) throw new BadRequestException('mali-whatsapp no configurado: no hay lista de asesores');
     const directory = await this.waQueue.advisorDirectory();
     const categoria = input.categoria === 'all' ? null : input.categoria;
     const where: Prisma.EducacionOpportunityWhereInput = {
       closedAt: null, OR: [{ advisorEmail: null }, { advisorEmail: '' }],
       ...(categoria === 'otros' ? { category: { notIn: ['ca', 'ep'] } } : categoria ? { category: categoria } : {}),
     };
-    // Antes de repartir, los que ya tienen asesor en mali-whatsapp lo toman (no se le cambia el dueño a un chat).
-    const linked = await this.prisma.educacionOpportunity.findMany({
-      where: { ...where, waCycleId: { not: null } }, select: { id: true },
-    });
-    const adopted = linked.length ? (await this.waStageSync.reconcileAdvisors(true, linked.map(row => row.id))).to_one : 0;
     const pending = await this.prisma.educacionOpportunity.findMany({
-      where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, category: true },
+      where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { personId: true, category: true }, distinct: ['personId', 'category'],
     });
     const open = input.modo === 'equitativo' ? [] : await this.prisma.educacionOpportunity.groupBy({
       by: ['advisorEmail'], where: { closedAt: null, advisorEmail: { not: null } }, _count: { _all: true },
@@ -254,22 +220,31 @@ export class EducacionCycleService {
     // Equitativo: solo cuenta lo repartido en esta vuelta. shortcut: el sobrante va a los primeros por correo; rotarlo si se nota.
     const workload = new Map(open.map(row => [row.advisorEmail!.toLowerCase(), row._count._all]));
     const byArea = new Map<string, number>();
-    for (const opp of pending) {
-      const area = opp.category === 'ca' || opp.category === 'ep' ? opp.category : 'general';
-      const advisor = pickLeastLoaded(advisorsForCategory(directory, area), workload);
-      if (!advisor) continue;
-      // shortcut: sin bloqueo; si dos coordinadores reparten a la vez, el segundo puede reasignar un ciclo recién repartido.
-      const fresh = await this.prisma.educacionOpportunity.findUnique({ where: { id: opp.id }, select: { advisorEmail: true, closedAt: true } });
-      if (fresh?.advisorEmail || fresh?.closedAt) continue;
-      await this.assignFromQueue({
-        opportunityId: opp.id, advisorEmail: advisor, actorEmail: input.actorEmail, isCoordinator: true,
-        reason: input.modo === 'equitativo' ? 'Reparto automático (equitativo)' : 'Reparto automático (menos ciclos abiertos)',
+    let conflicts = 0;
+    for (const { personId, category } of pending) {
+      const eligible = advisorsForCategory(directory, category);
+      if (!eligible.length) { conflicts++; continue; }
+      const assigned = await this.prisma.$transaction(async tx => {
+        await lockProgram(tx, personId, category);
+        const rows = await tx.educacionOpportunity.findMany({
+          where: { ...where, personId, category }, select: { id: true, advisorEmail: true },
+        });
+        if (!rows.length) return null;
+        const owner = await programOwner(tx, personId, category, eligible);
+        if (owner.hasOwner && !owner.email) { conflicts++; return null; }
+        const advisor = owner.email ?? pickLeastLoaded(eligible, workload);
+        if (!advisor) return null;
+        await assignGroup(tx, rows, advisor, input.actorEmail, owner.email
+          ? 'Continuidad en el mismo programa' : input.modo === 'equitativo' ? 'Reparto equitativo' : 'Reparto por carga');
+        return { advisor, count: rows.length };
       });
-      workload.set(advisor, (workload.get(advisor) ?? 0) + 1);
-      byArea.set(area, (byArea.get(area) ?? 0) + 1);
+      if (assigned) {
+        workload.set(assigned.advisor, (workload.get(assigned.advisor) ?? 0) + assigned.count);
+        byArea.set(category, (byArea.get(category) ?? 0) + assigned.count);
+      }
     }
     const by_area = [...byArea].map(([area, assigned]) => ({ area, assigned }));
-    return { assigned: by_area.reduce((sum, row) => sum + row.assigned, 0), by_area, kept_wa_advisor: adopted };
+    return { assigned: by_area.reduce((sum, row) => sum + row.assigned, 0), by_area, conflicts };
   }
 
   /** Reasignación manual (solo coordinador) con motivo. */
@@ -555,12 +530,19 @@ export class EducacionCycleService {
       select: {
         id: true, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true, paymentReviewPending: true,
         nextActionType: true, nextActionAt: true, interestCourse: true, category: true,
+        person: { select: { id: true, name: true, lastName: true, documentId: true, email: true, phone: true } },
+        beneficiary: { select: { id: true, name: true, lastName: true, documentId: true, email: true, phone: true } },
         captureSourceSlug: true, captureMedium: true, captureCampaign: true, captureDetail: true, captureSystem: true,
         captureAt: true,
       },
     });
     if (!row) return null;
     return {
+      payment_data: {
+        participantId: (row.beneficiary ?? row.person).id,
+        participant: row.beneficiary ? [row.beneficiary.name, row.beneficiary.lastName].filter(Boolean).join(' ') || 'Participante' : null,
+        missing: missingSaleData(row.person, row.beneficiary),
+      },
       opportunity_id: row.id, category: row.category, stage_slug: normalizeEducacionStage(row.stageSlug),
       closed_at: row.closedAt?.toISOString() ?? null, close_reason: row.closeReason,
       advisor_email: row.advisorEmail?.toLowerCase() ?? null, payment_review_pending: row.paymentReviewPending,
@@ -623,6 +605,12 @@ export class EducacionCycleService {
     const activities = [...(row.activities ?? []), ...legacyActivities, ...personActivities]
       .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
     const advisorNames = await this.waQueue?.advisorLabels() ?? new Map<string, string>();
+    // Un asesor por persona y programa: la ficha avisa si la persona también está en otro programa.
+    const otherPrograms = await this.prisma.educacionOpportunity.findMany({
+      where: { personId: row.personId, id: { not: row.id }, closedAt: null, category: { not: row.category } },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, category: true, interestCourse: true, stageSlug: true, advisorEmail: true },
+    });
     const stageSlug = normalizeEducacionStage(row.stageSlug);
     // La observación es de este ciclo y su etapa actual.
     const observation = (row.activities ?? []).find(item => item.channel === 'observation' && item.payload
@@ -674,8 +662,14 @@ export class EducacionCycleService {
       whatsapp_url: whatsappConversationUrl(linkedChat),
       prospectia_last_at: typeof lastActivity === 'number' && Number.isFinite(lastActivity) ? new Date(lastActivity * 1000).toISOString() : null,
       whatsapp_history_unavailable: Boolean(row.waCycleId && !waHistory),
+      other_programs: otherPrograms.map(item => ({
+        id: item.id, category: item.category, interest_course: item.interestCourse,
+        stage_slug: normalizeEducacionStage(item.stageSlug), advisor_email: item.advisorEmail,
+      })),
       whatsapp_chats: (waHistory?.chats ?? []).map(chat => ({
         id: chat.id,
+        line_phone: chat.line_phone ?? null,
+        line_program: chat.line_program ?? null,
         date: asIso(chat.date) ?? '',
         count: chat.count,
         url: whatsappConversationUrl(chat.id),
@@ -864,13 +858,15 @@ export class EducacionCycleService {
     })).map(row => row.waCycleId) : []);
     const waUnreadContacts = new Set(unreadWa.flatMap(cycle =>
       !linkedUnread.has(cycle.id) && cycle.contact_id ? [cycle.contact_id] : []));
-    if (params.bucket === 'pending') clauses.push({ closedAt: null, OR: [
-      { stageSlug: { in: PENDING_STAGES.flatMap(rawStageSlugs) } },
-      { nextActionType: 'observacion', nextActionAt: { lte: endOfLimaDay(now) } },
+    const unread: Prisma.EducacionOpportunityWhereInput = { OR: [
       { waCycleId: { in: [...waUnread] } },
       { waContactId: { in: [...waUnreadContacts] } },
       { person: { waContactId: { in: [...waUnreadContacts] } } },
       { prospectiaConversationId: { in: [...prospectiaUnread] } },
+    ] };
+    const reminder = { nextActionType: 'observacion', nextActionAt: { lte: endOfLimaDay(now) } };
+    if (params.bucket === 'pending') clauses.push({ closedAt: null, OR: [
+      unread, reminder, { stageSlug: { in: PENDING_STAGES.flatMap(rawStageSlugs) } },
     ] });
     if (params.origin) clauses.push({ channel: { in: [...EDUCACION_ORIGIN_CHANNELS[params.origin]] } });
     // Llamadas y gestiones manuales pueden estar ligadas solo al ciclo de WA (sin oportunidad en ONE).
@@ -926,14 +922,26 @@ export class EducacionCycleService {
     const pageOffset = (page - 1) * limit;
     const desc = params.order !== 'asc';
     const sortField = params.sort === 'created' ? 'createdAt' : 'lastInteractionAt';
-    const [oneTotal, rows] = params.system === 'wa' ? [0, []] as const : await Promise.all([
-      this.prisma.educacionOpportunity.count({ where }),
+    const read = (filter: Prisma.EducacionOpportunityWhereInput, take: number) =>
       this.prisma.educacionOpportunity.findMany({
-        where,
-        include: { person: true, beneficiary: true },
+        where: filter, include: { person: true, beneficiary: true },
         orderBy: [{ [sortField]: { sort: desc ? 'desc' : 'asc', nulls: 'last' } }, { id: 'asc' }],
-        take: pageOffset + limit,
-      }),
+        take,
+      });
+    // Priorizar antes de paginar. Un recordatorio sin leer aparece una sola vez.
+    const readPage = async () => {
+      const take = pageOffset + limit;
+      if (params.bucket !== 'pending') return read(where, take);
+      const rows = await read({ AND: [where, unread] }, take);
+      for (const group of [reminder, {}]) {
+        if (rows.length >= take) break;
+        const remaining = await read({ AND: [where, group], id: { notIn: rows.map(row => row.id) } }, take - rows.length);
+        rows.push(...remaining);
+      }
+      return rows;
+    };
+    const [oneTotal, rows] = params.system === 'wa' ? [0, []] as const : await Promise.all([
+      this.prisma.educacionOpportunity.count({ where }), readPage(),
     ]);
     const oneItems = rows.map((row) => ({
         id: row.id,
@@ -1011,7 +1019,7 @@ export class EducacionCycleService {
   }
 
   async listQueueAdvisors() {
-    const [owners, taskOwners, shifts, waNames] = await Promise.all([
+    const [owners, taskOwners, shifts, directory] = await Promise.all([
       this.prisma.educacionOpportunity.groupBy({ by: ['advisorEmail'], _count: { _all: true } }),
       this.prisma.educacionOpportunity.findMany({
         where: registeredTask, select: { nextActionOwnerEmail: true }, distinct: ['nextActionOwnerEmail'],
@@ -1019,7 +1027,7 @@ export class EducacionCycleService {
       this.prisma.educacionAdvisorShift.findMany({
         where: { active: true }, select: { advisorEmail: true }, distinct: ['advisorEmail'],
       }),
-      this.waQueue?.advisorLabels() ?? new Map<string, string>(),
+      this.waQueue?.advisorDirectory().catch(() => []) ?? [],
     ]);
     const emails = new Map<string, number>();
     for (const row of owners) {
@@ -1030,14 +1038,18 @@ export class EducacionCycleService {
       const key = email?.trim().toLowerCase();
       if (key && !emails.has(key)) emails.set(key, 0);
     }
+    const eligible = new Map(directory.flatMap(advisor => advisor.email && advisorsForCategory([advisor], 'general').length
+      ? [[advisor.email.toLowerCase(), advisor] as const] : []));
+    for (const email of eligible.keys()) if (!emails.has(email)) emails.set(email, 0);
     const users = await this.prisma.user.findMany({
       where: { email: { in: [...emails.keys()], mode: 'insensitive' } },
       select: { email: true, name: true },
     });
     const names = new Map(users.map(user => [user.email.toLowerCase(), user.name]));
-    for (const [email, name] of waNames) if (!names.get(email)?.trim()) names.set(email, name);
+    for (const advisor of directory) if (advisor.email && !names.get(advisor.email)?.trim()) names.set(advisor.email, advisor.label);
     return [...emails].map(([email, cycles]) => ({
       email, name: names.get(email)?.trim() || email, cycles,
+      all_programs: !!eligible.get(email)?.all_programs, programs: eligible.get(email)?.programs ?? [],
     })).sort((a, b) => a.name.localeCompare(b.name, 'es') || a.email.localeCompare(b.email));
   }
 

@@ -97,7 +97,7 @@ function PendingCard({ item, options, onDone }: {
   const usable = item.candidates.filter(hit => hit.settlement_kind !== 'negative' && hit.settlement_kind !== 'unknown' && hit.available > 0.009);
   const [choice, setChoice] = useState(usable[0]?.provider_payment_id ?? (reportedWithout ? SIN_OPERACION : ''));
   const selected = usable.find(hit => hit.provider_payment_id === choice) ?? null;
-  const suggested = selected ? Math.min(item.balance, selected.available) : item.balance;
+  const suggested = item.family_share?.amount ?? (selected ? Math.min(item.balance, selected.available) : item.balance);
   const [amount, setAmount] = useState(suggested > 0 ? suggested.toFixed(2) : '');
   const [sold, setSold] = useState(() => initialItem(item, options, ep));
   const [receipt, setReceipt] = useState('');
@@ -112,7 +112,7 @@ function PendingCard({ item, options, onDone }: {
     setChoice(id);
     const hit = usable.find(row => row.provider_payment_id === id);
     const next = hit ? Math.min(item.balance, hit.available) : item.balance;
-    setAmount(next > 0 ? next.toFixed(2) : '');
+    if (!item.family_share) setAmount(next > 0 ? next.toFixed(2) : '');
   }
 
   async function run(action: () => Promise<unknown>, success: string) {
@@ -180,6 +180,7 @@ function PendingCard({ item, options, onDone }: {
         Operación {item.reported_txn_code ? `reportada: ${item.reported_txn_code}` : 'sin código'}
         {item.reported_method ? ` · ${METHOD_LABELS[item.reported_method] ?? item.reported_method}` : ''}
       </legend>
+      {item.family_share && <p className="text-sm font-medium">Pago familiar · Aplicar {money(item.family_share.amount, item.currency)} de {money(item.family_share.total, item.currency)} a este ciclo.</p>}
       {item.without_treasury_note && <p className="text-sm text-muted-foreground">{item.without_treasury_note}</p>}
       {item.candidates.length === 0 && item.reported_txn_code
         && <p className="text-sm text-muted-foreground">Ese código todavía no aparece en Treasury.</p>}
@@ -242,7 +243,7 @@ function PendingCard({ item, options, onDone }: {
       )}>Enviar observación</Button>
     </div> : <div className="flex flex-wrap items-end gap-2">
       <Label className="grid gap-1">Importe a validar
-        <Input type="number" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} />
+        <Input type="number" min="0.01" step="0.01" value={amount} readOnly={Boolean(item.family_share)} onChange={event => setAmount(event.target.value)} />
       </Label>
       {withoutTreasury && <Label className="grid gap-1">Fecha y hora de pago
         <Input type="datetime-local" value={paidAt} onChange={event => setPaidAt(event.target.value)} required />

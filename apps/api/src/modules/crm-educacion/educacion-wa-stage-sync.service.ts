@@ -5,7 +5,6 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
 import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, normalizeEducacionStage } from './educacion-stages';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
-import { adoptAdvisor } from './educacion-advisor';
 
 /** Etapa que ONE envía a WA: el motivo de cierre si es una etapa de cierre, si no la etapa actual. */
 export function waStageFor(cycle: { stageSlug: string; closedAt: Date | null; closeReason: string | null }) {
@@ -95,11 +94,7 @@ export class EducacionWaStageSyncService {
     });
   }
 
-  /**
-   * Asesor de los leads vinculados ONE ↔ WA. Lado vacío: se completa con el del otro sistema.
-   * Asesores distintos: solo el coordinador transfiere un lead, así que se conserva el de ONE y se
-   * reenvía a WA (cubrir un chat o escribir el último mensaje no transfiere). Sin apply solo devuelve el plan.
-   */
+  /** Los titulares externos sin correspondencia en ONE quedan para revisión. */
   async reconcileAdvisors(apply: boolean, onlyIds?: string[]) {
     const snapshot = await this.waQueue.read();
     if (snapshot.status !== 'ok') throw new Error('No se pudo leer los ciclos de mali-whatsapp');
@@ -108,29 +103,21 @@ export class EducacionWaStageSyncService {
       where: { waCycleId: { not: null }, closedAt: null, ...(onlyIds ? { id: { in: onlyIds } } : {}) },
       select: { id: true, waCycleId: true, advisorEmail: true },
     });
-    const counts = { same: 0, to_wa: 0, to_one: 0, conflict_kept_one: 0 };
-    const toWa: string[] = [];
-    const toOne: Array<{ id: string; to: string }> = [];
+    const counts = { same: 0, to_wa: 0, review: 0, conflict_kept_one: 0 };
+
     for (const opp of opps) {
       const cycle = waCycles.get(opp.waCycleId!);
       if (!cycle || cycle.closed_at) continue;
       const one = opp.advisorEmail?.trim().toLowerCase() || null;
       const wa = cycle.advisor_email?.trim().toLowerCase() || null;
       if (one === wa) counts.same += 1;
-      else if (!one) { counts.to_one += 1; toOne.push({ id: opp.id, to: wa! }); }
+      else if (!one) counts.review += 1;
       else {
         if (wa) counts.conflict_kept_one += 1; else counts.to_wa += 1;
-        toWa.push(opp.id);
+
       }
     }
-    if (apply) {
-      for (const id of toWa) await this.requeueWa(id);
-      for (const change of toOne) {
-        await adoptAdvisor(this.prisma, {
-          opportunityId: change.id, currentEmail: null, closed: false, email: change.to, source: 'mali_whatsapp',
-        });
-      }
-    }
+    if (apply) throw new Error('Usa la revisión de titulares para evitar sobrescribir asignaciones');
     return { applied: apply, compared: opps.length, ...counts };
   }
 
@@ -181,7 +168,12 @@ export class EducacionWaStageSyncService {
       try {
         await this.wa.setEducationCycleStage(cycle.waCycleId, waStageFor(cycle), cycle.activities[0]?.actorEmail);
         // El asesor viaja con la etapa; WA lo empareja por correo y responde «sin cambio» si ya es el mismo.
-        if (cycle.advisorEmail && !cycle.closedAt) await this.wa.setEducationCycleAssignee(cycle.waCycleId, cycle.advisorEmail);
+        if (!cycle.closedAt) {
+          const result = await this.wa.setEducationCycleAssignee(cycle.waCycleId, cycle.advisorEmail || null);
+          if (!result.changed && result.reason !== 'sin_cambio') {
+            throw new Error(`Asignación WA pendiente: ${result.reason ?? 'respuesta inválida'}`);
+          }
+        }
         // Un cambio más reciente conserva su propia revisión para la siguiente ejecución.
         await tx.educacionWaStageSync.deleteMany({ where: current });
       } catch (error) {

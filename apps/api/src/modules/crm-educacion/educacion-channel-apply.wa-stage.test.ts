@@ -71,31 +71,22 @@ describe('channel-apply · etapa desde mali-whatsapp', () => {
     }
   });
 
-  it('adopta el asesor de WA y lo usa como autor del cambio de etapa', async () => {
+  it('el remitente de WA identifica al autor de la etapa sin cambiar al titular', async () => {
     const { outcome, updates, owners } = await apply(open({ advisorEmail: 'a@mali.pe' }), {
       wa_cycle_id: 7, to_stage_slug: 'interesado', to_assigned_email: 'B@mali.pe',
     });
-    assert.equal(outcome.advisor, 'aplicado');
-    assert.deepEqual(owners, [{
-      opportunityId: 'opp-1', fromEmail: 'a@mali.pe', toEmail: 'b@mali.pe', actorEmail: 'mali-whatsapp',
-      source: 'mali_whatsapp', reason: 'Asignado en mali-whatsapp',
-    }]);
+    assert.equal(outcome.advisor, undefined);
+    assert.deepEqual(owners, []);
     assert.deepEqual(updates, [
-      { advisorEmail: 'b@mali.pe', nextActionOwnerEmail: 'b@mali.pe' },
       { stageSlug: 'interesado', stageChangeActor: 'b@mali.pe', stageChangeSource: 'mali_whatsapp' },
     ]);
   });
 
-  it('no cambia el asesor: mismo correo, cambio posterior en ONE, ciclo cerrado', async () => {
-    const cases: Array<[Opp, string]> = [
-      [open({ advisorEmail: 'B@mali.pe' }), 'sin_cambio'],
-      [open({ advisorEmail: 'a@mali.pe', ownershipChanges: [{ createdAt: new Date('2026-12-08T16:00:00Z') }] }), 'cambio_posterior_en_one'],
-      [open({ advisorEmail: 'a@mali.pe', closedAt: new Date(), closeReason: 'no_interesado' }), 'cerrado_en_one'],
-    ];
-    for (const [opp, reason] of cases) {
-      const { outcome, owners } = await apply(opp, { wa_cycle_id: 7, to_assigned_email: 'b@mali.pe' });
-      assert.equal(outcome.advisor, reason);
-      assert.equal(owners.length, 0, reason);
+  it('no acepta titularidad de WhatsApp aunque esté libre o llegue después', async () => {
+    for (const advisorEmail of [null, 'a@mali.pe']) {
+      const { owners, updates } = await apply(open({ advisorEmail }), { wa_cycle_id: 7, to_assigned_email: 'b@mali.pe' });
+      assert.deepEqual(owners, []);
+      assert.deepEqual(updates, []);
     }
   });
 });
@@ -163,49 +154,6 @@ describe('channel-apply · ciclo de mali-whatsapp sin llegada (botón «Iniciar 
   it('si mali-whatsapp no lo muestra, reintenta durante un día y luego lo deja', async () => {
     assert.equal((await run({ age: 5 * 60_000, cycle: null })).outcome.deferred, true);
     assert.deepEqual((await run({ age: 2 * 24 * 60 * 60_000, cycle: null })).outcome, { skipped: true, reason: 'ciclo_no_visible_en_wa' });
-  });
-});
-
-describe('channel-apply · asesor anterior en un ciclo nuevo', () => {
-  async function keep(opts: { current?: string | null; last?: string | null; directory?: unknown[] | null; category?: string }) {
-    const changes: Array<Record<string, unknown>> = [];
-    let where: unknown;
-    const prisma = {
-      educacionOpportunity: {
-        findUnique: async () => ({ personId: 'p1', advisorEmail: opts.current ?? null, closedAt: null }),
-        findFirst: async (args: { where: unknown }) => { where = args.where; return opts.last ? { advisorEmail: opts.last } : null; },
-        update: async ({ data }: { data: Record<string, unknown> }) => { changes.push(data); return null; },
-      },
-      educacionOwnershipChange: { create: async ({ data }: { data: Record<string, unknown> }) => { changes.push(data); return null; } },
-      $transaction: (ops: Promise<unknown>[]) => Promise.all(ops),
-    };
-    const waQueue = {
-      advisorDirectory: async () => { if (opts.directory === null) throw new Error('caído'); return opts.directory ?? []; },
-    };
-    const service = new EducacionChannelApplyService(prisma as never, {} as never, {} as never, undefined, waQueue as never);
-    const outcome = await (service as unknown as {
-      keepPreviousAdvisor: (id: string, category: string) => Promise<unknown>;
-    }).keepPreviousAdvisor('nuevo', opts.category ?? 'ep');
-    return { outcome, changes, where };
-  }
-  const asesora = { email: 'Ana@mali.pe', role: 'asesor_comercial', programs: ['ep'] };
-
-  it('pone el asesor del ciclo anterior si sigue atendiendo la línea', async () => {
-    const { outcome, changes, where } = await keep({ last: 'ana@mali.pe', directory: [asesora] });
-    assert.equal(outcome, 'aplicado');
-    assert.deepEqual(where, { personId: 'p1', id: { not: 'nuevo' }, advisorEmail: { not: null } });
-    assert.deepEqual(changes, [
-      { opportunityId: 'nuevo', fromEmail: null, toEmail: 'ana@mali.pe', actorEmail: 'MALI ONE', source: 'asesor_anterior',
-        reason: 'Mismo asesor del ciclo anterior de la persona' },
-      { advisorEmail: 'ana@mali.pe', nextActionOwnerEmail: 'ana@mali.pe' },
-    ]);
-  });
-
-  it('deja el ciclo para el reparto: ya tiene asesor, sin ciclo anterior, asesor de otra línea o mali-whatsapp caído', async () => {
-    assert.equal((await keep({ current: 'luis@mali.pe', last: 'ana@mali.pe', directory: [asesora] })).outcome, null);
-    assert.equal((await keep({ last: null, directory: [asesora] })).outcome, null);
-    assert.equal((await keep({ last: 'ana@mali.pe', directory: [asesora], category: 'ca' })).outcome, null);
-    assert.equal((await keep({ last: 'ana@mali.pe', directory: null })).outcome, null);
   });
 });
 

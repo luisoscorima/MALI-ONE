@@ -1,3 +1,5 @@
+import { initialAdvisor } from '../educacion-advisor';
+import { EducacionWaQueueService } from '../educacion-wa-queue.service';
 import {
   BadRequestException,
   ConflictException,
@@ -92,6 +94,7 @@ export class EducacionOpportunityService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly captacion?: EducacionCaptacionService,
+    @Optional() private readonly waQueue?: EducacionWaQueueService,
   ) {}
 
   async list(params: {
@@ -229,7 +232,12 @@ export class EducacionOpportunityService {
         data: { waCycleId: input.waCycleId, waContactId: input.waContactId ?? opportunity.waContactId },
         include: { person: true },
       });
-      // This is a channel binding, not a commercial interaction or a change of owner.
+      if (updated.advisorEmail) {
+        await tx.educacionWaStageSync.upsert({
+          where: { opportunityId: updated.id }, create: { opportunityId: updated.id },
+          update: { revision: { increment: 1 }, nextAttemptAt: new Date() },
+        });
+      }
       return { linked: true, reason: null, opportunity: this.toListItem(updated) };
     });
   }
@@ -288,14 +296,8 @@ export class EducacionOpportunityService {
         nextActionOwnerEmail: null, deadlineStartedAt: null,
       });
     }
-    if (input.advisorEmail !== undefined) {
-      const advisorEmail = input.advisorEmail?.trim().toLowerCase() || null;
-      if (advisorEmail !== (row.advisorEmail?.toLowerCase() ?? null)) {
-        if (!access.isCoordinator) throw new ForbiddenException('Solo el coordinador puede reasignar');
-        if (row.closedAt || data.closedAt) throw new ConflictException('El ciclo está cerrado');
-        data.advisorEmail = advisorEmail;
-        data.nextActionOwnerEmail = advisorEmail;
-      }
+    if (input.advisorEmail !== undefined && (input.advisorEmail?.trim().toLowerCase() || null) !== (row.advisorEmail?.toLowerCase() ?? null)) {
+      throw new BadRequestException('Reasigna desde la cola para actualizar todo el programa');
     }
     if (input.interestCourse !== undefined) {
       data.interestCourse = input.interestCourse?.trim() || null;
@@ -387,22 +389,27 @@ export class EducacionOpportunityService {
     const { personId } = await this.prisma.$transaction((tx) => resolvePersonBySignals(tx, {
       phone, email, name: input.name, lastName: input.lastName, waContactId: input.waContactId,
     }, { channel: input.channel, externalId }));
-    const created = await this.prisma.educacionOpportunity.create({
-      data: {
-        personId,
-        channel: input.channel,
-        externalId,
-        category: input.category,
-        stageSlug: 'por_contactar',
-        advisorEmail: input.advisorEmail?.trim() || null,
-        interestCourse: input.interestCourse?.trim() || null,
-        sourceLabel: input.sourceLabel?.trim() || input.channel,
-        cameWithInbound: false,
-        waCycleId: input.waCycleId ?? null,
-        waContactId: input.waContactId ?? null,
-        lastInteractionAt: new Date(),
-      },
-      include: { person: true },
+    const directory = await this.waQueue?.advisorDirectory().catch(() => []) ?? [];
+    const created = await this.prisma.$transaction(async tx => {
+      const advisorEmail = await initialAdvisor(tx, personId, input.category, directory, input.advisorEmail);
+      return tx.educacionOpportunity.create({
+        data: {
+          advisorEmail, nextActionOwnerEmail: advisorEmail,
+          personId,
+          channel: input.channel,
+          externalId,
+          category: input.category,
+          stageSlug: 'por_contactar',
+          interestCourse: input.interestCourse?.trim() || null,
+          sourceLabel: input.sourceLabel?.trim() || input.channel,
+          cameWithInbound: false,
+          waCycleId: input.waCycleId ?? null,
+          ...(input.waCycleId && advisorEmail ? { waStageSync: { create: {} } } : {}),
+          waContactId: input.waContactId ?? null,
+          lastInteractionAt: new Date(),
+        },
+        include: { person: true },
+      });
     });
     await this.captacion?.fillOne(created.id).catch(() => undefined);
     return this.toListItem(created);
