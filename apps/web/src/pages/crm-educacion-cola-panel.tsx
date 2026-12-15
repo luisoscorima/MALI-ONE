@@ -1353,7 +1353,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
 
         {hasFamily && detail && <TabsContent value="familia" className="p-5">
           <FamilyPanel opportunityId={row.id} contactId={detail.person.id} participantId={detail.beneficiary?.id ?? null}
-            canEdit={canManage} stageLabel={slug => stages[slug] || 'Etapa sin clasificar'} onChanged={() => { setRevision(value => value + 1); onSaved(); }} />
+            canEdit={canManage || Boolean(canAssign && !detail.closed_at)}
+            stageLabel={slug => stages[slug] || 'Etapa sin clasificar'} onChanged={() => { setRevision(value => value + 1); onSaved(); }} />
         </TabsContent>}
 
         <TabsContent value="pago" className="space-y-4 p-5">

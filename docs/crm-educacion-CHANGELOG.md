@@ -2,6 +2,11 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-15] — Familia editable desde Cola del equipo (local)
+
+- «Otra persona» y el resto del bloque Familia ya no quedan bloqueados si el ciclo no tiene asesor o lo mira un
+  coordinador: `canEdit` admite dueño o quien puede asignar.
+
 ## [2026-12-15] — titulares inconsistentes ONE ↔ WhatsApp (local, sin prod)
 
 - Bandeja Coordinador → «Titulares»: listado con evidencia, decisión manual y simulación del lote 189.

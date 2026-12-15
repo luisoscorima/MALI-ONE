@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useState } from 'react';
+import { Plus, UserRoundPlus, UsersRound } from 'lucide-react';
 import { AlertBanner } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import { api, type CrmEducationFamily, type CrmEducationFamilyMember } from '@/lib/api';
@@ -167,12 +168,21 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
 
   return <div className="space-y-6">
     <section className="space-y-3" aria-labelledby="participant-title">
-      <h4 id="participant-title" className="font-semibold">{extra ? 'Nuevo ciclo · ' + active?.category.toUpperCase() : 'Participante de este ciclo'}</h4>
-      {canEdit && active && <Button type="button" variant="outline" disabled={busy} onClick={() => {
-        setChoice(extra ? current : NEW);
-        setExtra(!extra);
-      }}>{extra ? 'Cancelar nuevo ciclo' : 'Añadir participante o curso en otro ciclo'}</Button>}
-      <p className="text-sm text-muted-foreground">Un ciclo por participante. Si escriben por dos hijos, cada hijo va en su propio ciclo.</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 id="participant-title" className="font-semibold">{extra ? 'Nuevo ciclo · ' + active?.category.toUpperCase() : 'Participante de este ciclo'}</h4>
+        {canEdit && <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant={choice === NEW ? 'secondary' : 'outline'} disabled={busy}
+            onClick={() => setChoice(choice === NEW ? current : NEW)}>
+            <UserRoundPlus aria-hidden="true" /> Otra persona
+          </Button>
+          {active && <Button type="button" size="sm" variant={extra ? 'secondary' : 'outline'} disabled={busy} onClick={() => {
+            setChoice(extra ? current : NEW);
+            setExtra(!extra);
+          }}>
+            <Plus aria-hidden="true" /> {extra ? 'Cancelar' : 'Otro ciclo'}
+          </Button>}
+        </div>}
+      </div>
       <fieldset className="space-y-2" disabled={!canEdit || busy}>
         <legend className="sr-only">Participante</legend>
         {[contact ?? { id: contactId, name: null, last_name: null, document_id: null }, ...others].map(member => (
@@ -182,17 +192,12 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
             {member.document_id ? <span className="text-muted-foreground">· Doc. {member.document_id}</span> : null}
           </label>
         ))}
-        <label className="flex items-center gap-2 text-sm">
-          <input type="radio" name="participant" checked={choice === NEW} onChange={() => setChoice(NEW)} />
-          Otra persona
-        </label>
-        {choice === NEW && <div className="flex flex-wrap items-end gap-2 pl-6">
+        {choice === NEW && <div className="flex flex-wrap items-end gap-2 rounded-md border p-3">
           <Label className="grid gap-1">Nombres<Input value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></Label>
           <Label className="grid gap-1">Apellidos<Input value={draft.last_name} onChange={event => setDraft({ ...draft, last_name: event.target.value })} /></Label>
           <Label className="grid gap-1">DNI u otro documento
             <Input value={draft.document_id} maxLength={12} onChange={event => setDraft({ ...draft, document_id: event.target.value })} />
           </Label>
-          <p className="basis-full text-xs text-muted-foreground">Con DNI, si ya estuvo matriculado (lo trajo otro familiar), se usa su misma ficha.</p>
         </div>}
       </fieldset>
       {extra && <div className="flex flex-wrap gap-3">
@@ -207,12 +212,13 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
     </section>
 
     {solo ? <section className="space-y-2">
-      <p className="text-sm text-muted-foreground">Esta persona no tiene familia registrada: pregunta para sí misma o aún no trajo a otros participantes.</p>
-      {!joining ? <Button type="button" variant="outline" size="sm" onClick={() => setJoining(true)}>Unir a una familia existente</Button> : joinForm}
+      <p className="text-sm text-muted-foreground">Sin familia registrada aún.</p>
+      {!joining ? <Button type="button" variant="outline" size="sm" onClick={() => setJoining(true)}>
+        <UsersRound aria-hidden="true" /> Unir a familia
+      </Button> : joinForm}
     </section> : <>
       <section className="space-y-3" aria-labelledby="contacts-title">
         <h4 id="contacts-title" className="font-semibold">Familia de {fullName(titular)}</h4>
-        <p className="text-sm text-muted-foreground">Contactos: quienes escriben por la familia, cada uno con su número y sus conversaciones.</p>
         <ul className="space-y-2">{contacts.map(member => memberRow(member,
           member.conversations.length > 0 && <span className="flex flex-wrap gap-2">
             {member.conversations.map(item => <a key={item.url} href={item.url} target="_blank" rel="noreferrer"
