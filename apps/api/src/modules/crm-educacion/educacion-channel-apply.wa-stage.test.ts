@@ -17,6 +17,8 @@ async function apply(opp: Opp | null, payload: Record<string, unknown>, occurred
       update: async ({ data }: { data: Record<string, unknown> }) => { updates.push(data); return null; },
     },
     educacionOwnershipChange: { create: async ({ data }: { data: Record<string, unknown> }) => { owners.push(data); return null; } },
+    // Ciclo de mali-whatsapp con llegada unida a otro ciclo de la persona.
+    educacionChannelEvent: { findFirst: async () => ({ id: 'llegada' }) },
     $transaction: (ops: Promise<unknown>[]) => Promise.all(ops),
   };
   const service = new EducacionChannelApplyService(prisma as never, {} as never, {} as never);
@@ -95,5 +97,71 @@ describe('channel-apply · etapa desde mali-whatsapp', () => {
       assert.equal(outcome.advisor, reason);
       assert.equal(owners.length, 0, reason);
     }
+  });
+});
+
+describe('channel-apply · ciclo de mali-whatsapp sin llegada («Iniciar atención»)', () => {
+  const now = Date.now();
+  async function run(opts: { age: number; arrival?: boolean; cycle?: Record<string, unknown> | null; eventType?: string }) {
+    const arrivals: Array<{ payload: Record<string, unknown>; occurredAt: Date }> = [];
+    const prisma = {
+      educacionOpportunity: { findFirst: async () => null },
+      educacionChannelEvent: { findFirst: async () => (opts.arrival ? { id: 'llegada' } : null) },
+    };
+    const waQueue = { read: async () => ({ status: 'ok', rows: opts.cycle ? [opts.cycle] : [] }) };
+    const service = new EducacionChannelApplyService(prisma as never, {} as never, {} as never, undefined, waQueue as never);
+    const internal = service as unknown as {
+      applyWaArrival: (payload: Record<string, unknown>, occurredAt: Date) => Promise<unknown>;
+      applyOne: (row: { eventId: string; eventType: string; payload: unknown; occurredAt: Date }) => Promise<Record<string, unknown>>;
+    };
+    internal.applyWaArrival = async (payload, occurredAt) => { arrivals.push({ payload, occurredAt }); return { created: true }; };
+    const outcome = await internal.applyOne({
+      eventId: 'e', eventType: opts.eventType ?? 'education.cycle.insert',
+      payload: { wa_cycle_id: 21548, to_stage_slug: 'por_contactar', closed_at: null }, occurredAt: new Date(now - opts.age),
+    });
+    return { outcome, arrivals };
+  }
+  const cycle = {
+    id: 21548, contact_id: 38882, conversation_id: 900, category: 'ca', name: 'Ana', last_name: 'Pérez', phone: '999888777',
+    stage_slug: 'por_contactar', advisor_email: 'asesor@mali.pe', interest_course: null, started_at: '2026-12-15T16:21:06.163Z',
+    closed_at: null,
+  };
+
+  it('espera dos minutos a la llegada que suele crear el ciclo', async () => {
+    const { outcome, arrivals } = await run({ age: 30_000, cycle });
+    assert.deepEqual(outcome, { deferred: true, reason: 'espera_llegada' });
+    assert.equal(arrivals.length, 0);
+  });
+
+  it('sin llegada, crea el ciclo en ONE como registro del asesor con los datos de mali-whatsapp', async () => {
+    const { outcome, arrivals } = await run({ age: 5 * 60_000, cycle });
+    assert.deepEqual(outcome, { created: true });
+    assert.equal(arrivals.length, 1);
+    assert.deepEqual(
+      { ...arrivals[0].payload, wa_last_interaction_at: undefined },
+      {
+        area: 'educacion', event_key: 'cycle:21548', channel: 'other', source_label: 'Iniciar atención en mali-whatsapp',
+        wa_cycle_id: 21548, wa_contact_id: 38882, conversation_id: 900, category: 'ca', name: 'Ana', last_name: 'Pérez',
+        phone: '999888777', email: undefined, document_id: undefined, wa_username: undefined, wa_user_id: undefined,
+        course: null, stage_slug: 'por_contactar', assigned_email: 'asesor@mali.pe', wa_last_interaction_at: undefined,
+      },
+    );
+    assert.equal(arrivals[0].occurredAt.toISOString(), '2026-12-15T16:21:06.163Z');
+  });
+
+  it('también con un cambio de etapa posterior (ciclos creados antes de esta regla)', async () => {
+    const { arrivals } = await run({ age: 5 * 60_000, cycle, eventType: 'education.cycle.update' });
+    assert.equal(arrivals.length, 1);
+  });
+
+  it('no crea nada si el ciclo tuvo llegada (se unió a otro ciclo de la persona) o ya está cerrado', async () => {
+    assert.deepEqual((await run({ age: 5 * 60_000, cycle, arrival: true })).outcome, { skipped: true, reason: 'ciclo_solo_en_wa' });
+    assert.deepEqual((await run({ age: 5 * 60_000, cycle: { ...cycle, closed_at: '2026-12-15T18:00:00Z' } })).outcome,
+      { skipped: true, reason: 'cerrado_en_wa' });
+  });
+
+  it('si mali-whatsapp no lo muestra, reintenta durante un día y luego lo deja', async () => {
+    assert.equal((await run({ age: 5 * 60_000, cycle: null })).outcome.deferred, true);
+    assert.deepEqual((await run({ age: 2 * 24 * 60 * 60_000, cycle: null })).outcome, { skipped: true, reason: 'ciclo_no_visible_en_wa' });
   });
 });

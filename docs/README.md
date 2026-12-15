@@ -35,9 +35,8 @@ Convención de nombres: kebab-case alineado a `apps/api/src/modules/<modulo>/` (
 
 ### Contenido y CRMs
 
-Fuente de verdad de negocio (Educación), antes del detalle técnico:
-[modelo operativo](./crm-educacion/modelo-operativo.md) ·
-[checklist as-is/to-be](./crm-educacion/checklist-ratificacion.md).
+CRM Educación: empezar por [crm-educacion.md](./crm-educacion.md) (estado y pendientes); reglas en
+[negocio](./crm-educacion/negocio.md).
 
 | Módulo | Doc | Changelog |
 |--------|-----|-----------|
@@ -45,7 +44,7 @@ Fuente de verdad de negocio (Educación), antes del detalle técnico:
 | Boletines | [newsletters.md](./newsletters.md) | [CHANGELOG](./newsletters-CHANGELOG.md) |
 | MALICHIMP | [malichimp.md](./malichimp.md) | [CHANGELOG](./malichimp-CHANGELOG.md) |
 | CRM PAM | [crm-pam.md](./crm-pam.md) | [CHANGELOG](./crm-pam-CHANGELOG.md) |
-| CRM Educación | [crm-educacion.md](./crm-educacion.md) · [roles](./crm-educacion-roles.md) · [consumidores](./crm-educacion-crm-consumers.md) · [cutover](./crm-educacion-cutover.md) · [Prospectia contrato](./prospectia-contract.md) | [CHANGELOG](./crm-educacion-CHANGELOG.md) |
+| CRM Educación | [crm-educacion.md](./crm-educacion.md) · [negocio](./crm-educacion/negocio.md) · [técnico](./crm-educacion/tecnico.md) · [Prospectia contrato](./prospectia-contract.md) | [CHANGELOG](./crm-educacion-CHANGELOG.md) |
 | Catálogo Educación | [catalog-educacion.md](./catalog-educacion.md) | [CHANGELOG](./catalog-educacion-CHANGELOG.md) |
 | PAM (admin / ledger) | [pam.md](./pam.md) | [CHANGELOG](./pam-CHANGELOG.md) |
 

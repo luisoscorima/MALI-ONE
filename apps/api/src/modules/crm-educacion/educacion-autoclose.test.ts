@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { EducacionShiftService } from './educacion-shift.service';
-import { waToReassign } from './educacion-cycle.service';
-import type { WaEducationQueueCycle } from '../crm/whatsapp-crm-client.service';
 
 const DAY = 24 * 60 * 60_000;
 
@@ -64,17 +62,3 @@ describe('Cierre por Inactividad con la unión de herramientas', () => {
   });
 });
 
-describe('Para reasignar en ciclos que solo viven en mali-whatsapp', () => {
-  const now = new Date('2026-12-11T15:00:00Z');
-  const cycle = (patch: Partial<WaEducationQueueCycle>) => ({
-    id: 1, category: 'ca', advisor_email: 'ana@mali.pe', stage_slug: 'por_contactar', closed_at: null,
-    assigned_at: new Date(now.getTime() - 4 * DAY).toISOString(), ...patch,
-  }) as WaEducationQueueCycle;
-  it('entra con 3 días en Por contactar desde la asignación', () => {
-    assert.equal(waToReassign(cycle({}), now), true);
-    assert.equal(waToReassign(cycle({ assigned_at: new Date(now.getTime() - DAY).toISOString() }), now), false);
-    assert.equal(waToReassign(cycle({ stage_slug: 'contactado' }), now), false);
-    assert.equal(waToReassign(cycle({ advisor_email: null }), now), false);
-    assert.equal(waToReassign(cycle({ assigned_at: null }), now), false);
-  });
-});

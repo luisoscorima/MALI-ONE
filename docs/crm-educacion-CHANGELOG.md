@@ -2,6 +2,52 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-15] — la cola deja de leer ciclos de mali-whatsapp (local, sin commit)
+
+- Se retiran las filas leídas al vuelo (`readStandaloneWa`, `getStandaloneWaDetail`, `waQueueItem`): la cola, los filtros y la
+  lista de asesores solo leen ciclos de ONE. El «no leído» de un ciclo de mali-whatsapp sin ciclo en ONE se marca por contacto
+  en los ciclos abiertos de la persona. `wa-cycle-<id>` abre el ciclo de ONE enlazado.
+- Un ciclo abierto de mali-whatsapp sin llegada («Iniciar atención») entra a ONE como llegada de «Registro del asesor» al recibir
+  `education.cycle.insert/update` (`applyWaCycleEvent` en `educacion-channel-apply.service.ts`). Espera 2 minutos a la llegada
+  y deja de reintentar al día si mali-whatsapp no muestra el ciclo.
+
+## [2026-12-15] — documentación unificada
+
+- La documentación pasa a tres archivos: `crm-educacion.md` (estado del flujo y pendientes), `crm-educacion/negocio.md`
+  (reglas) y `crm-educacion/tecnico.md` (código, integraciones y operación). Reemplazan a `modelo-operativo`,
+  `acuerdos-de-trabajo`, `propuesta-origen-leads`, `fase-3-traspaso`, `handoff-sincronizacion-etapas`,
+  `notas-implementacion-local`, `plan-implementacion-cursor`, `checklist-ratificacion`, `crm-educacion-roles`,
+  `-cutover`, `-crm-consumers`, `-mini-equivalencia` y `-ventana-6h-freeze`, que siguen en el historial de git. Donde se
+  contradecían, quedó la decisión más reciente (catálogo de 10 etapas, Venta exitosa solo por Caja, reparto por turnos apagado).
+
+## [2026-12-14] — fase 5: ONE dueño del ciclo (ONE `dd6d6b1`, mali-whatsapp `e6b42ef`)
+
+- mali-whatsapp apaga sus vencimientos; ONE reparte los ciclos sin asesor («por carga» y «equitativo»).
+- Asesor solo lo cambia el coordinador; mali-whatsapp rechaza Pago reportado y Venta exitosa a mano; supervisores sin
+  `conversations.assign`.
+- Bloque «En MALI ONE» (solo lectura) en la cabecera del chat de mali-whatsapp, con «Abrir ficha en ONE».
+- `createMany(..., skipDuplicates)` al guardar la conversación de una llegada (choque entre `api` y `api-worker`).
+
+## [2026-12-13] — fases 3 y 4 publicadas (ONE `3ce08c6`, mali-whatsapp `5a77e73`)
+
+- Evento `education.lead.arrival`: cada llegada de mali-whatsapp crea o une su ciclo en ONE con captación; ONE reconoce los
+  enlaces en el primer mensaje; la conversación se guarda por `conversation_id`.
+- Migración histórica: 21.188 de 21.253 ciclos con ciclo en ONE; 12.448 cerrados por inactividad, 1.350 ya cerrados,
+  4.414 abiertos (41 en Pago reportado). Ventas de mali-whatsapp entran en «Pago reportado» hasta que Caja confirme.
+- Arreglo de la ficha en blanco al abrir un ciclo con llegadas.
+
+## [2026-12-12 y 13] — fase 2: captación (ONE `534e204`)
+
+- Llegadas (`EducacionCapture`) con Fuente, Medio, Campaña y Detalle; captación copiada al ciclo; lista editable de Fuentes;
+  Fuente y Campaña en los enlaces; 8.835 ciclos de producción clasificados. Familia y participantes. Flujo de pago con
+  reporte sin operación, observación de Caja y depósito compartido.
+
+## [2026-12-10 y 11] — etapas, asesor y toques
+
+- Catálogo de 10 etapas; ONE arbitra la etapa y el asesor que escriben mali-whatsapp y Prospectia, y los reenvía.
+- Toques por canal y día, Sin respuesta tras el 8.º, Inactividad a 30/60 días, «Para reasignar» a los 3 días.
+- Webhook de Prospectia, importación incremental por actividad, avisos inmediatos (pg_notify) y cola en vivo (SSE).
+
 ## [Unreleased]
 
 - Checklist de ratificación `crm-educacion/checklist-ratificacion.md`: as-is vs

@@ -9,9 +9,10 @@
 
 ## Trabajo en curso: CRM Educación, de dónde viene cada lead
 
-- Propuesta aprobada: [docs/crm-educacion/propuesta-origen-leads.md](docs/crm-educacion/propuesta-origen-leads.md)
-- Siguiente paso (fase 3) y dónde está el código: [docs/crm-educacion/fase-3-traspaso.md](docs/crm-educacion/fase-3-traspaso.md)
-- La fase 3 también toca el repo `C:\Users\LUIS GUSTAVO\Documents\PROYECTOS ANGULAR\mali-whatsapp`.
+- Estado del flujo y lo que falta: [docs/crm-educacion.md](docs/crm-educacion.md)
+- Reglas de negocio: [docs/crm-educacion/negocio.md](docs/crm-educacion/negocio.md)
+- Código, integraciones, publicación y pruebas: [docs/crm-educacion/tecnico.md](docs/crm-educacion/tecnico.md)
+- El trabajo también toca el repo `C:\Users\LUIS GUSTAVO\Documents\PROYECTOS ANGULAR\mali-whatsapp`.
 
 Reglas de la propuesta que no se rompen: solo ONE decide la etapa, el asesor, la venta y el pago; la captación de un ciclo
 no se edita; nada se borra al migrar.

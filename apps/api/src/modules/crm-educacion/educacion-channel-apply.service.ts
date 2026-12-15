@@ -10,12 +10,16 @@ import { adoptAdvisor, validEmail } from './educacion-advisor';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import { historicalClose, waReportedSale } from './educacion-captacion';
 import { matchWhatsappLink } from '../links/whatsapp-ref.util';
+import { EducacionWaQueueService } from './educacion-wa-queue.service';
 
 const str = (value: unknown) => (value == null ? null : String(value).trim() || null);
 const positiveInt = (value: unknown) => {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? n : undefined;
 };
+/** Espera a la llegada que suele crear el ciclo de mali-whatsapp antes de tratarlo como un ciclo sin llegada. */
+export const WA_ARRIVAL_GRACE_MS = 2 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
 
 /**
  * Aplica hechos comerciales de EducacionChannelEvent de forma idempotente.
@@ -30,6 +34,7 @@ export class EducacionChannelApplyService {
     private readonly intake: EducacionIntakeService,
     private readonly shifts: EducacionShiftService,
     @Optional() private readonly captacion?: EducacionCaptacionService,
+    @Optional() private readonly waQueue?: EducacionWaQueueService,
   ) {}
 
   private draining = false;
@@ -104,7 +109,7 @@ export class EducacionChannelApplyService {
         return this.applyMessagingAttempt(payload, 'masivo', row.occurredAt);
       case 'education.cycle.insert':
       case 'education.cycle.update':
-        return this.applyWaCycleStage(payload, row.occurredAt ?? new Date());
+        return this.applyWaCycleEvent(payload, row.occurredAt ?? new Date());
       case 'education.lead.arrival':
         return this.applyWaArrival(payload, row.occurredAt ?? new Date());
       case 'wa.message.ambiguous':
@@ -114,6 +119,36 @@ export class EducacionChannelApplyService {
       default:
         return { skipped: true, reason: `tipo_no_comercial:${row.eventType}` };
     }
+  }
+
+  /**
+   * Un ciclo abierto en mali-whatsapp sin ninguna llegada («Iniciar atención») no avisaría nunca a ONE:
+   * ONE crea el suyo como registro del asesor. Si tuvo llegada, la llegada crea o une el ciclo.
+   */
+  private async applyWaCycleEvent(payload: Record<string, unknown>, occurredAt: Date) {
+    const waCycleId = positiveInt(payload.wa_cycle_id);
+    if (!waCycleId || payload.closed_at
+      || await this.prisma.educacionOpportunity.findFirst({ where: { waCycleId }, select: { id: true } })) {
+      return this.applyWaCycleStage(payload, occurredAt);
+    }
+    const age = Date.now() - occurredAt.getTime();
+    if (age < WA_ARRIVAL_GRACE_MS) return { deferred: true, reason: 'espera_llegada' };
+    // Una llegada unida a otro ciclo de la persona deja este ciclo de mali-whatsapp sin par en ONE a propósito.
+    const arrival = await this.prisma.educacionChannelEvent.findFirst({
+      where: { eventType: 'education.lead.arrival', payload: { path: ['wa_cycle_id'], equals: waCycleId } },
+      select: { id: true },
+    });
+    if (arrival) return this.applyWaCycleStage(payload, occurredAt);
+    const cycle = (await this.waQueue?.read())?.rows.find(row => row.id === waCycleId);
+    if (!cycle) return age < DAY_MS ? { deferred: true, reason: 'ciclo_no_visible_en_wa' } : { skipped: true, reason: 'ciclo_no_visible_en_wa' };
+    if (cycle.closed_at) return { skipped: true, reason: 'cerrado_en_wa' };
+    return this.applyWaArrival({
+      area: 'educacion', event_key: `cycle:${waCycleId}`, channel: 'other', source_label: 'Iniciar atención en mali-whatsapp',
+      wa_cycle_id: waCycleId, wa_contact_id: cycle.contact_id, conversation_id: cycle.conversation_id, category: cycle.category,
+      name: cycle.name, last_name: cycle.last_name, phone: cycle.phone, email: cycle.email, document_id: cycle.dni,
+      wa_username: cycle.wa_username, wa_user_id: cycle.whatsapp_user_id, course: cycle.interest_course,
+      stage_slug: cycle.stage_slug, assigned_email: cycle.advisor_email, wa_last_interaction_at: cycle.last_interaction_at,
+    }, new Date(cycle.started_at || occurredAt));
   }
 
   /**
@@ -136,7 +171,7 @@ export class EducacionChannelApplyService {
         ownershipChanges: { orderBy: { createdAt: 'desc' }, take: 1, select: { createdAt: true } },
       },
     });
-    // Ciclo solo en WA: ONE lo lee en vivo, no hay nada que escribir.
+    // Ciclo solo en WA (su llegada se unió a otro ciclo de ONE): no hay nada que escribir.
     if (!opp) return { skipped: true, reason: 'ciclo_solo_en_wa' };
     const advisor = advisorEmail ? await adoptAdvisor(this.prisma, {
       opportunityId: opp.id, currentEmail: opp.advisorEmail, closed: Boolean(opp.closedAt), email: advisorEmail,

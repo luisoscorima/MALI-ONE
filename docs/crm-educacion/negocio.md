@@ -1,0 +1,240 @@
+# CRM Educación: reglas de negocio
+
+Reglas vigentes al 15 de diciembre de 2026. Une la propuesta de origen de leads (aprobada el 12/12), el modelo operativo
+(10 y 11/12), los acuerdos de trabajo (4/12) y la matriz de permisos. Cuando dos documentos antiguos se contradecían, quedó la
+decisión más reciente. Estado y pendientes: [../crm-educacion.md](../crm-educacion.md). Código: [tecnico.md](tecnico.md).
+
+Si cambia el rumbo del producto, se edita **este** archivo y después el código.
+
+## 1. Vocabulario
+
+| Término | Qué es |
+| --- | --- |
+| **Persona** | Quién es. Una sola ficha en ONE, con sus teléfonos, correos, documento y referencias a WhatsApp, Prospectia y Anura. |
+| **Lead** | La persona que nos consulta, con todo lo suyo. Tiene un solo asesor para todos sus ciclos abiertos. |
+| **Ciclo** | Un interés: un curso (o «por definir») para un participante. Tiene su propia etapa, captación y cierre. En el código es `EducacionOpportunity`. |
+| **Contacto y participante** | El contacto pregunta y paga; el participante usa el servicio. Pueden ser la misma persona. |
+| **Familia** | Agrupa personas. Otro hijo, otro curso u otra persona = otro ciclo del mismo lead. |
+| **Línea / categoría** | Cursos de Arte (`ca`), Extensión Profesional (`ep`) o general. No es un área aparte. |
+| **Cliente** | Quien tiene al menos un pago validado por Caja. Cuenta aunque haya pagado solo una parte. |
+
+Captación y negociación usan palabras distintas. Cada una responde una sola pregunta:
+
+| Término | Pregunta | Ejemplos | Parte |
+| --- | --- | --- | --- |
+| **Fuente** | ¿Quién o qué nos lo mandó? | Meta, TikTok, Web MALI, Redes sociales, Impresos, Correo, Directo, Sin dato | Captación |
+| **Medio** | ¿Por qué camino entró? | Formulario, Botón o anuncio a WhatsApp, Enlace MALI ONE, Mensaje directo, Llamada, Registro del asesor, Importación | Captación |
+| **Campaña o Detalle** | ¿Qué pieza exacta? | Nombre del formulario, titular del anuncio, etiqueta del enlace, página web | Captación |
+| **Sistema** | ¿Dónde quedó registrado? | mali-whatsapp, Prospectia, Anura, ONE | Rastreo |
+| **Canal** | ¿Por dónde conversamos? | WhatsApp, llamada, correo | Negociación |
+
+## 2. Quién hace qué
+
+ONE es el único CRM. Los demás sistemas reciben leads y alojan conversaciones; avisan a ONE y no deciden.
+
+| Sistema | Qué hace |
+| --- | --- |
+| **MALI ONE** | Ficha de todos: personas, familias, ciclos, captación, asesor, etapa, venta y Caja. Registra cada llegada, reconoce los enlaces y es el único que asigna asesor. |
+| **mali-whatsapp** | Recibe formularios de Meta y TikTok, anuncios, botón web y enlaces; es el canal de WhatsApp. Avisa a ONE cada llegada. Junto al chat muestra el bloque «En MALI ONE» (solo lectura) con «Abrir ficha en ONE». |
+| **Prospectia** (Chatwoot) | Conversaciones. ONE importa sus contactos y le devuelve la etapa en el atributo «Estados CRM». |
+| **Anura** | Llamadas. ONE las asocia a la persona y al ciclo como actividad. |
+| **Treasury** (módulo de ONE) | Operaciones financieras (Niubiz, transferencias). Caja aplica su importe a la venta. |
+
+## 3. Reglas que no se rompen
+
+1. Una ficha por persona y un ciclo por interés, siempre en ONE.
+2. **Solo ONE decide** la etapa, el asesor, la venta y el pago. Los demás sistemas avisan.
+3. Toda llegada se registra en ONE con el mismo formato, venga de un formulario, un mensaje, una llamada o el asesor.
+4. **La captación no se edita.** Se toma de la primera llegada del ciclo. Si la persona vuelve por otro anuncio, es una llegada
+   nueva del mismo ciclo.
+5. Las conversaciones son enlaces: ONE guarda dónde está cada chat o llamada, no copia los mensajes.
+6. Un lead sin conversación es válido («solo ficha»).
+7. **Nada se borra al migrar.** Lo viejo se cierra con un motivo.
+8. Un reintento (webhook repetido, evento reenviado) no crea otra persona, otro ciclo ni otra venta.
+9. Cubrir un chat no transfiere el lead, la propiedad ni la comisión.
+10. Una falla entre sistemas deja el trabajo pendiente y visible; no se muestra como hecha una acción que ONE no aceptó.
+
+## 4. Captación
+
+### Jerarquía
+
+Fuente → Medio → Detalle. Cada llegada lleva además el sello **Recibido por** (sistema + id original), que sirve para abrir y
+auditar el registro, no para agrupar.
+
+```
+Meta ........................ Formulario (nombre del formulario) · Botón o anuncio a WhatsApp (titular del anuncio)
+TikTok ...................... Formulario (campaña) · Botón o anuncio a WhatsApp (campaña, con enlace creado en ONE)
+Web MALI .................... Formulario: ficha web (página) · Botón o anuncio a WhatsApp (página)
+Redes sociales / Impresos / Correo .. Enlace MALI ONE (etiqueta: ca-rrss, v27-volantes…)
+Directo ..................... Mensaje directo · Llamada (número marcado)
+```
+
+En «Registro del asesor» la Fuente la elige el asesor; en «Importación» sale de una columna del archivo. La lista de Fuentes es
+editable en ONE. La Campaña y el Detalle se guardan tal como llegan, sin agrupar.
+
+### Cómo se clasifica cada llegada
+
+| Sistema | Llega como | Fuente | Medio | Detalle |
+| --- | --- | --- | --- | --- |
+| Prospectia | Atributos de anuncio a WhatsApp (`ctwa_*`) | Meta | Botón o anuncio a WhatsApp | Titular e id del anuncio |
+| Prospectia | Atributo de formulario Meta (`meta_form_id`) | Meta | Formulario | Id del formulario |
+| Prospectia | Sin atributos, creado del 4/6 a noviembre de 2026 | Directo | Mensaje directo | — |
+| Prospectia | Sin atributos, antes del 4/6 o en diciembre | Sin dato | Mensaje directo | — |
+| mali-whatsapp | Formulario de Meta | Meta | Formulario | Nombre del formulario |
+| mali-whatsapp | Anuncio de Meta a WhatsApp | Meta | Botón o anuncio a WhatsApp | Titular e id |
+| mali-whatsapp | Formulario de TikTok | TikTok | Formulario | Campaña |
+| mali-whatsapp | Anuncio de TikTok a WhatsApp (con enlace de ONE) | TikTok | Botón o anuncio a WhatsApp | Campaña y etiqueta |
+| mali-whatsapp | Botón de la web | Web MALI | Botón o anuncio a WhatsApp | Página |
+| mali-whatsapp | Mensaje que viene de un enlace de ONE | La del enlace (o Sin dato) | Enlace MALI ONE | Etiqueta |
+| mali-whatsapp | Mensaje sin pista | Directo | Mensaje directo | — |
+| mali-whatsapp | «Iniciar atención» sin llegada previa | Sin dato | Registro del asesor | Iniciar atención en mali-whatsapp |
+| ONE | Ficha web (widget) | Web MALI | Formulario | Página |
+| ONE | Registro del asesor | La elige el asesor | Registro del asesor | — |
+| ONE | Importación | Columna del archivo | Importación | Nombre del archivo |
+| Anura | Llamada de alguien nuevo | Directo | Llamada | Número marcado |
+
+En Prospectia la Fuente sale de los atributos personalizados, no de las etiquetas. WhatsApp no avisa cuándo un mensaje viene de
+un anuncio de TikTok: por eso esos anuncios deben usar un enlace creado en ONE con Fuente TikTok.
+
+### Enlaces creados en ONE
+
+- Se crean en el módulo de enlaces. La persona escribe por WhatsApp; **ONE reconoce el enlace** en el texto del primer mensaje.
+- «Enlace MALI ONE» es el Medio. La Fuente y la Campaña se eligen al crear el enlace; sin elegir quedan «Sin dato».
+- **Un enlace por cada lugar donde se publica.** En un anuncio: Fuente Meta o TikTok y la campaña. En una publicación orgánica:
+  Fuente Redes sociales, sin campaña. «Con pauta» = el lead tiene campaña.
+- «redireccionamiento» no es captación: son enlaces que una asesora envía para pasar a la persona a otro número. La conversación
+  se une al ciclo abierto que ya tiene; solo si no tiene ninguno se crea uno con Fuente «Sin dato».
+- Los enlaces que apuntan a números de Prospectia también deben reconocerse en el primer mensaje de Prospectia.
+
+Fuente aprobada de las etiquetas existentes (12/12):
+
+| Fuente | Etiquetas |
+| --- | --- |
+| Redes sociales | ca-rrss, ep-rrss, literatura-infantil (sin etiqueta), prospectia (según el enlace; si no hay pista, Sin dato) |
+| Impresos (incluye banners, vitrinas, fichas, roll screens) | wa-brochures-ca, banners-ca, v27-volantes, v27-afiches, v27-roll-screen, v27-brochures, vitrina-ep, vitrina-ca, volantes, fichas-ca, fichas-ep, lima-v27 |
+| Correo | mailing-ep, mailing-ca, boletin, boletin-julio |
+| Web MALI | wsp-web |
+| No es fuente | redireccionamiento |
+| Fuera | pam (es de PAM), gran-muestra, test. Las viejas ws, wsp-improvisacio y wsp-improvistacion-teatral → Sin dato |
+
+### Ficha web (widget)
+
+Es de ONE. El widget recibe del documento padre la URL, el referrer, el origen (`wordpress_widget` o `landing`), las UTM y los
+click ids (`gclid`, `fbclid`), y los conserva en la sesión hasta el envío. Hoy ONE además copia la ficha a mali-whatsapp; esa copia
+se retira (ver pendientes).
+
+### Cuándo nace un ciclo nuevo
+
+- Persona con un ciclo **abierto** de la misma línea (y el mismo curso, si viene): la llegada se une a ese ciclo.
+- Otro curso u otro participante a la vez: otro ciclo del mismo lead, con el mismo asesor.
+- Ciclo **cerrado** y la persona vuelve: ciclo nuevo, con la llegada y la Fuente de ese momento. Vale también para Prospectia.
+- En Prospectia, si cambia el curso con el ciclo abierto, es el mismo ciclo: se actualiza el curso y queda registrado.
+- Una consulta sobre una compra existente (voucher, comprobante, matrícula) es postventa: no abre ciclo.
+- El tiempo solo no crea un ciclo vacío.
+
+## 5. Etapas
+
+| Etapa | Tipo | Quién la pone |
+| --- | --- | --- |
+| Por contactar | Abierta | Automática al nacer el ciclo. Todavía no hubo ningún intento nuestro. |
+| Contactado | Abierta | Automática con el primer intento nuestro por cualquier canal (también una llamada no contestada). |
+| Evaluando | Abierta | El asesor. Que el cliente responda no la pone sola. |
+| Interesado | Abierta | El asesor. |
+| Promesa de compra | Abierta | El asesor: hay acuerdo y fecha. |
+| Pago reportado | Abierta | Solo al reportar el pago (ONE o mali-whatsapp). Nunca a mano. No se cierra por tiempo. |
+| Venta exitosa | Cierre | Solo Caja, al confirmar el pago. Nunca a mano. |
+| No interesado | Cierre | El asesor, ante un rechazo explícito. |
+| Sin respuesta | Cierre | Automática: 24 h después del 8.º toque sin respuesta. |
+| Inactividad | Cierre | Automática: 30 días en CA, 60 en EP y 30 en el resto, sin mensajes ni gestiones de ningún lado. |
+
+Reglas automáticas:
+
+- **Toque:** un día con al menos un intento nuestro en un canal; se cuenta uno por canal y por día (llamada, mali-whatsapp,
+  Prospectia, masivo, manual). Cuando el cliente responde, los toques vuelven a cero y la etapa no cambia.
+- **Para reasignar:** un ciclo con 3 días en «Por contactar» desde que se le asignó asesor aparece en la vista del coordinador.
+  El sistema no reasigna solo. El plazo se reinicia con cada reasignación.
+- **Antes de cerrar por Inactividad** ONE mira la última actividad en mali-whatsapp y Prospectia. Si alguna no responde, no
+  cierra.
+- **Cambio deliberado** (asesor en ONE, mali-whatsapp o Prospectia): se aplica aunque baje la etapa. **Conciliaciones
+  automáticas:** gana la etapa más avanzada. «Pago reportado» no se toma de mali-whatsapp y una venta confirmada por Caja
+  siempre gana.
+- Un ciclo cerrado no se reabre por sincronización; si la persona vuelve, nace otro (sección 4).
+
+**Próxima acción y observación.** El asesor deja una observación visible por etapa; si lleva fecha, ese día el ciclo aparece en
+«Pendientes». Tipos de tarea del sistema: Primer contacto, Reintento, Contacto acordado, Consultar por el pago prometido,
+Completar ficha para facturación, Otro.
+
+**Pendientes** = Por contactar, más los no leídos y las observaciones para hoy de cualquier etapa.
+
+## 6. Asignación y permisos
+
+- Solo ONE asigna asesor. El reparto por turnos está apagado: los ciclos sin asesor esperan en «Para repartir» y el coordinador
+  reparte con «Repartir por carga» (al que tiene menos ciclos abiertos) o «Repartir equitativamente», los más antiguos primero.
+- Un lead tiene un solo asesor: asignar un ciclo asigna todos los abiertos de esa persona.
+- Si al conciliar un ciclo ONE y mali-whatsapp tienen asesores distintos, gana quien escribió el último mensaje al lead; sin
+  mensajes no se toca. Un lado vacío se completa con el otro.
+- «Tomar lead» en mali-whatsapp sigue activo por ahora: toma ciclos sin asesor y el asesor llega a ONE.
+
+| Acción | Hoy | Regla final |
+| --- | --- | --- |
+| Asignar o reasignar (con motivo) | Cualquier usuario de CRM Educación (roles apagados); en pantalla solo desde «Cola del equipo» | Solo coordinador |
+| Cambiar etapa | El dueño del ciclo o el coordinador; nadie pone Pago reportado ni Venta exitosa a mano | Igual |
+| Importar plantilla, revisar vínculos | Cualquier usuario de CRM Educación | Solo coordinador |
+| Reportar pago, registrar contacto | El dueño del ciclo o quien cubre la tarea | Igual, revisado también en el servidor |
+| Familia y participante | El dueño del ciclo (solo pantalla) | El dueño o el coordinador, revisado en el servidor |
+| «Ver como» y ver ciclos ajenos | Todos | Solo coordinador; cada asesor ve solo los suyos |
+| Validar pagos (Caja) | Todos los usuarios del CRM | Rol de Caja |
+| Asignar chats en mali-whatsapp | Coordinadores y master (supervisor ya no) | Igual |
+
+**Regla final de asignación**, cuando el CRM esté cerrado: cada asesor ve solo los leads que el coordinador le asignó en ONE y no
+puede cambiar el asesor. El control por rol ya está escrito y apagado (`EDUCACION_ROLES_ACTIVE`).
+
+Ser administrador técnico no concede aprobación comercial ni financiera. Toda mutación guarda actor, fecha, estado anterior y
+nuevo, origen y motivo.
+
+## 7. De la promesa a la venta
+
+1. **Promesa de compra.** El asesor registra el acuerdo, el curso y la fecha.
+2. **Reportar pago.** El asesor indica el importe acordado y el N° de operación. Si el pago no pasará por Treasury (efectivo,
+   crédito, otro), lo reporta «sin operación» con el medio; una transferencia siempre lleva su número. Exige los datos del
+   participante: nombre, apellido, documento, celular y correo (los dos últimos pueden ser del contacto). El ciclo pasa a
+   **Pago reportado** y entra en la lista de Caja. No cambia el precio, el dueño ni declara el saldo pagado.
+3. **Caja valida.** Elige la operación de Treasury (o «sin operación» con fecha de pago), indica el importe aplicado, el
+   N° de comprobante y lo vendido (curso, versión, modalidad, horario, sede). El sistema impide aplicar más que el saldo de la
+   venta o que el remanente del depósito, también con confirmaciones simultáneas. Una operación rechazada o en estado
+   desconocido no se acepta.
+4. **Venta exitosa.** La confirmación de Caja cierra el ciclo como Venta exitosa, aunque el pago sea parcial. La venta queda
+   «parcial» o «pagado» según el saldo. Los pagos siguientes (cuotas) se reportan sobre el mismo ciclo ganado y solo actualizan
+   el saldo.
+5. **Observación de Caja.** Si algo no cuadra, Caja observa el pago: vuelve al asesor en «Pago reportado» con la nota visible.
+6. **Depósito para varias matrículas.** El asesor registra una vez la operación y reparte el importe; la suma no puede superar lo
+   recibido. Sin instrucción de reparto, el depósito queda «pendiente de distribución» y no asegura vacante ni cierra ciclos.
+
+Una operación autorizada por el proveedor no cierra el ciclo sola: siempre hace falta Caja.
+
+## 8. Postventa
+
+- El N° de comprobante que registra Caja al validar deja la venta como «boleteado».
+- Matrícula y documento son trámites separados: boletear no matricula, y matricular no confirma el cobro. **La matrícula aún no
+  se registra** (ver pendientes): falta decidir quién la registra y con qué requisitos.
+- Facturación con campos obligatorios y comprobante conjunto para familias queda para una fase posterior.
+
+## 9. Ejemplo completo
+
+Ana consulta por fotografía desde un anuncio de Meta que entra a Prospectia: nace su ficha y un ciclo con captación Meta ·
+Botón o anuncio a WhatsApp. El coordinador la reparte. La asesora la llama por Anura (Contactado) y sigue por mali-whatsapp:
+todo cae en el mismo ciclo. Ana acepta pagar S/500 (Promesa de compra) y envía un comprobante de S/100; la asesora lo reporta
+(Pago reportado). Caja encuentra la operación en Treasury y aplica S/100: el ciclo cierra como Venta exitosa, la venta queda
+parcial con S/400 pendientes y Ana ya es cliente. Si después pregunta por su comprobante, es postventa. Si meses después quiere
+otro curso, nace otro ciclo del mismo lead.
+
+## 10. Decisiones pendientes
+
+- Quién registra la matrícula y qué requisitos la habilitan (pago, datos, sin observaciones).
+- Observación como lista cerrada por etapa: hay que definir las opciones.
+- Quitar «Tomar lead» de mali-whatsapp cuando el CRM esté cerrado.
+- Si los asesores usan la copia de la ficha web en mali-whatsapp para escribir primero, cómo se envía la bienvenida al retirarla.
+- Con marketing: si la pauta de Meta y TikTok se detuvo a fin de noviembre (los contactos de diciembre sin atributos pasarían a
+  «Directo»), si los formularios de Meta se dejaron de usar y si los anuncios de TikTok a WhatsApp ya usan enlaces de ONE.
+- Ratificar estas reglas con asesor, coordinador y Caja con cinco casos: compra normal, captación repetida por otro medio,
+  retorno tras inactividad, nuevo interés tras un cierre y pago parcial u observado.

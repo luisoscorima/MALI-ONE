@@ -4,79 +4,70 @@ import { EducacionCycleService } from './educacion-cycle.service';
 import type { EducacionWaQueueService } from './educacion-wa-queue.service';
 
 describe('listQueue / getCycleDetail · alcance por rol', () => {
-  it('combina ambas fuentes, deduplica por vínculo explícito y pagina después de combinar', async () => {
-    const createdAt = new Date('2026-01-01T12:00:00Z');
-    const one = {
-      id: 'one-80', waCycleId: 80, commercialAuthority: 'one', stageSlug: 'por_contactar',
-      createdAt, updatedAt: createdAt, totalCallAttempts: 0, totalMessageAttempts: 0,
-      person: { id: 'p', name: 'Contacto en ONE' },
-    };
-    const waCycle = (id: number, updated_at: string) => ({
-      id, category: 'ca', advisor_email: 'asesor@mali.pe', stage_slug: 'por_contactar',
-      started_at: updated_at, updated_at, closed_at: null,
-    });
-    const prisma = { educacionOpportunity: {
-      count: async () => 1,
-      findMany: async ({ select }: { select?: unknown }) => select ? [{ waCycleId: 80 }] : [one],
-    }, educacionCrmActivity: {
-      findMany: async () => [{ waCycleId: 81 }],
-    } };
-    const whatsapp = { read: async () => ({
-      status: 'ok', rows: [waCycle(80, '2026-02-01T12:00:00Z'), waCycle(81, '2026-02-01T12:00:00Z')],
-    }) };
-    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
-    const filters = { view: 'all_cycles' as const, actorEmail: 'asesor@mali.pe', limit: 1 };
-    const first = await service.listQueue(filters);
-    const second = await service.listQueue({ ...filters, page: 2 });
-    assert.equal(first.total, 2);
-    assert.deepEqual(first.items.map(item => item.id), ['wa-cycle-81']);
-    assert.deepEqual(second.items.map(item => item.id), ['one-80']);
-    // Sistema: solo lo guardado en mali-whatsapp (sin registro en ONE).
-    const onlyWa = await service.listQueue({ ...filters, system: 'wa' });
-    assert.equal(onlyWa.total, 1);
-    // Canal de origen: Prospectia deja fuera los ciclos de mali-whatsapp; mali-whatsapp los incluye.
-    const prospectia = await service.listQueue({ ...filters, origin: 'prospectia' });
-    assert.equal(prospectia.total, 1);
-    assert.equal(prospectia.whatsapp_status, 'excluded');
-    const viaWhatsapp = await service.listQueue({ ...filters, origin: 'whatsapp' });
-    assert.equal(viaWhatsapp.total, 2);
-    // Canal de interacción: Anura incluye el ciclo de WA con llamadas; Prospectia deja fuera los de WA.
-    const calls = await service.listQueue({ ...filters, interaction: 'anura', limit: 5 });
-    assert.deepEqual(calls.items.filter(item => item.origin === 'wa').map(item => item.id), ['wa-cycle-81']);
-    const chats = await service.listQueue({ ...filters, interaction: 'prospectia' });
-    assert.equal(chats.whatsapp_status, 'excluded');
+  const oneRow = (id: string, patch: Record<string, unknown> = {}) => ({
+    id, advisorEmail: 'asesor@mali.pe', nextActionOwnerEmail: null, nextActionType: null, nextActionAt: null, closedAt: null,
+    commercialAuthority: 'one', stageSlug: 'evaluando', category: 'ca', channel: 'manual', sourceLabel: null,
+    interestCourse: null, interestSede: null, waCycleId: null, waContactId: null, prospectiaConversationId: null,
+    paymentReviewPending: false, totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null,
+    createdAt: new Date('2026-01-01T12:00:00Z'), updatedAt: new Date('2026-01-01T12:00:00Z'), lastInteractionAt: null,
+    person: { id: `p-${id}`, name: id, lastName: null, phone: null, email: null, waContactId: null }, beneficiary: null,
+    ...patch,
+  });
+  const waCycle = (id: number, contact_id: number, unread: boolean) => ({
+    id, contact_id, unread, category: 'ca', advisor_email: 'asesor@mali.pe', stage_slug: 'por_contactar',
+    started_at: '2026-02-01T12:00:00Z', updated_at: '2026-02-01T12:00:00Z', closed_at: null,
   });
 
-  it('ordena por último contacto (más reciente primero) mezclando ONE y mali-whatsapp, y pagina sobre el total', async () => {
-    const at = (day: number) => new Date(`2026-01-${String(day).padStart(2, '0')}T12:00:00Z`);
-    const row = (id: string, day: number) => ({
-      id, advisorEmail: 'asesor@mali.pe', nextActionOwnerEmail: null, nextActionType: null, nextActionAt: null, closedAt: null,
-      commercialAuthority: 'one', stageSlug: 'evaluando', category: 'ca', channel: 'manual',
-      sourceLabel: null, interestCourse: null, interestSede: null, waCycleId: null, paymentReviewPending: false,
-      totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null, createdAt: at(1), updatedAt: at(1),
-      lastInteractionAt: at(day),
-      person: { id: `p-${id}`, name: id, lastName: null, phone: null, email: null, waContactId: null },
-      beneficiary: null,
-    });
+  it('solo lista ciclos de ONE: los de mali-whatsapp sin ciclo en ONE ya no aparecen como filas', async () => {
+    const queries: { where?: unknown; select?: unknown }[] = [];
+    const prisma = { educacionOpportunity: {
+      count: async () => 2,
+      findMany: async (q: { where?: unknown; select?: unknown }) => {
+        queries.push(q);
+        return q.select ? [{ waCycleId: 80 }] : [oneRow('one-80', { waCycleId: 80 }), oneRow('one-7', { waContactId: 7 })];
+      },
+    } };
+    const whatsapp = { read: async () => ({ status: 'ok', rows: [waCycle(80, 5, true), waCycle(81, 7, true)] }) };
+    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
+    const queue = await service.listQueue({ view: 'all_cycles', actorEmail: 'asesor@mali.pe', bucket: 'pending', limit: 5 });
+    assert.equal(queue.total, 2);
+    assert.deepEqual(queue.items.map(item => [item.id, item.unread]), [['one-80', true], ['one-7', true]]);
+    assert.equal(queue.whatsapp_status, 'ok');
+    // Pendientes: el chat sin leer del ciclo 81 (sin ciclo en ONE) entra por el contacto; el 80, por su ciclo.
+    const where = JSON.stringify(queries.find(q => !q.select)?.where);
+    assert.match(where, /"waContactId":\{"in":\[7\]\}/);
+    assert.match(where, /"waCycleId":\{"in":\[80,81\]\}/);
+    const page2 = await service.listQueue({ view: 'all_cycles', actorEmail: 'asesor@mali.pe', page: 2, limit: 1 });
+    assert.deepEqual(page2.items.map(item => item.id), ['one-7']);
+  });
+
+  it('un ciclo cerrado no se marca no leído por el contacto', async () => {
+    const prisma = { educacionOpportunity: {
+      count: async () => 1,
+      findMany: async (q: { select?: unknown }) => q.select ? [] : [oneRow('cerrado', { waContactId: 7, closedAt: new Date() })],
+    } };
+    const whatsapp = { read: async () => ({ status: 'ok', rows: [waCycle(81, 7, true)] }) };
+    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
+    const queue = await service.listQueue({ view: 'all_cycles', actorEmail: 'asesor@mali.pe' });
+    assert.equal(queue.items[0].unread, false);
+  });
+
+  it('un enlace viejo «wa-cycle-<id>» abre el ciclo de ONE enlazado', async () => {
+    const asked: unknown[] = [];
     const prisma = {
+      educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
-        count: async () => 2,
-        findMany: async ({ select }: { select?: unknown }) => select ? [] : [row('one-5', 5), row('one-2', 2)],
+        findFirst: async (q: unknown) => { asked.push(q); return { id: 'one-80' }; },
+        findUnique: async ({ where }: { where: { id: string } }) => ({
+          ...oneRow(where.id), sales: [], attemptLogs: [], ownershipChanges: [], activities: [], captures: [], conversations: [],
+          interestOptions: null, paymentReportedAt: null, paymentModality: null, firstInstallmentAmount: null,
+        }),
       },
     };
-    const wa = (id: number, day: number) => ({
-      id, contact_id: id, category: 'ca', advisor_email: 'asesor@mali.pe', advisor_name: null, name: `wa-${day}`, last_name: null,
-      stage_slug: 'evaluando', source_label: null, channel: null, interest_course: null, started_at: at(1).toISOString(),
-      updated_at: at(1).toISOString(), closed_at: null, close_reason: null, promise_at: null, requires_review: false,
-      last_interaction_at: at(day).toISOString(),
-    });
-    const whatsapp = { read: async () => ({ status: 'ok', rows: [wa(1, 3), wa(2, 7)] }) };
-    const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
-    const queue = await service.listQueue({ view: 'portfolio', actorEmail: 'asesor@mali.pe', isCoordinator: false });
-    assert.deepEqual(queue.items.map(item => item.id), ['wa-cycle-2', 'one-5', 'wa-cycle-1', 'one-2']);
-    const second = await service.listQueue({ view: 'portfolio', actorEmail: 'asesor@mali.pe', isCoordinator: false, page: 2, limit: 3 });
-    assert.deepEqual(second.items.map(item => item.id), ['one-2']);
-    assert.equal(queue.total, 4);
+    const service = new EducacionCycleService(prisma as never);
+    const detail = await service.getCycleDetail('wa-cycle-80', { actorEmail: 'asesor@mali.pe', isCoordinator: false });
+    assert.equal(detail.id, 'one-80');
+    assert.match(JSON.stringify(asked), /"waCycleId":80/);
   });
 
   it('«Ver como» muestra la cartera del asesor elegido aunque quien consulta no sea coordinador', async () => {
