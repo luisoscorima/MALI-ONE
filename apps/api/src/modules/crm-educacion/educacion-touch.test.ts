@@ -7,7 +7,7 @@ type Log = { opportunityId: string; kind: string; platform: string; dayKey: stri
 /** Transacción en memoria con lo que usan recordTouch y recordReply. */
 function fakeTx(stageSlug = 'por_contactar') {
   const opp: Record<string, unknown> = {
-    id: 'opp', closedAt: null, commercialAuthority: 'one', stageSlug, lastInteractionAt: null,
+    id: 'opp', closedAt: null, stageSlug, lastInteractionAt: null,
     totalCallAttempts: 0, totalMessageAttempts: 0, eighthAttemptAt: null,
   };
   const logs: Log[] = [];

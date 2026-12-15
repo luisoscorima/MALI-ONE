@@ -204,10 +204,8 @@ function Picker({ label, options, value, onChange }: {
   </div>;
 }
 
-export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkChange, onAssociatePayment, onOpenLinks }: {
+export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkChange, onAssociatePayment }: {
   categoria: EducationCategoryScope;
-  /** Abre «Vínculos por revisar» (conflictos entre ONE y mali-whatsapp). */
-  onOpenLinks?: () => void;
   teamWorkContent: ReactNode;
   onTeamWorkChange: (active: boolean) => void;
   onAssociatePayment: (id: number) => void;
@@ -302,7 +300,6 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
         : <TabsContent value={view} className="pt-2">
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
             onAssociatePayment={onAssociatePayment} view={view} advisors={advisors ?? []} actor={email}
-            onOpenLinks={view === 'queue' ? onOpenLinks : undefined}
             advisor={view === 'queue' ? 'all' : advisor}
             ready={view === 'queue' || Boolean(advisors) || advisorError}
             onOwnersChanged={() => setRefreshDirectory(value => value + 1)} />
@@ -412,7 +409,7 @@ function lastContactLabel(iso?: string | null) {
   return limaDay(date) === limaDay(new Date()) ? `Hoy ${shortTime.format(date)}` : shortDate.format(date);
 }
 
-function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged, onAssociatePayment, onOpenLinks }: {
+function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged, onAssociatePayment }: {
   categoria: EducationCategoryScope;
   view: Exclude<View, 'management'>;
   advisors: Advisor[];
@@ -421,7 +418,6 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   ready: boolean;
   onAssociatePayment: (id: number) => void;
   onOwnersChanged: () => void;
-  onOpenLinks?: () => void;
 }) {
   const tabs = listTabs[view];
   const [tab, setTab] = useState(tabs[0].id);
@@ -666,7 +662,6 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
             <span className="text-xs font-medium text-muted-foreground">Por resolver:</span>
             {resolveTabs.map(item => <Button key={item.id} type="button" role="tab" size="sm" aria-selected={tab === item.id}
               variant={tab === item.id ? 'secondary' : 'ghost'} onClick={() => openTab(item.id)}>{item.label}</Button>)}
-            {onOpenLinks && <Button type="button" size="sm" variant="ghost" onClick={onOpenLinks}>Con conflictos <ArrowRight aria-hidden="true" /></Button>}
           </div>}
         </div>
         {active.description && <p className="text-xs text-muted-foreground">{active.description}</p>}
@@ -1142,19 +1137,18 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
     }
   }
   const cycle = detail ?? row;
-  const inOne = cycle.commercial_authority === 'one';
   const waCycle = detail?.wa_cycle_id ?? row.wa_cycle_id;
-  const canManage = Boolean(inOne && detail && !detail.closed_at && actor && [
+  const canManage = Boolean(detail && !detail.closed_at && actor && [
     detail.advisor_email?.toLowerCase(), detail.next_action_owner_email?.toLowerCase(),
   ].includes(actor));
   // La familia vive en las personas de ONE: los ciclos que solo existen en WhatsApp no tienen.
-  const hasFamily = Boolean(inOne && detail?.person?.id && !row.id.startsWith('wa-cycle-'));
+  const hasFamily = Boolean(detail?.person?.id && !row.id.startsWith('wa-cycle-'));
   const canRegisterFirstContact = canManage
     && (cycle.stage_slug === 'por_contactar' || cycle.stage_slug === 'contactado');
   // La etapa se sincroniza con WA y Prospectia: se cambia en cualquier ciclo guardado en ONE.
   const isOwner = Boolean(actor && [detail?.advisor_email?.toLowerCase(), detail?.next_action_owner_email?.toLowerCase()].includes(actor));
   const canChangeStage = row.origin === 'one' && detail && !detail.closed_at && (isOwner || canAssign);
-  const canReassign = canAssign && fromTeamView && inOne && detail && !detail.closed_at && advisors.length > 0;
+  const canReassign = canAssign && fromTeamView && detail && !detail.closed_at && advisors.length > 0;
   const selectedStage = stageDraft || cycle.stage_slug;
   const whatsappChats = detail?.whatsapp_chats ?? [];
   // Solo chats de WhatsApp: conversation_url puede ser de Prospectia, que tiene su propio botón.

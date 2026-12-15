@@ -20,13 +20,13 @@ Estado al 15 de diciembre de 2026. Ruta en la web: `/admin/crm-educacion`.
 | --- | --- | --- |
 | 1. Captación | Cada llegada (formulario, anuncio, botón, enlace, mensaje, ficha web, Prospectia, registro, importación) crea o une un ciclo en ONE con Fuente, Medio y Campaña | **Hecho y en producción** (fases 2 a 4, 13/12). Los 21.253 ciclos de mali-whatsapp ya están en ONE |
 | 2. Asignación | ONE reparte los ciclos sin asesor («por carga» o «equitativo»); un asesor por lead; «Para reasignar» a los 3 días | **Hecho** (fase 5). Falta encender los roles |
-| 3. Negociación | Toques por canal y día, etapas automáticas, observación con fecha, Pendientes, cierres por Sin respuesta e Inactividad, etapa sincronizada con mali-whatsapp y Prospectia, bloque «En MALI ONE» junto al chat | **Hecho** (fase 5). Quedan dos piezas de limpieza |
+| 3. Negociación | Toques por canal y día, etapas automáticas, observación con fecha, Pendientes, cierres por Sin respuesta e Inactividad, etapa sincronizada con mali-whatsapp y Prospectia, bloque «En MALI ONE» junto al chat | **Hecho** (fase 5, cerrada el 15/12) |
 | 4. Venta | Promesa de compra → el asesor reporta el pago con datos mínimos → Pago reportado | **Hecho** |
 | 5. Validación | Caja aplica la operación de Treasury (o «sin operación»), registra el comprobante y cierra en Venta exitosa; puede observar; depósitos compartidos | **Hecho**. Falta el rol de Caja |
 | 6. Postventa | Comprobante («boleteado») y matrícula | Comprobante **hecho**; matrícula **sin construir** |
 
-La fase 5 está en los commits del 14/12 (ONE `dd6d6b1`, mali-whatsapp `e6b42ef`). Confirmar que ya se publicó; si no, se publica
-primero ONE y después mali-whatsapp (ver [técnico §9](./crm-educacion/tecnico.md#9-publicar)).
+La fase 5 está publicada salvo la ficha web sin copia a mali-whatsapp (en local). Para publicar, ver
+[técnico §9](./crm-educacion/tecnico.md#9-publicar).
 
 ## Lo que falta para cerrar el flujo
 
@@ -58,17 +58,29 @@ En orden. Cada bloque se puede publicar solo.
 
 ### 4. Captación: lo que la propuesta pidió y aún no existe
 
-- Reconocer los enlaces de ONE en el primer mensaje de Prospectia (etiquetas prospectia y literatura-infantil).
-- Que una llamada de Anura de alguien nuevo cree una llegada «Directo · Llamada».
-- Reporte simple de leads, ventas y monto por Fuente y por Campaña.
+- **Hecho en local el 15/12, sin commit:**
+  - Prospectia: al crear un ciclo, ONE lee el primer mensaje de la persona y reconoce el enlace de ONE (Medio «Enlace MALI
+    ONE», con la Fuente, la Campaña, el curso y la sede del enlace). No se pudo probar contra Prospectia en local (sin
+    credenciales); solo con pruebas.
+  - Anura: una llamada entrante de alguien sin ciclo abierto crea una llegada «Directo · Llamada» si la atendió un asesor de
+    Educación, y el ciclo queda con ese asesor. Una llamada al número central que no atendió un asesor de Educación no crea
+    nada (el central recibe llamadas de todas las áreas).
+  - Reporte «Leads y ventas por Fuente» en Herramientas del CRM: leads, ventas, conversión y monto por Fuente y Campaña, en
+    un rango de días de captación.
 - Confirmaciones de marketing (pauta detenida en noviembre, formularios de Meta, enlaces de TikTok). Ver
   [negocio §10](./crm-educacion/negocio.md#10-decisiones-pendientes).
 
 ### 5. Limpieza técnica (no cambia el comportamiento)
 
-- Retirar `commercialAuthority` (29 usos en ONE), `COMMERCIAL_AUTHORITY` y el endpoint `commercial-authority`.
-- Retirar el reconocimiento de enlaces y la asignación automática de mali-whatsapp; dejar su tabla de ciclos como copia de lectura.
-- Retirar la vinculación ONE ↔ mali-whatsapp y «Vínculos por revisar» cuando ya no haya ciclos dobles.
+- **Hecho en local el 15/12, sin commit:** se retiraron `commercialAuthority` del código (los 27.383 ciclos de producción
+  valían `one`; la columna se conserva), los endpoints `commercial-authority` y la llamada de mali-whatsapp que solo los
+  registraba en su log. También la «Bandeja anterior» (solo se abría por URL y leía ciclos de mali-whatsapp en vivo) y la
+  vinculación ONE ↔ mali-whatsapp con «Vínculos por revisar»: con la copia de producción no había nada que vincular ni que
+  revisar, y una llegada que se une a un ciclo de ONE ya le pone el vínculo.
+- **Hecho en local el 15/12, sin commit:** mali-whatsapp ya no hereda el asesor del ciclo anterior ni el del chat (pasaba en 140
+  de 2.901 ciclos en 30 días). Ahora ONE, cuando una llegada crea un ciclo nuevo sin asesor, le pone el asesor del ciclo más
+  reciente de la persona si sigue atendiendo esa línea; si no, el ciclo espera el reparto. En Educación, mali-whatsapp ya no
+  reconoce los enlaces de ONE (PAM sí): los reconoce ONE con el primer mensaje y toma del enlace el curso, el programa y la sede.
 
 ### 6. Decisiones de negocio abiertas
 

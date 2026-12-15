@@ -2,6 +2,34 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-15] — captación: Prospectia, Anura y reporte (local, sin commit)
+
+- Prospectia: `ProspectiaClientService.firstClientMessage` y `ProspectiaIngestService.oneLink`. Al crear un ciclo se guarda
+  `payload.link` (slug, etiqueta, primer mensaje, curso, programa, sede); `classifyProspectia` lo clasifica como «Enlace MALI
+  ONE» con la Fuente y Campaña del enlace. Curso y sede pasan al ciclo.
+- Anura: `AnuraIngestService.newCallerArrival`. Llamada entrante sin ciclo abierto y atendida por un asesor de Educación →
+  `ingestCapture` con `sourceChannel: 'anura'` («Directo · Llamada», detalle el número marcado).
+- Reporte: `GET /api/crm-educacion/captacion/report` y la opción «Leads y ventas por Fuente» del menú de herramientas (reemplaza
+  la pestaña vacía «Campañas»). Se quitó un `TabsContent` vacío de la pestaña retirada de vínculos.
+
+## [2026-12-15] — solo ONE asigna y reconoce enlaces (local, sin commit)
+
+- ONE: `keepPreviousAdvisor` en `educacion-channel-apply.service.ts`. Un ciclo nuevo creado por una llegada de mali-whatsapp, sin
+  asesor, toma el del ciclo más reciente de la persona si está en el directorio de asesores para esa línea (origen
+  `asesor_anterior`, actor «MALI ONE»).
+- ONE: el catálogo de enlaces de la captación trae curso, programa y sede; la llegada reconocida por ONE los guarda y pasa curso y
+  sede al ciclo.
+- mali-whatsapp: los ciclos nacen sin asesor (`recordEntry` y «abrir nuevo» en `reviewEntry`) y el webhook no reconoce enlaces de
+  ONE en Educación.
+
+## [2026-12-15] — limpieza: autoridad comercial, Bandeja anterior y vinculación (local, sin commit)
+
+- ONE: se retira `commercialAuthority` del código (la columna queda, todos los ciclos valen `one`), los endpoints
+  `commercial-authority` (pantalla e `/internal`), `bandeja` y `bandeja/:id` con `EducacionBandejaService`, la pestaña «Bandeja
+  anterior», la vinculación en cascada (`linkNew`, `reconcile/wa-links`, `wa-links/*`) y la pestaña «Vínculos por revisar» con su
+  botón «Con conflictos» en la cola.
+- mali-whatsapp: se retira `logCommercialAuthorityOnce` (`leads/mali-one-channel-event.service.ts`).
+
 ## [2026-12-15] — la ficha web deja de copiarse a mali-whatsapp (local, sin commit)
 
 - `EducacionLeadsService.createLead` ya no llama a mali-whatsapp (`/api/crm/origins`) y guarda `waStatus = 'skipped'`. Se

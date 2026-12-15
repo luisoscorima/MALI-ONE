@@ -13,7 +13,7 @@ import { joinFamily } from './educacion-family.service';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 
 export type IntakeCaptureInput = {
-  sourceChannel: 'widget' | 'meta' | 'tiktok' | 'web' | 'manual' | 'prospectia' | 'wa_mirror';
+  sourceChannel: 'widget' | 'meta' | 'tiktok' | 'web' | 'manual' | 'prospectia' | 'wa_mirror' | 'anura';
   /** ID estable del origen; reintentos con el mismo ID no duplican ciclo. */
   externalId: string;
   category?: 'ca' | 'ep' | 'general';
@@ -272,7 +272,6 @@ export class EducacionIntakeService {
           externalId: channelExternal,
           category,
           stageSlug: 'por_contactar',
-          commercialAuthority: 'one',
           advisorEmail: input.advisorEmail?.trim() || null,
           interestCourse: input.interestCourse?.trim() || null,
           interestSede: input.interestSede?.trim() || null,

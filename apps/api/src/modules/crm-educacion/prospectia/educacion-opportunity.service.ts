@@ -56,8 +56,6 @@ export type OpportunityListItem = {
   linked_wa: boolean;
   category: string;
   stage_slug: string;
-  /** Un escritor: one | wa */
-  commercial_authority: 'one' | 'wa';
   advisor_email: string | null;
   /** Solo lectura UI (Chatwoot); no es la etapa comercial */
   prospectia_status: string | null;
@@ -246,7 +244,7 @@ export class EducacionOpportunityService {
   }
 
   /**
-   * Cambia etapa (cualquier ciclo guardado en ONE) y asesor (solo commercialAuthority=one).
+   * Cambia etapa (cualquier ciclo guardado en ONE) y asesor.
    * prospectiaStatus no se escribe aquí (solo lectura Chatwoot).
    */
   async patchCommercial(id: string, input: {
@@ -294,8 +292,6 @@ export class EducacionOpportunityService {
       const advisorEmail = input.advisorEmail?.trim().toLowerCase() || null;
       if (advisorEmail !== (row.advisorEmail?.toLowerCase() ?? null)) {
         if (!access.isCoordinator) throw new ForbiddenException('Solo el coordinador puede reasignar');
-        // La etapa se sincroniza con WA; la asignación de sus ciclos se hace en mali-whatsapp.
-        if (row.commercialAuthority === 'wa') throw new BadRequestException('Reasigna este ciclo en mali-whatsapp');
         if (row.closedAt || data.closedAt) throw new ConflictException('El ciclo está cerrado');
         data.advisorEmail = advisorEmail;
         data.nextActionOwnerEmail = advisorEmail;
@@ -318,7 +314,7 @@ export class EducacionOpportunityService {
     try {
       const updated = await this.prisma.educacionOpportunity.update({
         where: {
-          id, commercialAuthority: row.commercialAuthority, stageSlug: row.stageSlug, closedAt: row.closedAt,
+          id, stageSlug: row.stageSlug, closedAt: row.closedAt,
           advisorEmail: row.advisorEmail, nextActionOwnerEmail: row.nextActionOwnerEmail,
           paymentReviewPending: row.paymentReviewPending,
         },
@@ -398,7 +394,6 @@ export class EducacionOpportunityService {
         externalId,
         category: input.category,
         stageSlug: 'por_contactar',
-        commercialAuthority: 'one',
         advisorEmail: input.advisorEmail?.trim() || null,
         interestCourse: input.interestCourse?.trim() || null,
         sourceLabel: input.sourceLabel?.trim() || input.channel,
@@ -460,7 +455,6 @@ export class EducacionOpportunityService {
     payload?: unknown;
     category: string;
     stageSlug: string;
-    commercialAuthority?: string | null;
     advisorEmail: string | null;
     prospectiaStatus: string | null;
     interestCourse: string | null;
@@ -480,7 +474,6 @@ export class EducacionOpportunityService {
       lastName: string | null;
     };
   }): OpportunityListItem {
-    const authority = row.commercialAuthority === 'wa' ? 'wa' : 'one';
     return {
       id: row.id,
       channel: row.channel,
@@ -492,7 +485,6 @@ export class EducacionOpportunityService {
       linked_wa: row.waCycleId != null,
       category: row.category,
       stage_slug: row.stageSlug,
-      commercial_authority: authority,
       advisor_email: row.advisorEmail,
       prospectia_status: row.prospectiaStatus,
       interest_course: row.interestCourse,

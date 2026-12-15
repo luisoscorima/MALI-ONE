@@ -13,7 +13,6 @@ import { ProspectiaWebhookController } from './prospectia/prospectia-webhook.con
 import { AnuraClientService } from './anura/anura-client.service';
 import { AnuraIngestService } from './anura/anura-ingest.service';
 import { AnuraWebhookController } from './anura/anura-webhook.controller';
-import { EducacionBandejaService } from './educacion-bandeja.service';
 import { EducacionChannelEventService } from './educacion-channel-event.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionLeadEntryService } from './educacion-lead-entry.service';
@@ -38,7 +37,6 @@ import { EducacionCaptacionService } from './educacion-captacion.service';
     EducacionCaptacionService,
     EducacionActivityService,
     EducacionSaleService,
-    EducacionBandejaService,
     EducacionChannelEventService,
     EducacionIntakeService,
     EducacionLeadEntryService,
@@ -62,7 +60,6 @@ import { EducacionCaptacionService } from './educacion-captacion.service';
     EducacionSaleService,
     EducacionOpportunityService,
     ProspectiaIngestService,
-    EducacionBandejaService,
     EducacionChannelEventService,
     EducacionIntakeService,
     EducacionCycleService,

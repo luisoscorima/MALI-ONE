@@ -179,7 +179,6 @@ export class EducacionShiftService {
         closedAt: null,
         OR: [{ advisorEmail: null }, { advisorEmail: '' }],
         stageSlug: { in: ['por_contactar', 'contactado'] },
-        commercialAuthority: 'one',
         // Los importados los reparte el coordinador.
         NOT: { externalId: { startsWith: 'manual:import:' } },
       },
@@ -251,7 +250,7 @@ export class EducacionShiftService {
     const opp = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },
     });
-    if (!opp || opp.advisorEmail || opp.closedAt || opp.commercialAuthority === 'wa') {
+    if (!opp || opp.advisorEmail || opp.closedAt) {
       return { assigned: false, reason: 'ya_asignado_o_cerrado' };
     }
 
@@ -522,7 +521,6 @@ export class EducacionShiftService {
         eighthAttemptAt: { lte: new Date(now.getTime() - EIGHTH_WAIT_MS) },
         paymentReviewPending: false,
         stageSlug: { notIn: NEVER_AUTO_CLOSE },
-        commercialAuthority: 'one',
       },
       take: 100,
     });
@@ -566,7 +564,6 @@ export class EducacionShiftService {
           }],
           closedAt: null,
           paymentReviewPending: false,
-          commercialAuthority: 'one',
           // Con 8 toques manda el cierre por Sin respuesta.
           eighthAttemptAt: null,
           stageSlug: { notIn: NEVER_AUTO_CLOSE },

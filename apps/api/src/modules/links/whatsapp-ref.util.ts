@@ -54,7 +54,11 @@ export function normalizeWhatsappText(text: string | undefined | null): string {
     .trim();
 }
 
-export type WhatsappLinkCatalogItem = { slug: string; tags: string[]; text_normalized: string };
+export type WhatsappLinkCatalogItem = {
+  slug: string; tags: string[]; text_normalized: string;
+  /** Lo que el enlace tiene elegido en el catálogo de ONE. */
+  curso?: string | null; programa?: string | null; sede?: string | null;
+};
 
 /**
  * Reconoce un enlace de WhatsApp de ONE en el primer mensaje del lead (traído de mali-whatsapp, fase 3).

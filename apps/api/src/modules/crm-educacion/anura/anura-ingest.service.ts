@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { WhatsappCrmClientService } from '../../crm/whatsapp-crm-client.service';
 import { recordReply, recordTouch } from '../educacion-touch';
 import { AnuraClientService, type AnuraCdr } from './anura-client.service';
 import { findPersonIdsByPhone } from '../educacion-person-phone';
+import { EducacionIntakeService } from '../educacion-intake.service';
 
 function digits(raw: string | null | undefined): string {
   return String(raw ?? '').replace(/\D/g, '');
@@ -340,6 +341,7 @@ export class AnuraIngestService {
     private readonly anura: AnuraClientService,
     private readonly prisma: PrismaService,
     private readonly wa: WhatsappCrmClientService,
+    @Optional() private readonly intake?: EducacionIntakeService,
   ) {}
 
   /** Correo del asesor que atendió la llamada (Anura da «Karol-108»; se empareja con los asesores de WA). */
@@ -471,7 +473,11 @@ export class AnuraIngestService {
     const phone = partyPhone(cdr);
     if (!phone) return { stored: false, reason: 'no_phone', externalRef };
 
-    const match = await this.matchWaCycle(phone);
+    let match = await this.matchWaCycle(phone);
+    if (!match?.opportunityId) {
+      const opportunityId = await this.newCallerArrival(cdr, phone, externalRef);
+      if (opportunityId) match = { waCycleId: match?.waCycleId ?? null, waContactId: match?.waContactId ?? null, opportunityId };
+    }
     if (!match && requireMatch) return { stored: false, reason: 'unmatched', externalRef };
 
     const result = mapResult(cdr.status);
@@ -513,6 +519,22 @@ export class AnuraIngestService {
       waCycleId: match?.waCycleId ?? null,
       result,
     };
+  }
+
+  /**
+   * Llamada entrante de alguien sin ciclo abierto en ONE → llegada «Directo · Llamada». Solo si la atendió un asesor de
+   * Educación: el número central del museo recibe llamadas de todas las áreas. El ciclo queda con ese asesor.
+   */
+  private async newCallerArrival(cdr: AnuraCdr, phone: string, externalRef: string): Promise<string | null> {
+    if (!this.intake || String(cdr.direction ?? '').toUpperCase() !== 'IN') return null;
+    const advisorEmail = await this.agentEmail(cdr);
+    if (!advisorEmail) return null;
+    const result = await this.intake.ingestCapture({
+      sourceChannel: 'anura', externalId: externalRef, phone, advisorEmail,
+      sourceLabel: String(cdr.called ?? '').trim() || 'Llamada',
+      payload: { cdr_id: externalRef, called: cdr.called ?? null, calling: cdr.calling ?? null, occurred_at: new Date(cdr.dialTime ?? Date.now()).toISOString() },
+    });
+    return result.opportunity?.id ?? null;
   }
 
   async listRecent(opts?: { page?: number; pageSize?: number; limit?: number }) {

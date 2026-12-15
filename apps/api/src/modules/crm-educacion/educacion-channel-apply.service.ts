@@ -6,7 +6,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
 import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, normalizeEducacionStage } from './educacion-stages';
-import { adoptAdvisor, validEmail } from './educacion-advisor';
+import { adoptAdvisor, advisorsForCategory, validEmail } from './educacion-advisor';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import { historicalClose, waReportedSale } from './educacion-captacion';
 import { matchWhatsappLink } from '../links/whatsapp-ref.util';
@@ -227,10 +227,17 @@ export class EducacionChannelApplyService {
     if (!area || !eventKey) throw new Error('llegada sin area o event_key');
     const externalId = `${area}:${eventKey}`;
     const arrival: Record<string, unknown> = { ...payload, occurred_at: occurredAt.toISOString() };
-    // ONE reconoce sus enlaces en el primer mensaje cuando mali-whatsapp no lo hizo.
+    // En Educación solo ONE reconoce sus enlaces, con el primer mensaje; trae el curso, el programa y la sede del enlace.
     if (['organic_wa', 'other', ''].includes(str(arrival.channel) ?? '') && payload.first_message_text && this.captacion) {
-      const hit = matchWhatsappLink(str(payload.first_message_text), await this.captacion.linkCatalog());
-      if (hit && !hit.ambiguous) Object.assign(arrival, { channel: 'mali_one_link', source_key: hit.slug, source_label: hit.tags[0] ?? hit.slug, link_match: 'one' });
+      const catalog = await this.captacion.linkCatalog();
+      const hit = matchWhatsappLink(str(payload.first_message_text), catalog);
+      const link = hit && !hit.ambiguous ? catalog.find(item => item.slug === hit.slug) : undefined;
+      if (hit && link) {
+        Object.assign(arrival, {
+          channel: 'mali_one_link', source_key: hit.slug, source_label: hit.tags[0] ?? hit.slug, link_match: 'one',
+          course: str(arrival.course) ?? link.curso ?? null, programa: link.programa ?? null, sede: link.sede ?? null,
+        });
+      }
     }
     const waCycleId = positiveInt(payload.wa_cycle_id);
     const waContactId = positiveInt(payload.wa_contact_id);
@@ -243,7 +250,8 @@ export class EducacionChannelApplyService {
       phone: str(payload.phone) ?? undefined, email: str(payload.email) ?? undefined,
       documentId: str(payload.document_id) ?? undefined, waUserId: str(payload.wa_user_id) ?? undefined,
       waUsername: str(payload.wa_username) ?? undefined, waContactId, waCycleId,
-      interestCourse: sourceLabel.toLowerCase() === 'redireccionamiento' ? undefined : str(payload.course) ?? undefined,
+      interestCourse: sourceLabel.toLowerCase() === 'redireccionamiento' ? undefined : str(arrival.course) ?? undefined,
+      interestSede: str(arrival.sede) ?? undefined,
       sourceLabel, payload: arrival,
     });
     const opportunityId = String(result.opportunity.id);
@@ -269,6 +277,7 @@ export class EducacionChannelApplyService {
     const adopted = await this.applyWaCycleStage({
       wa_cycle_id: waCycleId, to_stage_slug: payload.stage_slug, to_assigned_email: payload.assigned_email,
     }, occurredAt);
+    if (result.created) await this.keepPreviousAdvisor(opportunityId, current.category);
     // Último contacto real de mali-whatsapp, no la hora en que ONE recibió la llegada (cuenta para la inactividad).
     const lastWa = str(payload.wa_last_interaction_at);
     if (result.created && lastWa && !Number.isNaN(Date.parse(lastWa))) {
@@ -308,6 +317,32 @@ export class EducacionChannelApplyService {
       this.prisma.educacionWaStageSync.deleteMany({ where: { opportunityId } }),
     ]);
     return { ...result, adopted, closed: close.note };
+  }
+
+  /**
+   * Un ciclo nuevo sin asesor toma el del ciclo más reciente de la persona (primero los abiertos), si sigue atendiendo
+   * esa línea en mali-whatsapp. Si no, espera el reparto. Solo ONE asigna: mali-whatsapp ya no hereda el asesor.
+   */
+  private async keepPreviousAdvisor(opportunityId: string, category: string) {
+    if (!this.waQueue) return null;
+    const opp = await this.prisma.educacionOpportunity.findUnique({
+      where: { id: opportunityId }, select: { personId: true, advisorEmail: true, closedAt: true },
+    });
+    if (!opp || opp.advisorEmail || opp.closedAt) return null;
+    const last = await this.prisma.educacionOpportunity.findFirst({
+      where: { personId: opp.personId, id: { not: opportunityId }, advisorEmail: { not: null } },
+      orderBy: [{ closedAt: { sort: 'desc', nulls: 'first' } }, { createdAt: 'desc' }],
+      select: { advisorEmail: true },
+    });
+    const email = validEmail(last?.advisorEmail);
+    if (!email) return null;
+    const directory = await this.waQueue.advisorDirectory().catch(() => null);
+    const area = category === 'ca' || category === 'ep' ? category : 'general';
+    if (!directory || !advisorsForCategory(directory, area).includes(email)) return null;
+    return adoptAdvisor(this.prisma, {
+      opportunityId, currentEmail: null, closed: false, email, source: 'asesor_anterior',
+      reason: 'Mismo asesor del ciclo anterior de la persona',
+    });
   }
 
   /** Un ciclo cerrado por inactividad en la migración se reabre solo si la persona vuelve a escribir. */
@@ -414,13 +449,12 @@ export class EducacionChannelApplyService {
     // Respuesta del lead: reinicia contador; NO reasigna titular.
     const before = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },
-      select: { advisorEmail: true, commercialAuthority: true, stageSlug: true },
+      select: { advisorEmail: true, stageSlug: true },
     });
-    if (before?.commercialAuthority === 'wa') return { linked: false, reason: 'autoridad_wa' };
     // El cliente escribió: reinicia toques. La etapa no cambia (Por contactar sigue hasta que le escribamos).
     await this.shifts.registerAttempt({ opportunityId, channel: 'mali_whatsapp', resetOnReply: true });
     await this.prisma.educacionOpportunity.updateMany({
-      where: { id: opportunityId, closedAt: null, commercialAuthority: 'one' },
+      where: { id: opportunityId, closedAt: null },
       data: { cameWithInbound: true },
     });
     return {

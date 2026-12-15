@@ -37,12 +37,11 @@ export async function recordTouch(tx: Tx, input: {
   const opp = await tx.educacionOpportunity.findUnique({
     where: { id: input.opportunityId },
     select: {
-      id: true, closedAt: true, commercialAuthority: true, stageSlug: true, lastInteractionAt: true,
+      id: true, closedAt: true, stageSlug: true, lastInteractionAt: true,
       totalCallAttempts: true, totalMessageAttempts: true, eighthAttemptAt: true,
     },
   });
   if (!opp || opp.closedAt) return { recorded: false as const, reason: 'cerrado_o_inexistente' };
-  if (opp.commercialAuthority === 'wa') return { recorded: false as const, reason: 'autoridad_wa' };
 
   const dayKey = limaDayKey(at);
   const kind = input.channel === 'llamada' ? 'call' : 'messaging';
@@ -85,9 +84,9 @@ export async function recordTouch(tx: Tx, input: {
 export async function recordReply(tx: Tx, opportunityId: string, at = new Date()) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261211::integer, hashtext(${opportunityId}))`;
   const opp = await tx.educacionOpportunity.findUnique({
-    where: { id: opportunityId }, select: { id: true, closedAt: true, commercialAuthority: true, lastInteractionAt: true },
+    where: { id: opportunityId }, select: { id: true, closedAt: true, lastInteractionAt: true },
   });
-  if (!opp || opp.closedAt || opp.commercialAuthority === 'wa') return { reset: false };
+  if (!opp || opp.closedAt) return { reset: false };
   await tx.educacionAttemptLog.updateMany({ where: { opportunityId, countsTowardLimit: true }, data: { countsTowardLimit: false } });
   await tx.educacionOpportunity.update({
     where: { id: opportunityId },

@@ -24,14 +24,14 @@ secretos de producción a la máquina local.
 | `crm-educacion-internal.controller.ts` | API de servicio para mali-whatsapp (`/internal/*`, token `x-crm-educacion-service-token`) |
 | `educacion-intake.service.ts` | `ingestCapture`: alta idempotente de llegadas; reconoce a la persona y crea o une el ciclo |
 | `educacion-person-identity.ts` | `resolvePersonBySignals`: teléfono, correo, DNI, `waUserId`, `waUsername`, `waContactId` |
-| `educacion-captacion.ts` / `.service.ts` | Clasifica Fuente, Medio, Campaña y Detalle; cierre histórico de la migración (`historicalClose`, `waReportedSale`) |
+| `educacion-captacion.ts` / `.service.ts` | Clasifica Fuente, Medio, Campaña y Detalle; cierre histórico de la migración (`historicalClose`, `waReportedSale`); `report` para `GET captacion/report?from&to&category` (leads, ventas no anuladas y monto acordado por Fuente y Campaña; las ventas antiguas se unen por `waCycleId`) |
 | `educacion-channel-event.service.ts` / `educacion-channel-apply.service.ts` | Guarda y aplica los eventos de mali-whatsapp (`applyOne`, `applyWaArrival`, `applyWaCycleStage`) |
 | `educacion-cycle.service.ts` | Cola, ficha, asignación, reparto (`distributeUnassigned`), resumen para mali-whatsapp (`summaryForWaCycle`). Solo lista ciclos de ONE; de mali-whatsapp lee el «no leído» |
 | `educacion-stages.ts` | Catálogo de 10 etapas, normalización de slugs viejos, plazos de inactividad |
 | `educacion-touch.ts` | `recordTouch` / `recordReply`: toques, 8.º intento, reinicio |
 | `educacion-shift.service.ts` | Cierres automáticos (`applyAutoCloses`) cada 10 min; el reparto por turnos está apagado |
 | `educacion-advisor.ts` | `adoptAdvisor`: propagación del asesor entre sistemas |
-| `educacion-wa-stage-sync.service.ts` / `educacion-wa-queue.service.ts` | Etapa y asesor de ONE hacia mali-whatsapp; vinculación en cascada |
+| `educacion-wa-stage-sync.service.ts` / `educacion-wa-queue.service.ts` | Etapa y asesor de ONE hacia mali-whatsapp |
 | `educacion-payment-flow.service.ts` | Reportar pago, depósito compartido, confirmar y observar en Caja |
 | `educacion-sale-data.ts` | Datos mínimos para reportar un pago |
 | `educacion-family.service.ts` | Familia y participantes |
@@ -73,7 +73,7 @@ Permisos: `role-permissions.ts` (supervisor sin `conversations.assign`). Documen
 | `EducacionPaymentPool`, `EducacionPaymentAllocation` | Depósitos compartidos |
 | `EducacionChannelEvent` | Eventos recibidos de mali-whatsapp (deduplicados por `eventId`) |
 | `EducacionWaStageSync`, `EducacionProspectiaStageSync` | Colas de etapa y asesor hacia mali-whatsapp y Prospectia |
-| `EducacionPersonMatchReview` | Decisiones de «Vínculos por revisar» |
+| `EducacionPersonMatchReview` | Decisiones de «Vínculos por revisar» (retirado el 15/12; se conservan los registros) |
 | `EducacionProspectiaCursor` | Marca de la importación incremental |
 | `EducacionLead` | Fichas web recibidas (widget) |
 | `EducacionAdvisorShift`, `EducacionAdvisorPresence`, `EducacionAttemptLog`, `EducacionOwnershipChange` | Turnos y presencia (reparto apagado), intentos, cambios de dueño |
@@ -87,7 +87,7 @@ aviso inmediato). Tipos que aplica `applyOne`:
 
 | Evento | Efecto en ONE |
 | --- | --- |
-| `education.lead.arrival` | Crea o une el ciclo con su captación (`sourceChannel: 'wa_mirror'`, `externalId: area:event_key`); guarda `waCycleId`, conversación y reconoce enlaces en `first_message_text` |
+| `education.lead.arrival` | Crea o une el ciclo con su captación (`sourceChannel: 'wa_mirror'`, `externalId: area:event_key`); guarda `waCycleId`, conversación y reconoce enlaces en `first_message_text` (con curso, programa y sede del enlace); un ciclo nuevo sin asesor toma el anterior de la persona (`keepPreviousAdvisor`) |
 | `education.cycle.insert/update` | Etapa y asesor de mali-whatsapp (`applyWaCycleStage`); ONE arbitra. Un ciclo abierto sin llegada en ONE (botón «Iniciar ciclo») entra como llegada de «Registro del asesor» (`applyWaCycleEvent`) |
 | `wa.message.inbound` / `wa.message.ambiguous` | Respuesta del cliente (reinicia toques) o mensaje por atribuir |
 | `wa.message.outbound`, `wa.template.followup`, `wa.campaign.send` | Toques |
@@ -115,11 +115,10 @@ Webhook `POST /api/crm-educacion/webhooks/anura` (Bearer `ANURA_WEBHOOK_SECRET`)
 toque y pasa «Por contactar» → «Contactado». El agente («Karol-108») se empareja con el catálogo de asesores. Una llamada de alguien
 nuevo todavía no crea llegada. Contrato: [../anura-contract.md](../anura-contract.md).
 
-### Vinculación ONE ↔ mali-whatsapp
+### Vínculo ONE ↔ mali-whatsapp
 
-Cascada teléfono (9 últimos dígitos) → @username de WhatsApp → correo (solo sugiere). Vincula solo los pares claros (uno abierto
-en cada lado, misma línea); el resto va a «Vínculos por revisar». El BSUID no sirve entre WhatsApp y Prospectia. Cron cada 10 min.
-Desaparece con la fase 5: ya no habrá dos ciclos que unir.
+Lo pone la llegada: el ciclo que crea o une `applyWaArrival` guarda `waCycleId` y `waContactId`. La vinculación en cascada
+(teléfono, @username, correo) y «Vínculos por revisar» se retiraron el 15/12.
 
 ### En vivo
 
@@ -133,18 +132,18 @@ un cambio de ciclo notifica `inbox_events` a los chats de la persona.
 | 30 s | Aplicar eventos pendientes; colas hacia mali-whatsapp y Prospectia (además del aviso inmediato) |
 | 1 min | Rellenar captación (`fill`, 500 por vuelta) |
 | 5 min | Revisión de etapas de Prospectia |
-| 10 min | Cierres automáticos; importación de Prospectia; vinculación ONE ↔ mali-whatsapp |
+| 10 min | Cierres automáticos; importación de Prospectia |
 
 ## 6. API
 
 Pantalla, prefijo `/api/crm-educacion`: `queue`, `queue/filter-options`, `queue/advisors`, `cycles/:id`, `opportunities/*`,
 `persons/*`, `leads/lookup`, `leads/add`, `leads/import`, `distribute`, `activities`, `captacion/catalog`, `captacion/sources`,
 `payments/pending`, `payments/lookup`, `payments/associate`, `payments/shared-deposit`, `payments/confirm-caja`,
-`payments/observe`, `wa-links/review`, `wa-links`, `wa-links/dismiss`, `events`.
+`payments/observe`, `events`.
 
 Servicio (`/internal`): `channel-events`, `channel-events/apply`, `captures`, `cycles/by-wa/:waCycleId`, `payments/lookup`,
-`payments/associate`, `sales/by-cycle/:id`, `opportunities/link-cycle`, `reconcile/wa-stages`, `reconcile/wa-links`,
-`reconcile/wa-advisors` (sin `apply=1` solo devuelven el plan), `commercial-authority` (legado).
+`payments/associate`, `sales/by-cycle/:id`, `opportunities/link-cycle`, `reconcile/wa-stages`,
+`reconcile/wa-advisors` (sin `apply=1` solo devuelven el plan).
 
 ## 7. Variables de entorno (ONE)
 
@@ -161,7 +160,6 @@ PROSPECTIA_WEBHOOK_TOKEN=
 PROSPECTIA_SYNC_ONLY_CONVERSATION_IDS=   # solo pruebas; vacío en producción
 ANURA_WEBHOOK_SECRET=
 ANURA_CLIENT_ID= / ANURA_CLIENT_SECRET= / ANURA_REFRESH_TOKEN=
-COMMERCIAL_AUTHORITY=wa           # legado, se retira
 EDUCACION_LEADS_SHEETS_ENABLED=false     # espejo en Google Sheets, apagado
 ```
 
@@ -236,7 +234,6 @@ volúmenes. No revertir migraciones aplicadas.
 
 ## 12. Riesgos conocidos
 
-- «Vínculos por revisar» no tiene paginación.
 - 4 oportunidades sin conversación quedan para siempre en la cola de Prospectia (no causan errores).
 - El @username de contactos de Prospectia importados hace tiempo puede faltar hasta que se reimporten.
 - En ONE el cambio de asesor solo se limita en pantalla mientras los roles estén apagados.

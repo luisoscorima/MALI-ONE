@@ -23,13 +23,12 @@ import {
   Tabs, TabsContent,
 } from '@/components/ui';
 import { TreasuryStatusBadge } from './treasury-status';
-import { CrmEducacionBandejaPanel } from './crm-educacion-bandeja-panel';
 import { CrmEducacionColaPanel } from './crm-educacion-cola-panel';
-import { CrmEducacionWaLinksPanel } from './crm-educacion-wa-links-panel';
+import { CrmEducacionReportePanel } from './crm-educacion-reporte-panel';
 
 const EDUCATION_AREA: EducationArea = 'educacion';
 const CRM_TABS = [
-  'bandeja', 'cola', 'activities', 'payments', 'contacts', 'tools', 'opportunities', 'campaigns', 'links',
+  'cola', 'activities', 'payments', 'contacts', 'tools', 'opportunities', 'campaigns',
 ] as const;
 type CrmTab = (typeof CRM_TABS)[number];
 
@@ -39,10 +38,10 @@ function parseCrmTab(raw: string | null): CrmTab {
 
 const CRM_TOOL_LABELS: Record<Exclude<CrmTab, 'cola'>, string> = {
   activities: 'Llamadas', payments: 'Pagos y Caja', tools: 'Importación e historial',
-  bandeja: 'Bandeja anterior', contacts: 'Contactos de WhatsApp',
-  opportunities: 'SLA y ciclos de WhatsApp', campaigns: 'Campañas', links: 'Vínculos por revisar',
+  contacts: 'Contactos de WhatsApp',
+  opportunities: 'SLA y ciclos de WhatsApp', campaigns: 'Leads y ventas por Fuente',
 };
-const CRM_UTILITIES = ['activities', 'payments', 'links', 'tools'] as const;
+const CRM_UTILITIES = ['campaigns', 'activities', 'payments', 'tools'] as const;
 
 const CATEGORY_SCOPE_LABELS: Record<EducationCategoryScope, string> = {
   all: 'Todas',
@@ -1112,17 +1111,8 @@ export function CrmEducacionPage() {
       </div>
     </div>}
     <Tabs value={tab} onValueChange={(value) => setTab(value)}>
-      <TabsContent value="bandeja" className="space-y-4">
-        <CrmEducacionBandejaPanel
-          categoria={categoria}
-          onAssociatePayment={(waCycleId) => {
-            setPaymentCyclePrefill(String(waCycleId));
-            setTab('payments');
-          }}
-        />
-      </TabsContent>
       <TabsContent value="cola" className="space-y-4">
-        <CrmEducacionColaPanel categoria="all" onAssociatePayment={setPaymentDialogCycle} onOpenLinks={() => setTab('links')}
+        <CrmEducacionColaPanel categoria="all" onAssociatePayment={setPaymentDialogCycle}
           onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-4">
             <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
             {slaSummary}
@@ -1377,9 +1367,6 @@ export function CrmEducacionPage() {
         />
         {opportunityView === 'review' && reentries}
       </TabsContent>
-      <TabsContent value="links" className="space-y-4">
-        {tab === 'links' && <CrmEducacionWaLinksPanel />}
-      </TabsContent>
 
       <TabsContent value="activities" className="space-y-4">
         <p className="text-sm text-muted-foreground">
@@ -1425,7 +1412,7 @@ export function CrmEducacionPage() {
         </div>
       </TabsContent>
       <TabsContent value="campaigns">
-        <EmptyState title="Campañas próximamente" description="Esta sección estará disponible cuando termine su configuración." />
+        <CrmEducacionReportePanel categoria={categoria} />
       </TabsContent>
     </Tabs>
   </div>;

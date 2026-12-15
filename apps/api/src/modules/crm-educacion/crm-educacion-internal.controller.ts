@@ -95,30 +95,6 @@ export class CrmEducacionInternalController {
     }
   }
 
-  /** Lectura informativa para WA (facade); no cambia escritor. */
-  @Public()
-  @Get('commercial-authority')
-  commercialAuthority(
-    @Headers('x-crm-educacion-service-token') headerToken?: string,
-    @Headers('authorization') authorization?: string,
-  ) {
-    this.assertServiceToken(headerToken, authorization);
-    const raw = String(this.config.get('COMMERCIAL_AUTHORITY') ?? 'wa').trim().toLowerCase();
-    const authority = raw === 'one' ? 'one' : 'wa';
-    const waChannelsPending = String(this.config.get('COMMERCIAL_AUTHORITY_WA_SOURCES') ?? 'meta,tiktok,wa_inbound')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return {
-      authority,
-      messaging: 'whatsapp',
-      per_opportunity: true,
-      wa_ux: 'stable',
-      wa_channels_pending: waChannelsPending,
-      note: 'Shadow/outbox only; WA keeps commercial writer until F4.',
-    };
-  }
-
   @Public()
   @Get('payments/lookup')
   lookup(
@@ -236,18 +212,6 @@ export class CrmEducacionInternalController {
     // Aplicación best-effort del evento recién recibido (idempotente).
     const applied = await this.channelApply.applyPending(5);
     return { ...ingested, apply: applied };
-  }
-
-  /** Vincula el mismo lead en ONE y WA (pares claros) y concilia su etapa. Sin apply=1 solo devuelve el plan. */
-  @Public()
-  @Post('reconcile/wa-links')
-  linkWaCycles(
-    @Query('apply') apply: string | undefined,
-    @Headers('x-crm-educacion-service-token') headerToken?: string,
-    @Headers('authorization') authorization?: string,
-  ) {
-    this.assertServiceToken(headerToken, authorization);
-    return this.waStageSync.linkWaCycles(apply === '1');
   }
 
   /** Conciliación de asesores ONE ↔ WA (gana el último mensaje del asesor). Sin apply=1 solo devuelve el plan. */

@@ -1,6 +1,8 @@
 import type { PrismaService } from '../../core/prisma/prisma.service';
 
-export const ADVISOR_SOURCE_LABEL = { mali_whatsapp: 'mali-whatsapp', prospectia: 'Prospectia', conciliacion: 'Conciliación ONE ↔ WA' } as const;
+export const ADVISOR_SOURCE_LABEL = {
+  mali_whatsapp: 'mali-whatsapp', prospectia: 'Prospectia', conciliacion: 'Conciliación ONE ↔ WA', asesor_anterior: 'MALI ONE',
+} as const;
 
 /**
  * Asesor que llega de WA, de Prospectia o de la conciliación. ONE lo adopta y sus colas lo difunden

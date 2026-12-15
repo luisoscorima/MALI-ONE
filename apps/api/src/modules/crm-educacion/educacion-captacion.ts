@@ -61,7 +61,7 @@ const text = (value: unknown) => (typeof value === 'string' && value.trim() ? va
 const join = (...parts: Array<string | null>) => parts.filter(Boolean).join(' · ') || null;
 
 /** Contacto de Prospectia: la fuente sale de los atributos personalizados, no de las etiquetas. */
-export function classifyProspectia(payload: unknown, fallbackCreatedAt: Date): Captacion {
+export function classifyProspectia(payload: unknown, fallbackCreatedAt: Date, links?: LinkSourceMap): Captacion {
   const contact = obj(obj(payload).contact);
   const attrs = obj(contact.custom_attributes);
   const base = { campaign: null, system: 'prospectia' as const };
@@ -71,6 +71,13 @@ export function classifyProspectia(payload: unknown, fallbackCreatedAt: Date): C
   }
   const formId = text(attrs.meta_form_id);
   if (formId) return { ...base, source: 'meta', medium: 'formulario', detail: `formulario ${formId}` };
+  // Escribió con un enlace de ONE (reconocido en el primer mensaje al crear el ciclo).
+  const link = obj(obj(payload).link);
+  const slug = text(link.slug);
+  if (slug) {
+    const chosen = links?.get(`ref:${slug.toLowerCase()}`);
+    return { ...base, source: chosen?.source || 'sin_dato', medium: 'enlace_one', campaign: chosen?.campaign ?? null, detail: text(link.tag) ?? slug };
+  }
   const createdSeconds = Number(contact.created_at);
   const created = Number.isFinite(createdSeconds) && createdSeconds > 0 ? new Date(createdSeconds * 1000) : fallbackCreatedAt;
   const direct = created >= PROSPECTIA_DIRECT_FROM && created < PROSPECTIA_DIRECT_UNTIL;
@@ -109,7 +116,7 @@ export function classifyOpportunity(opp: {
   const label = text(opp.sourceLabel);
   const one = { campaign: null, detail: label, system: 'one' as const };
   switch (opp.channel) {
-    case 'prospectia': return classifyProspectia(opp.payload, opp.createdAt);
+    case 'prospectia': return classifyProspectia(opp.payload, opp.createdAt, links);
     case 'widget':
     case 'web': return { ...one, source: 'web_mali', medium: 'formulario' };
     case 'meta': return { ...one, source: 'meta', medium: 'formulario' };

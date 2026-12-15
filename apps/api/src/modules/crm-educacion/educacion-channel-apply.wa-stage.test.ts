@@ -165,3 +165,130 @@ describe('channel-apply · ciclo de mali-whatsapp sin llegada (botón «Iniciar 
     assert.deepEqual((await run({ age: 2 * 24 * 60 * 60_000, cycle: null })).outcome, { skipped: true, reason: 'ciclo_no_visible_en_wa' });
   });
 });
+
+describe('channel-apply · asesor anterior en un ciclo nuevo', () => {
+  async function keep(opts: { current?: string | null; last?: string | null; directory?: unknown[] | null; category?: string }) {
+    const changes: Array<Record<string, unknown>> = [];
+    let where: unknown;
+    const prisma = {
+      educacionOpportunity: {
+        findUnique: async () => ({ personId: 'p1', advisorEmail: opts.current ?? null, closedAt: null }),
+        findFirst: async (args: { where: unknown }) => { where = args.where; return opts.last ? { advisorEmail: opts.last } : null; },
+        update: async ({ data }: { data: Record<string, unknown> }) => { changes.push(data); return null; },
+      },
+      educacionOwnershipChange: { create: async ({ data }: { data: Record<string, unknown> }) => { changes.push(data); return null; } },
+      $transaction: (ops: Promise<unknown>[]) => Promise.all(ops),
+    };
+    const waQueue = {
+      advisorDirectory: async () => { if (opts.directory === null) throw new Error('caído'); return opts.directory ?? []; },
+    };
+    const service = new EducacionChannelApplyService(prisma as never, {} as never, {} as never, undefined, waQueue as never);
+    const outcome = await (service as unknown as {
+      keepPreviousAdvisor: (id: string, category: string) => Promise<unknown>;
+    }).keepPreviousAdvisor('nuevo', opts.category ?? 'ep');
+    return { outcome, changes, where };
+  }
+  const asesora = { email: 'Ana@mali.pe', role: 'asesor_comercial', programs: ['ep'] };
+
+  it('pone el asesor del ciclo anterior si sigue atendiendo la línea', async () => {
+    const { outcome, changes, where } = await keep({ last: 'ana@mali.pe', directory: [asesora] });
+    assert.equal(outcome, 'aplicado');
+    assert.deepEqual(where, { personId: 'p1', id: { not: 'nuevo' }, advisorEmail: { not: null } });
+    assert.deepEqual(changes, [
+      { opportunityId: 'nuevo', fromEmail: null, toEmail: 'ana@mali.pe', actorEmail: 'MALI ONE', source: 'asesor_anterior',
+        reason: 'Mismo asesor del ciclo anterior de la persona' },
+      { advisorEmail: 'ana@mali.pe', nextActionOwnerEmail: 'ana@mali.pe' },
+    ]);
+  });
+
+  it('deja el ciclo para el reparto: ya tiene asesor, sin ciclo anterior, asesor de otra línea o mali-whatsapp caído', async () => {
+    assert.equal((await keep({ current: 'luis@mali.pe', last: 'ana@mali.pe', directory: [asesora] })).outcome, null);
+    assert.equal((await keep({ last: null, directory: [asesora] })).outcome, null);
+    assert.equal((await keep({ last: 'ana@mali.pe', directory: [asesora], category: 'ca' })).outcome, null);
+    assert.equal((await keep({ last: 'ana@mali.pe', directory: null })).outcome, null);
+  });
+});
+
+describe('channel-apply · enlace de ONE en el primer mensaje', () => {
+  async function arrive(payload: Record<string, unknown>) {
+    let captured: Record<string, unknown> = {};
+    const intake = { ingestCapture: async (input: Record<string, unknown>) => { captured = input; return { created: true, opportunity: { id: 'o1' } }; } };
+    const captacion = { linkCatalog: async () => [
+      { slug: 'sea-ep-rrss', tags: ['rrss'], text_normalized: 'vi la informacion en redes sociales', curso: 'Storytelling', programa: 'EP', sede: 'MALI' },
+    ] };
+    const service = new EducacionChannelApplyService({} as never, intake as never, {} as never, captacion as never);
+    await (service as unknown as { applyWaArrival: (p: Record<string, unknown>, at: Date) => Promise<unknown> })
+      .applyWaArrival({ area: 'educacion', event_key: 'k1', ...payload }, new Date('2026-12-15T12:00:00Z'));
+    return captured;
+  }
+
+  it('un mensaje directo con el enlace pasa a «Enlace MALI ONE» con curso, programa y sede del enlace', async () => {
+    const input = await arrive({ channel: 'organic_wa', first_message_text: 'ref:sea-ep-rrss · Vi la información en redes sociales' });
+    assert.equal(input.interestCourse, 'Storytelling');
+    assert.equal(input.interestSede, 'MALI');
+    assert.deepEqual(
+      (({ channel, source_key, source_label, link_match, course, programa, sede }) => ({ channel, source_key, source_label, link_match, course, programa, sede }))(input.payload as Record<string, unknown>),
+      { channel: 'mali_one_link', source_key: 'sea-ep-rrss', source_label: 'rrss', link_match: 'one', course: 'Storytelling', programa: 'EP', sede: 'MALI' },
+    );
+  });
+
+  it('el curso que ya trae la llegada gana al del enlace; sin enlace no cambia nada', async () => {
+    assert.equal((await arrive({ channel: 'organic_wa', course: 'Cerámica', first_message_text: 'ref:sea-ep-rrss' })).interestCourse, 'Cerámica');
+    const plain = await arrive({ channel: 'organic_wa', first_message_text: 'hola, quiero información' });
+    assert.equal((plain.payload as Record<string, unknown>).channel, 'organic_wa');
+    assert.equal(plain.interestCourse, undefined);
+  });
+});
+
+describe('Prospectia · enlace de ONE en el primer mensaje', () => {
+  const { normalizeWhatsappText } = require('../links/whatsapp-ref.util') as typeof import('../links/whatsapp-ref.util');
+  const { ProspectiaIngestService } = require('./prospectia/prospectia-ingest.service') as typeof import('./prospectia/prospectia-ingest.service');
+  const catalog = [{ slug: 'pros-ca', tags: ['prospectia'], text_normalized: normalizeWhatsappText('Hola, quiero información de cursos CA'), curso: 'Dibujo', programa: null, sede: 'MALI' }];
+  const run = (text: string | null | Error) => {
+    const prospectia = { firstClientMessage: async () => { if (text instanceof Error) throw text; return text; } };
+    const service = new ProspectiaIngestService({} as never, prospectia as never, {} as never, { linkCatalog: async () => catalog } as never);
+    return (service as unknown as { oneLink: (id: number) => Promise<unknown> }).oneLink(7);
+  };
+
+  it('reconoce el enlace por ref o por texto y trae curso y sede', async () => {
+    assert.deepEqual(await run('ref:pros-ca · hola'), {
+      slug: 'pros-ca', tag: 'prospectia', first_message_text: 'ref:pros-ca · hola', curso: 'Dibujo', programa: null, sede: 'MALI',
+    });
+    assert.equal((await run('Hola, quiero información de cursos CA') as { slug: string }).slug, 'pros-ca');
+  });
+
+  it('sin enlace, sin mensaje o Prospectia caído → null', async () => {
+    assert.equal(await run('hola buenas tardes'), null);
+    assert.equal(await run(null), null);
+    assert.equal(await run(new Error('sin API')), null);
+  });
+});
+
+describe('Anura · llamada de alguien nuevo', () => {
+  const { AnuraIngestService } = require('./anura/anura-ingest.service') as typeof import('./anura/anura-ingest.service');
+  async function call(cdr: Record<string, unknown>, advisors: Array<{ id: number; label: string; email: string }>) {
+    const inputs: Array<Record<string, unknown>> = [];
+    const intake = { ingestCapture: async (input: Record<string, unknown>) => { inputs.push(input); return { opportunity: { id: 'o-nuevo' } }; } };
+    const wa = { configured: true, educationAdvisorDirectory: async () => advisors };
+    const service = new AnuraIngestService({} as never, {} as never, wa as never, intake as never);
+    const id = await (service as unknown as { newCallerArrival: (c: unknown, p: string, r: string) => Promise<string | null> })
+      .newCallerArrival(cdr, '51916327806', '178683729');
+    return { id, inputs };
+  }
+  const kelly = { id: 7, label: 'Kelly Huerta', email: 'khuerta@mali.pe' };
+  const atendida = { direction: 'IN', called: '012040000', calling: '916327806', account: { name: 'Kelly-104' }, dialTime: 1796680670541 };
+
+  it('entrante atendida por un asesor de Educación → llegada con ese asesor', async () => {
+    const { id, inputs } = await call(atendida, [kelly]);
+    assert.equal(id, 'o-nuevo');
+    assert.equal(inputs[0].sourceChannel, 'anura');
+    assert.equal(inputs[0].advisorEmail, 'khuerta@mali.pe');
+    assert.equal(inputs[0].sourceLabel, '012040000');
+  });
+
+  it('saliente, o entrante que no atendió un asesor de Educación → no crea nada', async () => {
+    assert.equal((await call({ ...atendida, direction: 'OUT' }, [kelly])).id, null);
+    assert.equal((await call({ ...atendida, account: { name: 'Cola Espera' } }, [kelly])).id, null);
+    assert.equal((await call(atendida, [])).inputs.length, 0);
+  });
+});

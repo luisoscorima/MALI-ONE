@@ -383,6 +383,20 @@ export class ProspectiaClientService {
       ? { from: 'agent', at, email: emailById.get(agentId)! } : null;
   }
 
+  /** Primer mensaje del cliente (desde `since`), para reconocer el enlace de ONE con el que escribió. */
+  async firstClientMessage(conversationId: number, since?: Date | null): Promise<string | null> {
+    const { base, token } = this.stageApi();
+    const page = await this.get<{ payload?: Array<{
+      message_type?: number; private?: boolean; created_at?: number; content?: string | null;
+    }> }>(new URL(`${base}/conversations/${conversationId}/messages`), token);
+    // shortcut: la API trae los ~20 mensajes más recientes; basta en una conversación recién llegada.
+    const from = since ? since.getTime() / 1000 : 0;
+    const first = (page.payload ?? []).filter(message => message.message_type === 0 && !message.private
+      && message.content?.trim() && (message.created_at ?? 0) >= from)
+      .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0))[0];
+    return first?.content?.trim() ?? null;
+  }
+
   async advisorEmailFor(contactId: number): Promise<string | null> {
     const conversation = await this.primaryConversation(contactId);
     const email = conversation?.meta?.assignee?.email?.trim().toLowerCase();

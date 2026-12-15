@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -48,11 +47,6 @@ const historicalReview: Prisma.EducacionOpportunityWhereInput = {
 };
 const registeredTask: Prisma.EducacionOpportunityWhereInput = { nextActionType: { not: null } };
 
-function assertOneWriter(opportunity: { commercialAuthority?: string }) {
-  if (opportunity.commercialAuthority === 'wa') {
-    throw new ConflictException('Este ciclo se gestiona en mali-whatsapp');
-  }
-}
 
 export type QueueBucket = 'pending' | 'active' | 'closed';
 // Pendientes: por contactar, más los no leídos y las observaciones para hoy de cualquier etapa (decisión de Luis).
@@ -133,7 +127,6 @@ export class EducacionCycleService {
       where: { id: input.opportunityId },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    assertOneWriter(opp);
     if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
 
     const now = new Date();
@@ -184,7 +177,6 @@ export class EducacionCycleService {
       where: { id: input.opportunityId },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    assertOneWriter(opp);
     if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
 
     const toEmail = input.advisorEmail.trim().toLowerCase();
@@ -196,7 +188,7 @@ export class EducacionCycleService {
       // Un asesor por lead: los demás ciclos abiertos de la persona pasan al mismo asesor.
       const siblings = await tx.educacionOpportunity.findMany({
         where: {
-          personId: opp.personId, id: { not: opp.id }, closedAt: null, commercialAuthority: 'one',
+          personId: opp.personId, id: { not: opp.id }, closedAt: null,
           NOT: { advisorEmail: { equals: toEmail, mode: 'insensitive' } },
         },
         select: { id: true, advisorEmail: true },
@@ -245,7 +237,7 @@ export class EducacionCycleService {
     const directory = await this.waQueue.advisorDirectory();
     const categoria = input.categoria === 'all' ? null : input.categoria;
     const where: Prisma.EducacionOpportunityWhereInput = {
-      closedAt: null, commercialAuthority: 'one', OR: [{ advisorEmail: null }, { advisorEmail: '' }],
+      closedAt: null, OR: [{ advisorEmail: null }, { advisorEmail: '' }],
       ...(categoria === 'otros' ? { category: { notIn: ['ca', 'ep'] } } : categoria ? { category: categoria } : {}),
     };
     // Antes de repartir, los que ya tienen asesor en mali-whatsapp lo toman (no se le cambia el dueño a un chat).
@@ -324,7 +316,6 @@ export class EducacionCycleService {
       where: { id: input.opportunityId },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    assertOneWriter(opp);
     if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
 
     const now = new Date();
@@ -376,7 +367,6 @@ export class EducacionCycleService {
       where: { id: input.opportunityId },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    assertOneWriter(opp);
 
     if (input.activityId) {
       await this.prisma.educacionCrmActivity.update({
@@ -448,7 +438,6 @@ export class EducacionCycleService {
       where: { id: input.opportunityId },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    assertOneWriter(opp);
 
     await this.prisma.educacionCrmActivity.create({
       data: {
@@ -487,7 +476,6 @@ export class EducacionCycleService {
       where: { id: input.opportunityId },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    assertOneWriter(opp);
     if (opp.closedAt) return opp;
 
     return this.prisma.educacionOpportunity.update({
@@ -519,7 +507,6 @@ export class EducacionCycleService {
       where: { id: input.opportunityId },
     });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    assertOneWriter(opp);
     if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
 
     const agreed = input.nextActionType === 'contacto_acordado';
@@ -646,7 +633,6 @@ export class EducacionCycleService {
     ) ?? 0;
     return {
       id: row.id,
-      commercial_authority: row.commercialAuthority === 'wa' ? 'wa' : 'one',
       stage_slug: stageSlug,
       /** Última observación escrita en la etapa actual. */
       observation: observation ? {
@@ -952,7 +938,6 @@ export class EducacionCycleService {
     const oneItems = rows.map((row) => ({
         id: row.id,
         origin: 'one' as const,
-        commercial_authority: row.commercialAuthority === 'wa' ? 'wa' as const : 'one' as const,
         wa_cycle_id: row.waCycleId,
         wa_contact_id: row.person.waContactId ?? row.waContactId,
         // shortcut: todo usuario con crm_educacion abre cualquier ficha; acotar por rol cuando se defina.

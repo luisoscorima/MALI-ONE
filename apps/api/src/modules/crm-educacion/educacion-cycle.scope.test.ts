@@ -6,7 +6,7 @@ import type { EducacionWaQueueService } from './educacion-wa-queue.service';
 describe('listQueue / getCycleDetail · alcance por rol', () => {
   const oneRow = (id: string, patch: Record<string, unknown> = {}) => ({
     id, advisorEmail: 'asesor@mali.pe', nextActionOwnerEmail: null, nextActionType: null, nextActionAt: null, closedAt: null,
-    commercialAuthority: 'one', stageSlug: 'evaluando', category: 'ca', channel: 'manual', sourceLabel: null,
+    stageSlug: 'evaluando', category: 'ca', channel: 'manual', sourceLabel: null,
     interestCourse: null, interestSede: null, waCycleId: null, waContactId: null, prospectiaConversationId: null,
     paymentReviewPending: false, totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null,
     createdAt: new Date('2026-01-01T12:00:00Z'), updatedAt: new Date('2026-01-01T12:00:00Z'), lastInteractionAt: null,

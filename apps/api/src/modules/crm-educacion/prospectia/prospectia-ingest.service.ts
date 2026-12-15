@@ -16,6 +16,7 @@ import {
 } from './prospectia-mapping';
 import { rememberSignals, resolvePersonBySignals } from '../educacion-person-identity';
 import { EducacionCaptacionService } from '../educacion-captacion.service';
+import { matchWhatsappLink } from '../../links/whatsapp-ref.util';
 
 const CURSOR_ID = 'default';
 const CHANNEL = 'prospectia';
@@ -330,14 +331,17 @@ export class ProspectiaIngestService {
     if (latest && linkedConversation && latest.prospectiaConversationId === linkedConversation) {
       await this.prisma.educacionOpportunity.update({ where: { id: latest.id }, data: { prospectiaConversationId: null } });
     }
+    const link = linkedConversation ? await this.oneLink(linkedConversation, returned ? latest?.closedAt : null) : null;
     const created = await this.prisma.educacionOpportunity.create({
       data: {
         personId: person.personId,
         channel: CHANNEL,
         externalId,
-        commercialAuthority: 'one',
         ...channelData,
+        ...(link ? { payload: { ...(payload as Prisma.JsonObject), link } } : {}),
         ...initialCommercialData,
+        ...(link?.curso && !initialCommercialData.interestCourse ? { interestCourse: link.curso } : {}),
+        ...(link?.sede ? { interestSede: link.sede } : {}),
         prospectiaConversationId: linkedConversation,
         cameWithInbound: hasProspectiaChat,
         lastInteractionAt,
@@ -345,6 +349,24 @@ export class ProspectiaIngestService {
     });
     await this.captacion?.fillOne(created.id).catch(error => this.logger.warn(`Captación: ${error}`));
     return 'created';
+  }
+
+  /** Enlace de ONE con el que la persona escribió a Prospectia (primer mensaje del ciclo). Sin API o sin enlace: null. */
+  private async oneLink(conversationId: number, since?: Date | null) {
+    if (!this.captacion) return null;
+    try {
+      const text = await this.prospectia.firstClientMessage(conversationId, since);
+      const catalog = await this.captacion.linkCatalog();
+      const hit = matchWhatsappLink(text, catalog);
+      const item = hit && !hit.ambiguous ? catalog.find(entry => entry.slug === hit.slug) : undefined;
+      return item ? {
+        slug: item.slug, tag: item.tags[0] ?? item.slug, first_message_text: text,
+        curso: item.curso ?? null, programa: item.programa ?? null, sede: item.sede ?? null,
+      } : null;
+    } catch (error) {
+      this.logger.warn(`Enlace en Prospectia ${conversationId}: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
   }
 
   /** Alta asistida: lookup por teléfono/username y crear oportunidad nativa. */

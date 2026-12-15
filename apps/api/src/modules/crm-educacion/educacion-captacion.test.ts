@@ -35,6 +35,15 @@ describe('captación · Prospectia', () => {
     assert.equal(classifyProspectia(contact({}, '2026-12-02T12:00:00Z'), new Date()).source, 'sin_dato');
   });
 
+  it('escribió con un enlace de ONE → Enlace MALI ONE con la Fuente y Campaña del enlace; el anuncio gana', () => {
+    const links: LinkSourceMap = new Map([['ref:pros-ca', { source: 'impresos', campaign: 'VeraneArte 2027' }]]);
+    const withLink = (attrs: Record<string, unknown>) => ({ ...contact(attrs), link: { slug: 'pros-ca', tag: 'prospectia' } });
+    const c = classifyProspectia(withLink({}), new Date(), links);
+    assert.deepEqual([c.source, c.medium, c.campaign, c.detail], ['impresos', 'enlace_one', 'VeraneArte 2027', 'prospectia']);
+    assert.equal(classifyProspectia(withLink({}), new Date(), new Map()).source, 'sin_dato');
+    assert.equal(classifyProspectia(withLink({ ctwa_source_id: '1' }), new Date(), links).medium, 'boton_whatsapp');
+  });
+
   it('sin fecha del contacto usa la del ciclo', () => {
     assert.equal(classifyProspectia({ contact: {} }, new Date('2026-08-01T00:00:00Z')).source, 'directo');
   });

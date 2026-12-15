@@ -32,7 +32,6 @@ import { EDUCATION_CATEGORY_SCOPES, EDUCATION_WRITE_AREA } from './education-sco
 import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 import { ProspectiaIngestService } from './prospectia/prospectia-ingest.service';
 import { AnuraIngestService } from './anura/anura-ingest.service';
-import { EducacionBandejaService } from './educacion-bandeja.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import {
   EDUCACION_INTERACTION_CHANNELS, EDUCACION_ORIGIN_CHANNELS, EducacionCycleService,
@@ -52,11 +51,6 @@ import {
 } from './educacion-access';
 import { EducacionFamilyService } from './educacion-family.service';
 import { EducacionCaptacionService } from './educacion-captacion.service';
-
-class WaLinkBody {
-  @IsString() @MaxLength(64) opportunity_id!: string;
-  @Type(() => Number) @IsInt() @Min(1) wa_cycle_id!: number;
-}
 
 class ListContactsQuery {
   @IsOptional() @IsIn([...EDUCATION_CATEGORY_SCOPES]) categoria?: string;
@@ -431,7 +425,6 @@ export class CrmEducacionController {
     private readonly crm: CrmEducacionService,
     private readonly activities: EducacionActivityService,
     private readonly sales: EducacionSaleService,
-    private readonly bandeja: EducacionBandejaService,
     private readonly opportunities: EducacionOpportunityService,
     private readonly prospectiaIngest: ProspectiaIngestService,
     private readonly anuraIngest: AnuraIngestService,
@@ -452,6 +445,12 @@ export class CrmEducacionController {
   @Get('captacion/catalog')
   captacionCatalog() {
     return this.captacion.catalog();
+  }
+
+  /** Leads, ventas y monto por Fuente y Campaña en un rango de días. */
+  @Get('captacion/report')
+  captacionReport(@Query('from') from = '', @Query('to') to = '', @Query('category') category?: string) {
+    return this.captacion.report({ from, to, category });
   }
 
   /** Coordinación agrega o edita una fuente (la lista es editable sin cambiar código). */
@@ -500,34 +499,10 @@ export class CrmEducacionController {
     );
   }
 
-  // ─── Vinculación ONE ↔ mali-whatsapp que requiere confirmación (coordinador) ───
-
-  private coordinatorEmail(req: Request) {
-    const user = req.user as EducacionAuthUser;
-    if (!isEducacionCoordinator(user)) throw new ForbiddenException('Solo coordinación revisa vínculos');
-    return educacionActorEmail(user);
-  }
-
   /** Sin roles aún: todo usuario de CRM Educación puede actuar como Caja; queda registrado quién validó. */
   private cajaEmail(req: Request) {
     const user = req.user as EducacionAuthUser;
     return educacionActorEmail(user) || user.email;
-  }
-
-  @Get('wa-links/review')
-  waLinkReview(@Req() req: Request) {
-    this.coordinatorEmail(req);
-    return this.waStageSync.linkReview();
-  }
-
-  @Post('wa-links')
-  confirmWaLink(@Body() body: WaLinkBody, @Req() req: Request) {
-    return this.waStageSync.confirmLink(body.opportunity_id, body.wa_cycle_id, this.coordinatorEmail(req));
-  }
-
-  @Post('wa-links/dismiss')
-  dismissWaLink(@Body() body: WaLinkBody, @Req() req: Request) {
-    return this.waStageSync.dismissLink(body.opportunity_id, body.wa_cycle_id, this.coordinatorEmail(req));
   }
 
   @Get('contacts')
@@ -575,27 +550,6 @@ export class CrmEducacionController {
     return this.crm.managementCatalogs();
   }
 
-  /** Global default; cada oportunidad puede tener commercial_authority propia. */
-  @Get('commercial-authority')
-  commercialAuthority() {
-    const raw = String(process.env.COMMERCIAL_AUTHORITY ?? 'wa').trim().toLowerCase();
-    const authority = raw === 'one' ? 'one' : 'wa';
-    const waChannelsPending = String(process.env.COMMERCIAL_AUTHORITY_WA_SOURCES ?? 'meta,tiktok,wa_inbound')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return {
-      authority,
-      messaging: 'whatsapp',
-      per_opportunity: true,
-      wa_ux: 'stable',
-      wa_channels_pending: waChannelsPending,
-      note: authority === 'wa'
-        ? 'Default WA; Prospectia/manual/widget escriben en ONE. Meta/TikTok/WA inbound al final. Asesor WA no debe notar relocate (facade).'
-        : 'Motor comercial en ONE; WA mensajería + facade UX estable.',
-    };
-  }
-
   /**
    * Catálogo de etapas comerciales destino ONE (acuerdos CRM Educación).
    * Mientras WA escriba etapas, el CRUD operativo de estados sigue espejado vía catalog-educacion → WA.
@@ -603,30 +557,6 @@ export class CrmEducacionController {
   @Get('commercial-stages')
   commercialStages() {
     return commercialStagesCatalog();
-  }
-
-  @Get('bandeja')
-  listBandeja(
-    @Query('categoria') categoria?: string,
-    @Query('q') q?: string,
-    @Query('view') view?: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @Query('includeWa') includeWa?: string,
-  ) {
-    return this.bandeja.list({
-      categoria,
-      q,
-      view,
-      page: page ? Number(page) : undefined,
-      limit: limit ? Number(limit) : undefined,
-      includeWa: includeWa !== 'false',
-    });
-  }
-
-  @Get('bandeja/:id')
-  getBandejaFicha(@Param('id') id: string) {
-    return this.bandeja.getFicha(id);
   }
 
   @Get('opportunities')

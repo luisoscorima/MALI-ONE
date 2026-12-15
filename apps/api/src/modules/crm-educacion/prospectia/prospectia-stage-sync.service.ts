@@ -28,7 +28,7 @@ export class ProspectiaStageSyncService {
         where: {
           nextAttemptAt: { lte: new Date() },
           opportunity: {
-            channel: 'prospectia', commercialAuthority: 'one',
+            channel: 'prospectia',
             prospectiaConversationId: prospectiaOnlyConversationIds() ? { in: prospectiaOnlyConversationIds()! } : { not: null },
             requiresReview: false,
           },
@@ -61,13 +61,13 @@ export class ProspectiaStageSyncService {
       const task = await tx.educacionProspectiaStageSync.findUnique({
         where: { opportunityId },
         include: { opportunity: { select: {
-          channel: true, commercialAuthority: true, stageSlug: true, closeReason: true,
+          channel: true, stageSlug: true, closeReason: true,
           closedAt: true, prospectiaConversationId: true, externalId: true, requiresReview: true, advisorEmail: true,
         } } },
       });
       if (!task || task.nextAttemptAt > new Date()) return;
       const cycle = task.opportunity;
-      if (cycle.channel !== 'prospectia' || cycle.commercialAuthority !== 'one'
+      if (cycle.channel !== 'prospectia'
         || !cycle.prospectiaConversationId || cycle.requiresReview) return;
 
       const current = { opportunityId, revision: task.revision };

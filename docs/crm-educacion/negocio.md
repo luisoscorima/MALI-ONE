@@ -91,20 +91,23 @@ editable en ONE. La Campaña y el Detalle se guardan tal como llegan, sin agrupa
 | ONE | Ficha web (widget) | Web MALI | Formulario | Página |
 | ONE | Registro del asesor | La elige el asesor | Registro del asesor | — |
 | ONE | Importación | Columna del archivo | Importación | Nombre del archivo |
-| Anura | Llamada de alguien nuevo | Directo | Llamada | Número marcado |
+| Anura | Llamada entrante de alguien sin ciclo abierto, atendida por un asesor de Educación (el ciclo queda con ese asesor) | Directo | Llamada | Número marcado |
 
 En Prospectia la Fuente sale de los atributos personalizados, no de las etiquetas. WhatsApp no avisa cuándo un mensaje viene de
 un anuncio de TikTok: por eso esos anuncios deben usar un enlace creado en ONE con Fuente TikTok.
 
 ### Enlaces creados en ONE
 
-- Se crean en el módulo de enlaces. La persona escribe por WhatsApp; **ONE reconoce el enlace** en el texto del primer mensaje.
+- Se crean en el módulo de enlaces. La persona escribe por WhatsApp; **ONE reconoce el enlace** en el texto del primer mensaje
+  (mali-whatsapp ya no lo hace en Educación). El curso, el programa y la sede elegidos en el enlace pasan al ciclo; un curso que
+  ya trae la llegada gana.
 - «Enlace MALI ONE» es el Medio. La Fuente y la Campaña se eligen al crear el enlace; sin elegir quedan «Sin dato».
 - **Un enlace por cada lugar donde se publica.** En un anuncio: Fuente Meta o TikTok y la campaña. En una publicación orgánica:
   Fuente Redes sociales, sin campaña. «Con pauta» = el lead tiene campaña.
 - «redireccionamiento» no es captación: son enlaces que una asesora envía para pasar a la persona a otro número. La conversación
   se une al ciclo abierto que ya tiene; solo si no tiene ninguno se crea uno con Fuente «Sin dato».
-- Los enlaces que apuntan a números de Prospectia también deben reconocerse en el primer mensaje de Prospectia.
+- Los enlaces que apuntan a números de Prospectia se reconocen en el primer mensaje de la conversación de Prospectia al crear el
+  ciclo. El anuncio o formulario de Meta gana al enlace.
 
 Fuente aprobada de las etiquetas existentes (12/12):
 
@@ -171,6 +174,8 @@ Completar ficha para facturación, Otro.
 - Solo ONE asigna asesor. El reparto por turnos está apagado: los ciclos sin asesor esperan en «Para repartir» y el coordinador
   reparte con «Repartir por carga» (al que tiene menos ciclos abiertos) o «Repartir equitativamente», los más antiguos primero.
 - Un lead tiene un solo asesor: asignar un ciclo asigna todos los abiertos de esa persona.
+- Cuando una llegada de WhatsApp crea un ciclo nuevo, ONE le pone el asesor del ciclo más reciente de la persona (primero los
+  abiertos) si ese asesor sigue atendiendo la línea; si no, el ciclo queda en «Para repartir». mali-whatsapp no hereda asesores.
 - Si al conciliar un ciclo ONE y mali-whatsapp tienen asesores distintos, gana quien escribió el último mensaje al lead; sin
   mensajes no se toca. Un lado vacío se completa con el otro.
 - «Tomar lead» en mali-whatsapp sigue activo por ahora: toma ciclos sin asesor y el asesor llega a ONE.
@@ -179,7 +184,7 @@ Completar ficha para facturación, Otro.
 | --- | --- | --- |
 | Asignar o reasignar (con motivo) | Cualquier usuario de CRM Educación (roles apagados); en pantalla solo desde «Cola del equipo» | Solo coordinador |
 | Cambiar etapa | El dueño del ciclo o el coordinador; nadie pone Pago reportado ni Venta exitosa a mano | Igual |
-| Importar plantilla, revisar vínculos | Cualquier usuario de CRM Educación | Solo coordinador |
+| Importar plantilla | Cualquier usuario de CRM Educación | Solo coordinador |
 | Reportar pago, registrar contacto | El dueño del ciclo o quien cubre la tarea | Igual, revisado también en el servidor |
 | Familia y participante | El dueño del ciclo (solo pantalla) | El dueño o el coordinador, revisado en el servidor |
 | «Ver como» y ver ciclos ajenos | Todos | Solo coordinador; cada asesor ve solo los suyos |

@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { LinkType } from '@prisma/client';
+import { LinkType, Prisma } from '@prisma/client';
 import { isBackgroundProcess } from '../../core/process-role';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { normalizeWhatsappText, stripWhatsappRef, type WhatsappLinkCatalogItem } from '../links/whatsapp-ref.util';
@@ -67,7 +67,10 @@ export class EducacionCaptacionService {
     const rows = await this.prisma.shortLink.findMany({
       where: { type: LinkType.WHATSAPP },
       orderBy: { slug: 'asc' },
-      select: { slug: true, tags: true, targetUrl: true, leadSourceSlug: true, leadCampaign: true },
+      select: {
+        slug: true, tags: true, targetUrl: true, leadSourceSlug: true, leadCampaign: true,
+        catalogCurso: { select: { nombre: true } }, catalogPrograma: { select: { nombre: true } }, catalogSede: { select: { nombre: true } },
+      },
     });
     const map: LinkSourceMap = new Map();
     const catalog: WhatsappLinkCatalogItem[] = [];
@@ -76,7 +79,10 @@ export class EducacionCaptacionService {
       // Varios enlaces comparten etiqueta: gana el que tiene Fuente elegida.
       if (!map.get(key)?.source) map.set(key, { source: row.leadSourceSlug, campaign: row.leadCampaign });
       map.set(`ref:${row.slug.toLowerCase()}`, { source: row.leadSourceSlug, campaign: row.leadCampaign });
-      catalog.push({ slug: row.slug, tags: row.tags, text_normalized: normalizeWhatsappText(stripWhatsappRef(prefilledText(row.targetUrl))) });
+      catalog.push({
+        slug: row.slug, tags: row.tags, text_normalized: normalizeWhatsappText(stripWhatsappRef(prefilledText(row.targetUrl))),
+        curso: row.catalogCurso?.nombre ?? null, programa: row.catalogPrograma?.nombre ?? null, sede: row.catalogSede?.nombre ?? null,
+      });
     }
     this.links = { at: Date.now(), map, catalog };
     return this.links;
@@ -99,6 +105,36 @@ export class EducacionCaptacionService {
       sources: sources.map(s => ({ slug: s.slug, label: s.label, active: s.active, sort_order: s.sortOrder })),
       mediums: Object.entries(CAPTACION_MEDIUMS).map(([slug, label]) => ({ slug, label })),
       systems: Object.entries(CAPTACION_SYSTEMS).map(([slug, label]) => ({ slug, label })),
+    };
+  }
+
+  /**
+   * Leads, ventas y monto por Fuente y Campaña, de los ciclos cuya captación cae entre `from` y `to` (días de Lima, inclusive).
+   * Venta = ciclo con al menos una venta no anulada; monto = lo acordado en esas ventas.
+   */
+  async report(input: { from: string; to: string; category?: string }) {
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    if (!day.test(input.from) || !day.test(input.to)) throw new BadRequestException('Fechas en formato AAAA-MM-DD');
+    const from = new Date(`${input.from}T00:00:00-05:00`);
+    const to = new Date(new Date(`${input.to}T00:00:00-05:00`).getTime() + 86_400_000);
+    const category = ['ca', 'ep', 'general'].includes(input.category ?? '') ? Prisma.sql`and o.category = ${input.category}` : Prisma.empty;
+    const rows = await this.prisma.$queryRaw<Array<{ source: string | null; label: string | null; campaign: string | null; leads: bigint; sales: bigint; amount: Prisma.Decimal | null }>>`
+      select o."captureSourceSlug" as source, ls.label, nullif(trim(o."captureCampaign"), '') as campaign,
+        count(distinct o.id) as leads, count(distinct case when s.id is not null then o.id end) as sales, sum(s."amountAgreed") as amount
+      from "EducacionOpportunity" o
+      left join "EducacionLeadSource" ls on ls.slug = o."captureSourceSlug"
+      -- Las ventas antiguas solo guardan el ciclo de mali-whatsapp.
+      left join "EducacionSale" s on s.status <> 'cancelled'
+        and (s."opportunityId" = o.id or (s."opportunityId" is null and s."waCycleId" = o."waCycleId"))
+      where o."captureAt" >= ${from} and o."captureAt" < ${to} ${category}
+      group by 1, 2, 3
+      order by 4 desc, 1, 3`;
+    return {
+      from: input.from, to: input.to,
+      rows: rows.map(row => ({
+        source: row.source ?? 'sin_dato', source_label: row.label ?? row.source ?? 'Sin dato', campaign: row.campaign,
+        leads: Number(row.leads), sales: Number(row.sales), amount: Number(row.amount ?? 0),
+      })),
     };
   }
 

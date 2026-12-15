@@ -1104,11 +1104,6 @@ export const api = {
     request<{ observed: boolean }>('/api/crm-educacion/payments/observe', {
       method: 'POST', body: JSON.stringify(body),
     }),
-  getCrmEducationCommercialAuthority: () =>
-    request<{
-      authority: 'wa' | 'one'; messaging: string; note: string;
-      per_opportunity?: boolean; wa_ux?: string; wa_channels_pending?: string[];
-    }>('/api/crm-educacion/commercial-authority'),
   getCrmEducationCommercialStages: () =>
     request<{
       source: string; mirror_while_wa_writes: boolean;
@@ -1116,55 +1111,6 @@ export const api = {
       next_action_note: string;
       note?: string;
     }>('/api/crm-educacion/commercial-stages'),
-  listCrmEducationBandeja: (params?: {
-    categoria?: string; q?: string; view?: string; page?: number; limit?: number; includeWa?: boolean;
-  }) => {
-    const qs = new URLSearchParams();
-    if (params?.categoria) qs.set('categoria', params.categoria);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.view) qs.set('view', params.view);
-    if (params?.page) qs.set('page', String(params.page));
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.includeWa === false) qs.set('includeWa', 'false');
-    return request<{
-      items: Array<{
-        id: string; origin: 'one' | 'wa'; commercial_authority: 'one' | 'wa';
-        channel: string; category: string; stage_slug: string;
-        advisor_email: string | null; assigned_user_label: string | null;
-        source_label: string | null; from_meta: boolean;
-        prospectia_inbox: string | null; has_prospectia_chat: boolean | null;
-        linked_wa: boolean; prospectia_status: string | null; interest_course: string | null;
-        wa_cycle_id: number | null; opportunity_id: string | null;
-        first_seen_at: string; last_interaction_at: string | null; closed_at: string | null;
-        payment_link: string | null; last_call_at: string | null; last_call_result: string | null;
-        contacts: { name: string | null; last_name: string | null; phone: string | null; email: string | null };
-        badges: string[];
-      }>;
-      total: number; page: number; limit: number; pages: number; note?: string;
-    }>(`/api/crm-educacion/bandeja?${qs}`);
-  },
-  getCrmEducationBandejaFicha: (id: string) =>
-    request<{
-      found: boolean;
-      origin?: 'one' | 'wa';
-      commercial_authority?: 'one' | 'wa';
-      wa_cycle_id?: number | null;
-      opportunity?: Record<string, unknown> | null;
-      timeline?: Array<{
-        id: string; channel: string; direction: string; result: string;
-        occurred_at: string; notes: string | null; external_system: string | null;
-        external_ref: string | null; payload?: unknown;
-      }>;
-      sale?: unknown;
-      deep_links?: {
-        wa_cycle_id: number | null;
-        wa_chat_hint?: string | null;
-        prospectia: string | null;
-        prospectia_hint?: string | null;
-      };
-      note?: string;
-      venta_ready?: boolean;
-    }>(`/api/crm-educacion/bandeja/${encodeURIComponent(id)}`),
   patchCrmEducationOpportunity: (id: string, body: {
     stage_slug?: string; note?: string; advisor_email?: string | null;
     interest_course?: string | null; close?: boolean; observation?: string;
@@ -1173,14 +1119,6 @@ export const api = {
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
-  listCrmEducationWaLinkReview: () => request<Array<{
-    reason: 'correo' | 'telefono_varios' | 'username_varios';
-    one: WaLinkSide & { id: string }; wa: WaLinkSide & { id: number };
-  }>>('/api/crm-educacion/wa-links/review'),
-  confirmCrmEducationWaLink: (body: { opportunity_id: string; wa_cycle_id: number }) =>
-    request('/api/crm-educacion/wa-links', { method: 'POST', body: JSON.stringify(body) }),
-  dismissCrmEducationWaLink: (body: { opportunity_id: string; wa_cycle_id: number }) =>
-    request('/api/crm-educacion/wa-links/dismiss', { method: 'POST', body: JSON.stringify(body) }),
   listCrmEducationQueue: (params?: {
     categoria?: string; page?: number; limit?: number;
     view?: 'unassigned' | 'all_open' | 'all_cycles' | 'closed' | 'overdue' | 'to_reassign' | 'my_pending' | 'my_cycles' | 'portfolio';
@@ -1221,7 +1159,7 @@ export const api = {
     return request<{
       items: Array<{
         id: string; wa_contact_id?: number | null; can_open: boolean; stage_slug: string; category: string; channel: string;
-        origin: 'one' | 'wa'; commercial_authority: 'one' | 'wa'; wa_cycle_id: number | null;
+        origin: 'one' | 'wa'; wa_cycle_id: number | null;
         source_label: string | null; interest_course: string | null;
         interest_sede: string | null; advisor_email?: string | null;
         next_action_type: string | null; next_action_at: string | null;
@@ -1246,6 +1184,8 @@ export const api = {
   },
   getCrmEducationQueueFilterOptions: () =>
     request<{ courses: string[]; sedes: string[]; campaigns?: string[] }>('/api/crm-educacion/queue/filter-options'),
+  getCrmCaptacionReport: (params: { from: string; to: string; category?: string }) => request<CrmCaptacionReport>(
+    `/api/crm-educacion/captacion/report?${new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => Boolean(entry[1])))}`),
   getCrmCaptacionCatalog: () => request<{
     sources: Array<{ slug: string; label: string; active: boolean }>;
     mediums: Array<{ slug: string; label: string }>;
@@ -1279,7 +1219,6 @@ export const api = {
       conversations?: Array<{ id: string; channel: string; system: string; external_id: string; date: string }>;
       stage_history?: Array<{ id: string; date: string; previous: string; next: string; actor: string; actor_name?: string | null; system?: string; note: string | null }>;
       id: string;
-      commercial_authority: 'one' | 'wa';
       wa_cycle_id: number | null;
       stage_slug: string; closed_at: string | null; close_reason: string | null;
       channel?: string;
@@ -3058,4 +2997,9 @@ export const api = {
 /** Captación de un ciclo en CRM Educación: primera llegada. */
 export type CrmCaptacion = {
   source: string; medium: string | null; campaign: string | null; detail: string | null; system: string | null; at: string | null;
+};
+
+export type CrmCaptacionReport = {
+  from: string; to: string;
+  rows: Array<{ source: string; source_label: string; campaign: string | null; leads: number; sales: number; amount: number }>;
 };
