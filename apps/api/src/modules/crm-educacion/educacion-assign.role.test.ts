@@ -4,14 +4,17 @@ import { ForbiddenException } from '@nestjs/common';
 import { EducacionCycleService } from './educacion-cycle.service';
 
 function makeService(
-  opp: { id: string; advisorEmail: string | null; closedAt: Date | null; category?: string },
+  opp: { id: string; advisorEmail: string | null; closedAt: Date | null; category?: string; waCycleId?: number },
   siblings: Array<{ id: string; advisorEmail: string | null; category?: string }> = [],
   directory: unknown[] = [{ email: 'nuevo@mali.pe', role: 'asesor_comercial', all_programs: true }],
 ) {
   const ownershipCreates: unknown[] = [];
   const updates: unknown[] = [];
   const prisma = {
-    educacionOpportunity: { findUnique: async () => opp },
+    educacionOpportunity: {
+      findUnique: async () => opp,
+      findFirst: async () => opp,
+    },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
       $executeRaw: async () => 1,
       educacionOpportunity: {
@@ -98,5 +101,52 @@ describe('assignFromQueue · rol real', () => {
     assert.deepEqual(await assign([{ email: 'ana@mali.pe', role: 'asesor_comercial', programs: ['ca', 'ep'] }]), ['opp-ca']);
     await assert.rejects(assign([{ email: 'ana@mali.pe', role: 'asesor_comercial', programs: ['ep'] }]), /habilitado/);
     await assert.rejects(assign([]), /habilitado/);
+  });
+});
+
+describe('assignByWaCycleId · puente chat WA', () => {
+  it('asigna por waCycleId y escribe en ONE', async () => {
+    const { service, ownershipCreates } = makeService({
+      id: 'opp-wa', advisorEmail: null, closedAt: null, waCycleId: 42,
+    });
+    const row = await service.assignByWaCycleId({
+      waCycleId: 42,
+      advisorEmail: 'nuevo@mali.pe',
+      actorEmail: 'coord@mali.pe',
+    });
+    assert.equal((row as { advisorEmail?: string }).advisorEmail, 'nuevo@mali.pe');
+    assert.equal(ownershipCreates.length, 1);
+  });
+
+  it('claimOnly rechaza si ONE ya tiene titular', async () => {
+    const { service } = makeService({
+      id: 'opp-wa', advisorEmail: 'titular@mali.pe', closedAt: null, waCycleId: 7,
+    });
+    await assert.rejects(
+      () => service.assignByWaCycleId({
+        waCycleId: 7,
+        advisorEmail: 'asesor@mali.pe',
+        actorEmail: 'asesor@mali.pe',
+        claimOnly: true,
+      }),
+      (err: unknown) => err instanceof ForbiddenException,
+    );
+  });
+
+  it('sin oportunidad en ONE → NotFound', async () => {
+    const prisma = {
+      educacionOpportunity: { findFirst: async () => null, findUnique: async () => null },
+      $transaction: async () => null,
+    };
+    const service = new EducacionCycleService(
+      prisma as never,
+      { advisorDirectory: async () => [] } as never,
+    );
+    await assert.rejects(
+      () => service.assignByWaCycleId({
+        waCycleId: 99, advisorEmail: 'a@mali.pe', actorEmail: 'c@mali.pe',
+      }),
+      /no encontrado/i,
+    );
   });
 });

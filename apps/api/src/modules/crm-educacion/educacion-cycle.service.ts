@@ -10,13 +10,15 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { EducacionShiftService, toReassignWhere } from './educacion-shift.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
-import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
+import { MAX_TOUCHES, recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { missingSaleData } from './educacion-sale-data';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import type { Captacion } from './educacion-captacion';
 import { assignGroup, advisorsForCategory, pickLeastLoaded, lockProgram, programOwner } from './educacion-advisor';
 import {
   EDUCACION_LEGACY_STAGE_MAP,
+  INACTIVITY_DAYS,
+  INACTIVITY_DEFAULT_DAYS,
   limaDayKey,
   normalizeEducacionStage,
   type EducacionCloseReason,
@@ -114,6 +116,7 @@ export class EducacionCycleService {
    * Conversación efectiva → Evaluando (si aún estaba en una etapa inicial).
    */
   async registerFirstContact(input: {
+    requireOwner?: boolean;
     opportunityId: string;
     outcome: 'no_exchange' | 'conversation';
     channel?: 'call' | 'whatsapp' | 'other' | 'whatsapp_corporativo' | 'presencial' | 'correo';
@@ -152,7 +155,7 @@ export class EducacionCycleService {
       });
       // Por contactar → Contactado. Con conversación, el cliente respondió: se reinician los toques.
       await recordTouch(tx, {
-        opportunityId: opp.id, channel, platform: input.technicalResult ? 'anura' : 'manual', at: now,
+        requireOwner: input.requireOwner, opportunityId: opp.id, channel, platform: input.technicalResult ? 'anura' : 'manual', at: now,
         actorEmail: input.actorEmail, notes: input.notes?.trim() || null,
       });
       if (input.outcome === 'conversation') await recordReply(tx, opp.id, now);
@@ -193,6 +196,40 @@ export class EducacionCycleService {
       if (!rows.some(row => row.id === opp.id)) throw new BadRequestException('El ciclo ya no está abierto en este programa');
       await assignGroup(tx, rows, toEmail, input.actorEmail, input.reason?.trim() || 'Asignación manual desde cola');
       return tx.educacionOpportunity.findUniqueOrThrow({ where: { id: opp.id }, include: { person: true, beneficiary: true } });
+    });
+  }
+
+  /**
+   * Asignación desde el chat de mali-whatsapp (puente hasta el corte).
+   * WA ya filtró rol/claim; aquí se escribe en ONE y el trigger sincroniza de vuelta.
+   */
+  async assignByWaCycleId(input: {
+    waCycleId: number;
+    advisorEmail: string;
+    actorEmail: string;
+    reason?: string;
+    /** Claim del asesor: solo si el ciclo en ONE aún no tiene titular. */
+    claimOnly?: boolean;
+  }) {
+    const opp = await this.prisma.educacionOpportunity.findFirst({
+      where: { waCycleId: input.waCycleId },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, closedAt: true, advisorEmail: true },
+    });
+    if (!opp) throw new NotFoundException('Ciclo no encontrado en ONE');
+    if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
+    if (input.claimOnly && opp.advisorEmail?.trim()) {
+      throw new ForbiddenException('El ciclo ya tiene asesor en ONE');
+    }
+    return this.assignFromQueue({
+      opportunityId: opp.id,
+      advisorEmail: input.advisorEmail,
+      actorEmail: input.actorEmail,
+      isCoordinator: true,
+      reason: input.reason?.trim()
+        || (input.claimOnly
+          ? 'Claim desde chat mali-whatsapp'
+          : 'Asignación desde chat mali-whatsapp'),
     });
   }
 
@@ -534,7 +571,7 @@ export class EducacionCycleService {
       where: { waCycleId }, orderBy: { createdAt: 'desc' },
       select: {
         id: true, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true, paymentReviewPending: true,
-        nextActionType: true, nextActionAt: true, interestCourse: true, interestSede: true, category: true,
+        nextActionOwnerEmail: true, nextActionType: true, nextActionAt: true, interestCourse: true, interestSede: true, category: true,
         person: { select: { id: true, name: true, lastName: true, documentId: true, email: true, phone: true } },
         beneficiary: { select: { id: true, name: true, lastName: true, documentId: true, email: true, phone: true } },
         captureSourceSlug: true, captureMedium: true, captureCampaign: true, captureDetail: true, captureSystem: true,
@@ -549,6 +586,8 @@ export class EducacionCycleService {
         participant: row.beneficiary ? [row.beneficiary.name, row.beneficiary.lastName].filter(Boolean).join(' ') || 'Participante' : null,
         missing: missingSaleData(row.person, row.beneficiary),
       },
+      cover_email: !row.closedAt && row.advisorEmail && row.nextActionOwnerEmail?.toLowerCase() !== row.advisorEmail.toLowerCase()
+        ? row.nextActionOwnerEmail : null,
       opportunity_id: row.id, category: row.category, stage_slug: normalizeEducacionStage(row.stageSlug),
       closed_at: row.closedAt?.toISOString() ?? null, close_reason: row.closeReason,
       advisor_email: row.advisorEmail?.toLowerCase() ?? null, payment_review_pending: row.paymentReviewPending,
@@ -661,12 +700,24 @@ export class EducacionCycleService {
       next_action_owner_email: row.nextActionOwnerEmail,
       payment_reported_at: row.paymentReportedAt?.toISOString() ?? null,
       payment_review_pending: row.paymentReviewPending,
+      payment_incomplete: row.paymentReviewPending && !sale && !row.closedAt,
       payment_modality: row.paymentModality,
       first_installment_amount: row.firstInstallmentAmount
         ? Number(row.firstInstallmentAmount)
         : null,
       total_call_attempts: row.totalCallAttempts,
       total_message_attempts: row.totalMessageAttempts,
+      /** Racha actual de toques (se reinicia al responder el lead). */
+      touch_count: row.totalCallAttempts + row.totalMessageAttempts,
+      touch_limit: MAX_TOUCHES,
+      last_interaction_at: (row.lastInteractionAt ?? row.createdAt)?.toISOString() ?? null,
+      inactivity_side: row.inactivitySide ?? null,
+      inactivity_threshold_days: INACTIVITY_DAYS[row.category] ?? INACTIVITY_DEFAULT_DAYS,
+      inactive_days: (() => {
+        const anchor = row.lastInteractionAt ?? row.createdAt;
+        if (!anchor) return null;
+        return Math.max(0, Math.floor((Date.now() - anchor.getTime()) / (24 * 60 * 60_000)));
+      })(),
       closed_at: row.closedAt?.toISOString() ?? null,
       close_reason: row.closeReason,
       conversation_url: prospectiaUrl ?? whatsappConversationUrl(linkedChat),
@@ -889,6 +940,7 @@ export class EducacionCycleService {
     ] };
     const cajaObserved = { OR: [
       { nextActionType: 'observacion_caja' },
+      { paymentReviewPending: true, sales: { none: {} }, closedAt: null },
       { sales: { some: { paymentReports: { some: { status: 'observed' } } } } },
     ] };
     const reminder = { nextActionType: 'observacion', nextActionAt: { lte: endOfLimaDay(now) } };
@@ -951,7 +1003,7 @@ export class EducacionCycleService {
     const sortField = params.sort === 'created' ? 'createdAt' : 'lastInteractionAt';
     const read = (filter: Prisma.EducacionOpportunityWhereInput, take: number) =>
       this.prisma.educacionOpportunity.findMany({
-        where: filter, include: { person: true, beneficiary: true },
+        where: filter, include: { person: true, beneficiary: true, _count: { select: { sales: true } } },
         orderBy: [{ [sortField]: { sort: desc ? 'desc' : 'asc', nulls: 'last' } }, { id: 'asc' }],
         take,
       });
@@ -998,6 +1050,7 @@ export class EducacionCycleService {
           detail: row.captureDetail, system: row.captureSystem as Captacion['system'],
         } : null, row.captureAt),
         payment_review_pending: row.paymentReviewPending,
+        payment_incomplete: row.paymentReviewPending && !row.closedAt && row._count.sales === 0,
         total_attempts: row.totalCallAttempts + row.totalMessageAttempts,
         created_at: row.createdAt.toISOString(),
         updated_at: row.updatedAt.toISOString(),

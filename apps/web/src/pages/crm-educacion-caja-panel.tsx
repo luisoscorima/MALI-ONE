@@ -6,7 +6,7 @@ import {
   api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPendingPayment, type CrmEducationSaleOptions,
 } from '@/lib/api';
 import {
-  Badge, Button, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Badge, Button, Input, Label, Pagination, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui';
 import { TreasuryStatusBadge } from './treasury-status';
@@ -29,10 +29,69 @@ const same = (a?: string | null, b?: string | null) =>
 const statusLabel = (status?: string) =>
   status === 'corrected' ? 'Corregido' : status === 'confirmed' ? 'Boleteado' : status === 'observed' ? 'Observado' : 'Por boletear';
 
+function billingText(item: CrmEducationPendingPayment) {
+  const student = item.beneficiary ?? item.person;
+  const sold = item.item;
+  return [
+    ['Comprobante', item.receipt_number], ['Participante', fullName(student)], ['Documento', student.document_id],
+    ['Contacto', fullName(item.person)], ['Teléfono', item.person.phone || student.phone],
+    ['Correo', student.email || item.person.email], ['Curso o programa', sold?.label || item.interest_course],
+    ['Horario', sold?.schedule], ['Sede', sold?.sede || item.interest_sede],
+    ['Versión', sold?.version], ['Modalidad', sold?.modality],
+    ['Importe', money(item.report_amount, item.currency)], ['Operación', item.reported_txn_code],
+    ['Medio', item.reported_method && METHOD_LABELS[item.reported_method]], ['Fecha de reporte', when(item.reported_at)],
+  ].filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`).join('\n');
+}
+
+function Reconciliation({ reload }: { reload: number }) {
+  const [page, setPage] = useState(1);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.getCrmEducationReconciliation>>>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setError(false);
+    void api.getCrmEducationReconciliation(page).then(data => {
+      if (!active) return;
+      if (!data.items.length && page > 1) setPage(1);
+      else setResult(data);
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [page, reload]);
+  if (error) return <AlertBanner variant="error">No se pudo comprobar la conciliación. Pulsa Actualizar.</AlertBanner>;
+  if (!result?.total) return null;
+  return <details className="rounded-lg border p-3 text-sm">
+    <summary className="cursor-pointer font-medium">Revisar conciliación ({result.total})</summary>
+    <p className="my-2 text-muted-foreground">Todos los casos, sin filtros. Verifica las referencias antes de registrar o validar un pago.</p>
+    <ul className="divide-y">
+      {result.items.map(item => <li key={item.sale_id || item.opportunity_id} className="py-2">
+        <p className="font-medium">{item.reason}</p>
+        <p className="break-words text-muted-foreground">{[
+          item.code && 'Operación ' + item.code, item.sale_id && 'Venta ' + item.sale_id,
+          item.opportunity_id && 'Ciclo ' + item.opportunity_id, item.wa_cycle_id && 'WA ' + item.wa_cycle_id,
+          item.advisor || 'Sin asesor',
+        ].filter(Boolean).join(' · ')}</p>
+      </li>)}
+    </ul>
+    <Pagination page={page} totalPages={Math.ceil(result.total / result.limit)} onPageChange={setPage} />
+  </details>;
+}
+
 /** Vista Caja: tabs + tabla densa; validar en fila expandida. */
 export function CrmEducacionCajaPanel() {
   const toast = useToast();
   const [tab, setTab] = useState<CajaTab>('pending');
+  const [counts, setCounts] = useState<Record<CajaTab, number>>();
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
+  const [search, setSearch] = useState('');
+  const [q, setQuery] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  useEffect(() => {
+    if (q === search.trim()) return;
+    const timer = setTimeout(() => { setQuery(search.trim()); setPage(1); }, 300);
+    return () => clearTimeout(timer);
+  }, [search, q]);
   const [items, setItems] = useState<CrmEducationPendingPayment[]>();
   const [options, setOptions] = useState<CrmEducationSaleOptions>();
   const [error, setError] = useState<string | null>(null);
@@ -43,9 +102,11 @@ export function CrmEducacionCajaPanel() {
     let cancelled = false;
     setError(null);
     setItems(undefined);
-    void Promise.all([api.listCrmEducationPendingPayments(tab), api.getCrmEducationSaleOptions()])
+    void Promise.all([api.listCrmEducationPendingPayments(tab, { page, limit, q, from, to }), api.getCrmEducationSaleOptions()])
       .then(([data, catalog]) => {
         if (cancelled) return;
+        setCounts(data.counts);
+        setPage(data.page);
         setItems(data.items);
         setOptions(catalog);
         setOpenId(null);
@@ -54,7 +115,7 @@ export function CrmEducacionCajaPanel() {
         if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista de Caja.');
       });
     return () => { cancelled = true; };
-  }, [reload, tab]);
+  }, [reload, tab, page, limit, q, from, to]);
 
   const refresh = () => setReload(value => value + 1);
 
@@ -72,22 +133,35 @@ export function CrmEducacionCajaPanel() {
       <div>
         <h2 id="caja-title" className="text-2xl font-semibold tracking-tight">Caja</h2>
         <p className="text-sm text-muted-foreground">
-          Lista densa por estado. Validar cierra como Venta exitosa; Observar vuelve al asesor. Más reciente arriba.
+          Reportes del más reciente al más antiguo. Las fechas corresponden a la hora de Lima.
         </p>
       </div>
       <Button type="button" variant="outline" onClick={refresh}>Actualizar</Button>
     </div>
 
-    <Tabs value={tab} onValueChange={value => setTab(value as CajaTab)}>
-      <TabsList>
-        <TabsTrigger value="pending">Por boletear</TabsTrigger>
-        <TabsTrigger value="confirmed">Boleteados</TabsTrigger>
-        <TabsTrigger value="observed">Observados</TabsTrigger>
-        <TabsTrigger value="all">Todos</TabsTrigger>
+    <Reconciliation reload={reload} />
+    <div className="flex flex-wrap items-end gap-3">
+      <Label className="grid min-w-52 flex-1 gap-1">Buscar
+        <Input type="search" placeholder="Nombre, DNI o código de operación" value={search} onChange={e => setSearch(e.target.value)} />
+      </Label>
+      <Label className="grid gap-1">Desde
+        <Input type="date" value={from} max={to || undefined} onChange={e => { setFrom(e.target.value); setPage(1); }} />
+      </Label>
+      <Label className="grid gap-1">Hasta
+        <Input type="date" value={to} min={from || undefined} onChange={e => { setTo(e.target.value); setPage(1); }} />
+      </Label>
+      <Button variant="ghost" onClick={() => { setSearch(''); setQuery(''); setFrom(''); setTo(''); setPage(1); }}>Limpiar filtros</Button>
+    </div>
+    <Tabs value={tab} onValueChange={value => { setTab(value as CajaTab); setPage(1); }}>
+      <TabsList className="h-auto flex-wrap">
+        <TabsTrigger value="pending">Por boletear ({counts?.pending ?? "…"})</TabsTrigger>
+        <TabsTrigger value="confirmed">Boleteados ({counts?.confirmed ?? "…"})</TabsTrigger>
+        <TabsTrigger value="observed">Observados ({counts?.observed ?? "…"})</TabsTrigger>
+        <TabsTrigger value="all">Todos ({counts?.all ?? "…"})</TabsTrigger>
       </TabsList>
       <TabsContent value={tab} className="mt-3 space-y-2">
         {error ? <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={refresh}>Reintentar</Button></AlertBanner>
-          : !items || !options ? <TableShellSkeleton rows={6} cols={7} density="compact" />
+          : !items || !options ? <TableShellSkeleton rows={6} cols={9} density="compact" />
             : !items.length ? <EmptyState title="Sin reportes" description="No hay pagos en este filtro." />
               : <div className="overflow-x-auto rounded-md border">
                 <table className="w-full min-w-[720px] text-left text-sm">
@@ -100,7 +174,8 @@ export function CrmEducacionCajaPanel() {
                       <th className="px-2 py-1.5 font-medium">Importe</th>
                       <th className="px-2 py-1.5 font-medium">Código</th>
                       <th className="px-2 py-1.5 font-medium">Estado</th>
-                      <th className="px-2 py-1.5 font-medium">Cuando</th>
+                      <th className="px-2 py-1.5 font-medium">Fecha</th>
+                      <th className="px-2 py-1.5 font-medium">Facturación</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -129,9 +204,15 @@ export function CrmEducacionCajaPanel() {
                           </td>
                           <td className="px-2 py-1.5"><Badge variant="secondary">{statusLabel(item.report_status)}</Badge></td>
                           <td className="px-2 py-1.5 text-xs text-muted-foreground whitespace-nowrap">{when(item.reported_at)}</td>
+                          <td className="px-2 py-1.5">
+                            <Button size="sm" variant="outline" onClick={event => {
+                              event.stopPropagation();
+                              void copy('Datos de facturación', billingText(item));
+                            }}><Copy aria-hidden="true" /> Copiar datos</Button>
+                          </td>
                         </tr>
                         {open && <tr className="border-b bg-muted/20">
-                          <td colSpan={8} className="p-3" onClick={event => event.stopPropagation()}>
+                          <td colSpan={9} className="p-3" onClick={event => event.stopPropagation()}>
                             {(item.report_status ?? 'pending') === 'pending' && options
                               ? <PendingDetail item={item} options={options} onDone={refresh} />
                               : <ReadOnlyDetail item={item} />}
@@ -142,6 +223,10 @@ export function CrmEducacionCajaPanel() {
                   </tbody>
                 </table>
               </div>}
+        {items && counts && <Pagination page={page} pageSize={limit}
+          onPageSizeChange={size => { setLimit(size); setPage(1); }}
+          summary={counts[tab] ? `${(page - 1) * limit + 1}–${Math.min(page * limit, counts[tab])} de ${counts[tab]}` : 'Sin reportes'}
+          totalPages={Math.ceil(counts[tab] / limit)} onPageChange={setPage} />}
       </TabsContent>
     </Tabs>
   </section>;
@@ -164,6 +249,7 @@ function ReadOnlyDetail({ item }: { item: CrmEducationPendingPayment }) {
     <p>Participante: {fullName(item.beneficiary ?? item.person)}
       {(item.beneficiary ?? item.person).document_id ? ` · ${(item.beneficiary ?? item.person).document_id}` : ''}
       {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''}</p>
+    {item.receipt_number && <p>Comprobante emitido <strong>{item.receipt_number}</strong></p>}
     {item.observed_note && <p className="text-muted-foreground">Observación: {item.observed_note}</p>}
     <Proof key={item.report_id} item={item} />
     <p className="text-muted-foreground">Acordado {money(item.amount_agreed, item.currency)} · Validado {money(item.amount_applied, item.currency)} · Saldo {money(item.balance, item.currency)}</p>

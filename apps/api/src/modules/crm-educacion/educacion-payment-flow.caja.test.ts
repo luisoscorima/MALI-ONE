@@ -7,83 +7,12 @@ const person = {
 };
 
 describe('listCaja · compatibilidad legacy', () => {
-  it('materializa reporte pending si paymentReviewPending no tiene EducacionPaymentReport', async () => {
-    const creates: Array<{ data: Record<string, unknown> }> = [];
-    const sale = {
-      id: 'sale-1',
-      opportunityId: 'opp-1',
-      amountAgreed: 500,
-      reportedTxnCode: 'TX-LEGACY',
-      reportedMethod: null,
-      notes: null,
-      advisorEmail: 'asesor@mali.pe',
-      createdAt: new Date('2026-12-01T10:00:00Z'),
-      updatedAt: new Date('2026-12-10T10:00:00Z'),
-      applications: [],
-      items: [{ catalogRef: 'curso:1', label: 'Dibujo', version: null, modality: null, schedule: 'Sáb', sede: 'Barranco' }],
-      allocations: [],
-      opportunity: {
-        id: 'opp-1',
-        stageSlug: 'pago_reportado',
-        closedAt: null,
-        category: 'cursos',
-        interestCourse: 'Dibujo',
-        interestSede: 'Barranco',
-        advisorEmail: 'asesor@mali.pe',
-        person,
-        beneficiary: null,
-      },
-    };
-    const reports: Array<Record<string, unknown>> = [];
-    const prisma = {
-      educacionOpportunity: {
-        findMany: async () => [{
-          id: 'opp-1',
-          waCycleId: 77,
-          advisorEmail: 'asesor@mali.pe',
-          paymentReportedAt: new Date('2026-12-10T10:00:00Z'),
-          sales: [sale],
-        }],
-        findUnique: async () => null,
-      },
-      educacionPaymentReport: {
-        findMany: async (q: { where?: { opportunityId?: { in: string[] }; status?: string } }) => {
-          if (q.where?.opportunityId?.in && q.where.status === 'pending') {
-            return reports.filter(r => r.status === 'pending').map(r => ({ opportunityId: r.opportunityId }));
-          }
-          const filtered = q.where?.status ? reports.filter(r => r.status === q.where!.status) : reports;
-          return filtered.map(r => ({
-            ...r,
-            sale: { ...sale, opportunity: sale.opportunity },
-          }));
-        },
-        create: async (q: { data: Record<string, unknown> }) => {
-          creates.push(q);
-          reports.push({ ...q.data, createdAt: q.data.createdAt ?? new Date() });
-          return q.data;
-        },
-      },
-      educacionSale: { findFirst: async () => null, update: async () => ({}) },
-      educacionPaymentApplication: { groupBy: async () => [] },
-      treasuryPayment: { findMany: async () => [] },
-      niubizPayCashPayment: { findMany: async () => [] },
-      mercadoPagoPayment: { findMany: async () => [] },
-    };
-
-    const service = new EducacionPaymentFlowService(prisma as never);
-    const pending = await service.listCaja('pending');
-    assert.equal(creates.length, 1);
-    assert.equal(creates[0].data.reportedTxnCode, 'TX-LEGACY');
-    assert.equal(creates[0].data.status, 'pending');
-    assert.equal(pending.items.length, 1);
-    assert.equal(pending.items[0].reported_txn_code, 'TX-LEGACY');
-    assert.equal(pending.items[0].report_status, 'pending');
-
-    const all = await service.listCaja('all');
-    assert.equal(all.items.length, 1);
-
-    const confirmed = await service.listCaja('confirmed');
-    assert.equal(confirmed.items.length, 0);
+  it('leer Caja no crea ventas ni reportes a partir de una marca de revisión', async () => {
+    const service = new EducacionPaymentFlowService({
+      educacionPaymentReport: { groupBy: async () => [], findMany: async () => [] },
+    } as never);
+    assert.deepEqual((await service.listCaja('pending')).items, []);
+    assert.equal((await service.listCaja('all')).total, 0);
   });
 
   it('no duplica si ya hay pending report y resuelve oportunidad huérfana en la venta', async () => {
@@ -136,6 +65,7 @@ describe('listCaja · compatibilidad legacy', () => {
         },
       },
       educacionPaymentReport: {
+        groupBy: async () => [],
         findMany: async (q: { where?: { opportunityId?: { in: string[] }; status?: string } }) => {
           if (q.where?.opportunityId?.in && q.where.status === 'pending') {
             return [{ opportunityId: 'opp-2' }];
@@ -183,6 +113,7 @@ describe('listCaja · compatibilidad legacy', () => {
     const prisma = {
       educacionOpportunity: { findMany: async () => [] },
       educacionPaymentReport: {
+        groupBy: async () => [],
         findMany: async (q: { where?: { status?: string } }) => {
           if (!q.where?.status) return rows;
           return rows.filter(r => r.status === q.where!.status);

@@ -67,7 +67,9 @@ export class EducacionFamilyService {
       });
       if (!opp) throw new NotFoundException('Ciclo no encontrado');
       if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado: su participante ya no se cambia');
-      if (opp.paymentReviewPending) throw new BadRequestException('Caja está revisando el pago. No se puede cambiar de participante.');
+      if (opp.paymentReviewPending && (opp.sales.length || (opp.waCycleId && await tx.educacionSale.findUnique({
+        where: { waCycleId: opp.waCycleId }, select: { id: true },
+      })))) throw new BadRequestException('Caja está revisando el pago. No se puede cambiar de participante.');
       if (opp.sales.some((sale) => sale.applications.length)) {
         throw new BadRequestException('Caja ya validó un pago de este ciclo: su participante ya no se cambia');
       }

@@ -1,3 +1,4 @@
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { limaDayKey, normalizeEducacionStage } from './educacion-stages';
@@ -18,6 +19,17 @@ const STAGE_SOURCE: Record<TouchChannel, string> = {
 
 type Tx = Prisma.TransactionClient;
 
+export function canTouchCycle(
+  cycle: { advisorEmail: string | null; nextActionOwnerEmail: string | null },
+  actor: string, absent: Set<string>,
+) {
+  const owner = cycle.advisorEmail?.trim().toLowerCase();
+  const email = actor.trim().toLowerCase();
+  return Boolean(owner && email && (owner === email || (
+    cycle.nextActionOwnerEmail?.trim().toLowerCase() === email && absent.has(owner) && !absent.has(email)
+  )));
+}
+
 /**
  * Intento de contacto de nuestro lado. Siempre queda en el historial; suma toque si es el primero
  * del canal en el día. Desde Por contactar pasa a Contactado (con o sin respuesta).
@@ -28,6 +40,7 @@ export async function recordTouch(tx: Tx, input: {
   channel: TouchChannel;
   /** Para llamadas: anura | manual. Para mensajes se usa el canal. */
   platform?: string;
+  requireOwner?: boolean;
   at?: Date;
   actorEmail?: string | null;
   externalRef?: string | null;
@@ -35,16 +48,31 @@ export async function recordTouch(tx: Tx, input: {
 }) {
   const at = input.at ?? new Date();
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261211::integer, hashtext(${input.opportunityId}))`;
+  if (input.requireOwner) {
+    await tx.$queryRaw`SELECT id FROM "EducacionOpportunity" WHERE id = ${input.opportunityId} FOR UPDATE`;
+  }
   const opp = await tx.educacionOpportunity.findUnique({
     where: { id: input.opportunityId },
     select: {
+      advisorEmail: true, nextActionOwnerEmail: true,
       id: true, closedAt: true, stageSlug: true, lastInteractionAt: true,
       totalCallAttempts: true, totalMessageAttempts: true, eighthAttemptAt: true,
     },
   });
-  if (!opp || opp.closedAt) return { recorded: false as const, reason: 'cerrado_o_inexistente' };
+  if (!opp || opp.closedAt) {
+    if (input.requireOwner) throw new ConflictException('Este ciclo ya no está abierto. Vuelve a buscar el lead.');
+    return { recorded: false as const, reason: 'cerrado_o_inexistente' };
+  }
 
   const dayKey = limaDayKey(at);
+  if (input.requireOwner) {
+    const absent = await tx.educacionAdvisorAvailability.findMany({
+      where: { dayKey, available: false }, select: { advisorEmail: true },
+    });
+    if (!canTouchCycle(opp, input.actorEmail ?? '', new Set(absent.map(r => r.advisorEmail.toLowerCase())))) {
+      throw new ForbiddenException('Solo el titular o su cobertura vigente puede registrar este toque.');
+    }
+  }
   const kind = input.channel === 'llamada' ? 'call' : 'messaging';
   const platform = kind === 'call' ? input.platform ?? 'manual' : input.channel;
   // countsTowardLimit = cuenta en la racha actual; una respuesta del cliente lo apaga (recordReply).

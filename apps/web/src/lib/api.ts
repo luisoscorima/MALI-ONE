@@ -468,6 +468,7 @@ export type CrmEducationSaleOptions = {
 
 /** Un reporte de pago de Caja (varios por ciclo). */
 export type CrmEducationPendingPayment = {
+  receipt_number?: string | null;
   report_id: string; report_status?: 'pending' | 'confirmed' | 'observed' | string;
   opportunity_id: string; sale_id: string | null; reported_at: string | null; stage_slug: string; closed: boolean;
   category: string; interest_course: string | null; interest_sede: string | null; advisor_email: string | null;
@@ -1083,10 +1084,17 @@ export const api = {
   }) => request<CrmEducationReportedPayment>('/api/crm-educacion/payments/associate', {
     method: 'POST', body: JSON.stringify(body),
   }),
-  listCrmEducationPendingPayments: (status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending') =>
-    request<{ items: CrmEducationPendingPayment[] }>(
-      `/api/crm-educacion/payments/pending?status=${encodeURIComponent(status)}`,
-    ),
+  getCrmEducationReconciliation: (page: number) => request<{
+    total: number; limit: number; items: Array<{
+      reason: string; sale_id: string | null; opportunity_id: string | null;
+      wa_cycle_id: number | null; code: string | null; advisor: string | null;
+    }>;
+  }>(`/api/crm-educacion/payments/reconciliation?page=${page}`),
+  listCrmEducationPendingPayments: (status: 'pending' | 'confirmed' | 'observed' | 'all', filters: {
+    page: number; limit: number; q: string; from: string; to: string;
+  }) => request<{ items: CrmEducationPendingPayment[]; counts: Record<typeof status, number>; page: number; total: number }>(
+    `/api/crm-educacion/payments/pending?${new URLSearchParams({ status, ...filters, page: String(filters.page), limit: String(filters.limit) })}`,
+  ),
   confirmCrmEducationPayment: (body: {
     sale_id: string; report_id?: string;
     provider: CrmEducationPendingPayment['candidates'][number]['provider'] | 'sin_operacion';
@@ -1195,7 +1203,7 @@ export const api = {
         interest_sede: string | null; advisor_email?: string | null;
         next_action_type: string | null; next_action_at: string | null;
         closed_at: string | null; close_reason: string | null; requires_review_for_action: boolean;
-        payment_review_pending?: boolean; total_attempts?: number;
+        payment_incomplete?: boolean; payment_review_pending?: boolean; total_attempts?: number;
         created_at: string;
         /** Último mensaje o gestión de cualquiera de los dos lados. */
         last_contact_at?: string | null;
@@ -1224,7 +1232,7 @@ export const api = {
   }>('/api/crm-educacion/captacion/catalog'),
   lookupCrmEducationLead: (phone: string) => request<{
     person: { id: string; name: string | null; last_name: string | null; phone: string | null } | null;
-    cycles: Array<{ id: string; course: string | null; sede: string | null; category: string; stage_slug: string; advisor_email: string | null }>;
+    cycles: Array<{ id: string; can_touch: boolean; course: string | null; sede: string | null; category: string; stage_slug: string; advisor_email: string | null }>;
   }>(`/api/crm-educacion/leads/lookup?${new URLSearchParams({ phone })}`),
   addCrmEducationLead: (body: {
     phone: string; name?: string; last_name?: string; email?: string; category: 'ca' | 'ep' | 'general';
@@ -1260,8 +1268,22 @@ export const api = {
       next_action_type: string | null; next_action_at: string | null;
       person: CrmEducationSalePerson;
       beneficiary: CrmEducationSalePerson | null;
+      payment_incomplete?: boolean;
       missing_fields?: string[];
       interest_course: string | null; interest_sede: string | null;
+      /** Última interacción (nuestro lado o del lead); si no hay, created_at. */
+      last_interaction_at?: string | null;
+      /** Quién movió la última interacción: team → Asesor, lead → Lead, caja → Caja. */
+      inactivity_side?: 'team' | 'lead' | 'caja' | string | null;
+      /** Días desde last_interaction_at (o created_at). */
+      inactive_days?: number | null;
+      /** Umbral de cierre por Inactividad: 30 CA/otros, 60 EP. */
+      inactivity_threshold_days?: number;
+      /** Racha de toques sin respuesta (máx. touch_limit → Sin respuesta). */
+      touch_count?: number;
+      touch_limit?: number;
+      total_call_attempts?: number;
+      total_message_attempts?: number;
       sale: {
         payment_status: string; balance: number; status?: string; amount_agreed?: number;
         amount_applied?: number; reported_txn_code?: string | null;

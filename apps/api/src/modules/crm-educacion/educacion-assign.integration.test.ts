@@ -1,3 +1,6 @@
+import { EducacionShiftService } from './educacion-shift.service';
+import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
+import { limaDayKey } from './educacion-stages';
 import assert from 'node:assert/strict';
 import { randomInt, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
@@ -61,4 +64,55 @@ test('asignación por programa, continuidad histórica y reparto concurrente', a
   assert.equal((await read(returned)).advisorEmail, ana);
   assert.equal((await read(other)).advisorEmail, pedro);
   assert.equal((await read(ep.opportunity_id)).advisorEmail, carlos);
+});
+
+test('toques de titular y cobertura, restitución sin mensaje y publicación a WA', async context => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  const phone = String(randomInt(900000000, 999999999));
+  const owner = phone + '@example.test', cover = 'c' + owner;
+  const waCycleId = Number(phone);
+  const directory = { advisorDirectory: async () => [owner, cover].map(email => ({
+    email, role: 'asesor_comercial', programs: ['ca'],
+  })) };
+  const intake = new EducacionIntakeService(db as never, undefined, directory as never);
+  const entry = new EducacionLeadEntryService(db as never, intake);
+  const input = { phone, category: 'ca', channel: 'llamada', course: 'Dibujo' } as const;
+  const { opportunity_id: id } = await entry.add(input, owner);
+  const { personId } = await db.educacionOpportunity.update({ where: { id }, data: { waCycleId } });
+  context.after(async () => {
+    await db.educacionAdvisorAvailability.deleteMany({ where: { advisorEmail: owner } });
+    await db.educacionCapture.deleteMany({ where: { personId } });
+    await db.educacionPerson.delete({ where: { id: personId } });
+    await db.$disconnect();
+  });
+  const sent: string[] = [];
+  const wa = { configured: true, setEducationCycleStage: async () => ({}),
+    setEducationCycleAssignee: async (cycle: number, email: string) => {
+      assert.equal(cycle, waCycleId); sent.push(email); return { changed: true };
+    } };
+  const shifts = new EducacionShiftService(db as never, directory as never, undefined, wa as never);
+  const cycles = new EducacionCycleService(db as never);
+  const sync = new EducacionWaStageSyncService(db as never, wa as never, directory as never);
+  assert.equal((await entry.lookup(phone, cover)).cycles[0].can_touch, false);
+  await assert.rejects(entry.add(input, cover), /titular/);
+  await assert.rejects(cycles.registerFirstContact({ opportunityId: id, outcome: 'no_exchange', actorEmail: cover, requireOwner: true }), /titular/);
+  assert.equal((await entry.add(input, owner)).action, 'touch');
+  await db.educacionAdvisorAvailability.create({ data: {
+    id: randomUUID(), advisorEmail: owner, dayKey: limaDayKey(), available: false,
+  } });
+  await shifts.ensureAbsenceCover(id);
+  assert.equal((await cycles.summaryForWaCycle(waCycleId))?.cover_email, cover);
+  assert.equal((await entry.lookup(phone, cover)).cycles[0].can_touch, true);
+  assert.equal((await entry.add(input, cover)).action, 'touch');
+  await db.educacionAdvisorAvailability.updateMany({ where: { advisorEmail: owner }, data: { available: true } });
+  await assert.rejects(entry.add(input, cover), /titular/);
+  await shifts.restoreAvailableOwners();
+  await shifts.restoreAvailableOwners();
+  await sync.publish(id);
+  assert.deepEqual(sent, [cover, owner]);
+  assert.equal((await cycles.summaryForWaCycle(waCycleId))?.cover_email, null);
+  assert.equal(await db.educacionOwnershipChange.count({ where: { opportunityId: id, source: 'cover_absence' } }), 2);
 });

@@ -133,6 +133,7 @@ export class EducacionShiftService {
         update: { available: e.available },
       });
     }
+    if (entries.some(e => e.dayKey === limaDayKey() && e.available)) await this.restoreAvailableOwners();
     return { updated: entries.length, actor: input.actorEmail.trim().toLowerCase() };
   }
 
@@ -168,8 +169,7 @@ export class EducacionShiftService {
       if (!currentCover || currentCover === titular) {
         return { opportunity_id: opp.id, advisor_email: titular, covered_by: null, action: 'kept' };
       }
-      await this.applyCoverOwner(opp.id, currentCover, titular, 'Fin de cobertura: titular disponible');
-      await this.syncWaAssignee(opp.waCycleId, titular);
+      await this.restoreOwner(opp);
       return { opportunity_id: opp.id, advisor_email: titular, covered_by: null, action: 'restored' };
     }
 
@@ -207,6 +207,45 @@ export class EducacionShiftService {
     }
     await this.syncWaAssignee(opp.waCycleId, cover);
     return { opportunity_id: opp.id, advisor_email: titular, covered_by: cover, action: 'covered' };
+  }
+
+  /** El mismo barrido a medianoche de Lima y cada diez minutos recupera reinicios del worker. */
+  async restoreAvailableOwners() {
+    const off = await this.unavailableEmails();
+    const candidates = await this.prisma.educacionOpportunity.findMany({
+      where: { closedAt: null, advisorEmail: { not: null }, nextActionOwnerEmail: { not: null },
+        ownershipChanges: { some: { source: 'cover_absence' } } },
+      select: { id: true, advisorEmail: true, nextActionOwnerEmail: true, waCycleId: true },
+    });
+    for (const row of candidates) {
+      const owner = row.advisorEmail?.trim().toLowerCase();
+      if (owner && owner !== row.nextActionOwnerEmail?.trim().toLowerCase() && !off.has(owner)) {
+        await this.restoreOwner(row);
+      }
+    }
+  }
+
+  private async restoreOwner(row: {
+    id: string; advisorEmail: string | null; nextActionOwnerEmail: string | null; waCycleId: number | null;
+  }) {
+    const owner = row.advisorEmail?.trim().toLowerCase();
+    if (!owner || !row.nextActionOwnerEmail) return;
+    await this.prisma.$transaction(async tx => {
+      const changed = await tx.educacionOpportunity.updateMany({
+        where: { id: row.id, closedAt: null, advisorEmail: row.advisorEmail, nextActionOwnerEmail: row.nextActionOwnerEmail },
+        data: { nextActionOwnerEmail: owner },
+      });
+      if (!changed.count) return;
+      await tx.educacionOwnershipChange.create({ data: {
+        id: randomUUID(), opportunityId: row.id, fromEmail: row.nextActionOwnerEmail, toEmail: owner,
+        actorEmail: 'MALI ONE', source: 'cover_absence', reason: 'Fin de cobertura: titular disponible',
+      } });
+      // La cola persistente publica el responsable vigente y reintenta si WA no responde.
+      if (row.waCycleId) await tx.educacionWaStageSync.upsert({
+        where: { opportunityId: row.id }, create: { opportunityId: row.id },
+        update: { revision: { increment: 1 }, attempts: 0, nextAttemptAt: new Date(), lastError: null },
+      });
+    });
   }
 
   private async applyCoverOwner(opportunityId: string, fromEmail: string | null, toEmail: string, reason: string) {
@@ -352,6 +391,11 @@ export class EducacionShiftService {
   @Cron('*/10 * * * *')
   async cronAutomations() {
     if (!isBackgroundProcess()) return;
+    try {
+      await this.restoreAvailableOwners();
+    } catch (err) {
+      this.logger.warn(`Restitución de cobertura: ${err instanceof Error ? err.message : err}`);
+    }
     try {
       await this.applyAutoCloses();
     } catch (err) {

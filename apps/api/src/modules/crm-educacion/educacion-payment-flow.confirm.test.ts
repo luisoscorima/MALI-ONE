@@ -61,7 +61,7 @@ function makeService(opts: {
   const withReports = (sale: SaleRow | null) => sale && {
     ...sale,
     paymentReports: sale.paymentReports ?? [{
-      id: 'rpt-1', status: 'pending', amount: sale.amountAgreed,
+      id: 'rpt-1', opportunityId: sale.opportunityId, status: 'pending', amount: sale.amountAgreed,
       reportedTxnCode: sale.reportedTxnCode ?? null, reportedMethod: sale.reportedMethod ?? null,
     }],
   };
@@ -236,6 +236,12 @@ describe('confirmByCaja · Treasury y Venta exitosa', () => {
     assert.equal(result.payment_status, 'parcial');
     assert.equal(oppUpdates[0].data.stageSlug, undefined);
     assert.equal(oppUpdates[0].data.paymentReviewPending, false);
+  });
+
+  it('no valida una venta sin reporte pendiente ni inventa una aplicación', async () => {
+    const { service, apps } = makeService({ sale: { ...baseSale, paymentReports: [] }, opp: baseOpp });
+    await assert.rejects(confirm(service), /pendiente de Caja/);
+    assert.equal(apps.length, 0);
   });
 
   it('sin operación de Treasury: Caja valida el importe reportado', async () => {

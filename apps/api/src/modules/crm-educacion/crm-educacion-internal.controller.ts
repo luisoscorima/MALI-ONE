@@ -76,6 +76,14 @@ class InternalChannelEventBody {
   @IsOptional() @IsObject() payload?: Record<string, unknown>;
 }
 
+class InternalAssignByWaBody {
+  @IsEmail() advisor_email!: string;
+  @IsEmail() actor_email!: string;
+  @IsOptional() @IsString() @MaxLength(300) reason?: string;
+  /** Claim del asesor: falla si ONE ya tiene titular. */
+  @IsOptional() @IsBoolean() claim_only?: boolean;
+}
+
 /**
  * Lookup/asociación de pagos + link ciclo↔oportunidad Prospectia para mali-whatsapp.
  * Auth: `x-crm-educacion-service-token` o Bearer = CRM_EDUCACION_SERVICE_TOKEN.
@@ -220,6 +228,25 @@ export class CrmEducacionInternalController {
         ficha_url: appUrl ? `${appUrl}/admin/crm-educacion?ciclo=${encodeURIComponent(cycle.opportunity_id)}` : null,
       },
     };
+  }
+
+  /** Puente: asignación desde el chat de mali-whatsapp → titular en ONE (persona+programa). */
+  @Public()
+  @Post('cycles/by-wa/:waCycleId/assign')
+  assignByWa(
+    @Param('waCycleId', ParseIntPipe) waCycleId: number,
+    @Body() body: InternalAssignByWaBody,
+    @Headers('x-crm-educacion-service-token') headerToken?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    this.assertServiceToken(headerToken, authorization);
+    return this.cycles.assignByWaCycleId({
+      waCycleId,
+      advisorEmail: body.advisor_email,
+      actorEmail: body.actor_email,
+      reason: body.reason,
+      claimOnly: body.claim_only === true,
+    });
   }
 
   /**

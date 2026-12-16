@@ -2,6 +2,33 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-16] — Conciliación histórica de Caja (local, sin commit)
+
+- Migración `20261216183000_educacion_caja_reconciliation`, repetible. Recupera en Por boletear las ventas abiertas con código cuyo ciclo está abierto y en revisión o en Pago reportado; si la venta no tenía vínculo, exige además un único ciclo WA con el mismo contacto y la vincula. Recupera en Boleteados las ventas ganadas ya vinculadas, con su comprobante. No crea ventas, aplicaciones ni comprobantes.
+- La etapa Pago reportado sin venta ni código no entra en Caja.
+- Caja muestra «Revisar conciliación» (`GET payments/reconciliation`, solo lectura): ciclos cerrados sin venta, ventas sin vincular, revisiones sin venta e inconsistencias entre ventas, ciclos y reportes.
+- El ciclo en revisión sin venta aparece en Pendientes como «Completar pago» y abre la pestaña Pago con el formulario.
+- Se retira `ensureLegacyPendingReports()`: leer Caja ya no crea reportes. Caja no valida sin reporte pendiente ni con venta y ciclo que no coinciden.
+- Las pruebas de integración corren en serie (`--test-concurrency=1`): en paralelo chocaban las transacciones serializables.
+
+## [2026-12-16] — Ficha: Estado del ciclo (inactividad / toques)
+
+- Resumen muestra «Estado del ciclo» bajo Observación: días sin actividad (umbral 30 CA/otros, 60 EP), toques X/8 y última interacción (Asesor|Lead).
+- `GET …/cycles/:id/detail` expone `last_interaction_at`, `inactivity_side`, `inactive_days`, `inactivity_threshold_days`, `touch_count`, `touch_limit`.
+- Conversaciones en Datos del ciclo: enlaces WhatsApp / Prospectia (no lista larga).
+
+## [2026-12-16] — Toques, fin de cobertura y consulta de Caja
+
+- Añadir lead muestra cuándo el ciclo corresponde a otro asesor. ONE comprueba el titular y la cobertura del día antes de guardar el toque. Se conserva la gestión de coordinación desde la ficha.
+- El worker revisa las coberturas cada diez minutos, incluida la medianoche de Lima. Al volver el titular, registra la restitución y encola la actualización del chat. También se revisa al marcar disponible para hoy.
+- Caja filtra por participante, contacto, documento, operación y fechas de reporte en Lima. Cada pestaña muestra su total filtrado. La tabla permite 25, 50 o 100 filas y copiar los datos de facturación juntos.
+
+## [2026-12-16] — Puente: asignar asesor desde chat WA → ONE
+
+- `POST /api/crm-educacion/internal/cycles/by-wa/:waCycleId/assign`: mali-whatsapp escribe titular en ONE (`assignGroup` persona+programa).
+- `claim_only` rechaza si ONE ya tiene asesor (claim del asesor comercial).
+- El trigger de `advisorEmail` sigue encolando sync ONE→WA.
+
 ## [2026-12-16] — Correcciones por pago, datos de boleta y comprobantes
 
 - Pendientes incluye observaciones de ventas ganadas. Corregir crea un reporte vinculado al original y conserva la imagen salvo que se adjunte otra desde WA.

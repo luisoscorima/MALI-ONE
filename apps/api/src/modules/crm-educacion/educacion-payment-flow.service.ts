@@ -148,6 +148,17 @@ export class EducacionPaymentFlowService {
           paymentReports: { where: { status: { in: ['pending', 'observed'] } } },
         },
       });
+      if (existing && (
+        (existing.opportunityId && existing.opportunityId !== opp.id)
+        || (existing.waCycleId && opp.waCycleId && existing.waCycleId !== opp.waCycleId)
+        || (existing.waContactId && opp.waContactId && existing.waContactId !== opp.waContactId)
+        || (!existing.opportunityId && existing.reportedTxnCode)
+        || existing.status === 'cancelled'
+      )) throw new ConflictException('La venta requiere conciliación en Caja antes de registrar otro pago.');
+      if (existing?.paymentReports.some(r => r.status === 'pending' && r.reportedTxnCode?.trim().toLowerCase() === code.toLowerCase())
+        || existing?.applications.some(a => a.transactionCode?.trim().toLowerCase() === code.toLowerCase())) {
+        throw new ConflictException('Esta operación ya está registrada en la venta.');
+      }
       if (existing?.allocations?.some(a => a.pool.status === 'family' && !a.confirmedByCaja) && opp.paymentReviewPending) {
         throw new ConflictException('Caja ya está revisando este pago familiar');
       }
@@ -415,108 +426,107 @@ export class EducacionPaymentFlowService {
     return this.listCaja('pending');
   }
 
-  /**
-   * Compatibilidad post-migración: Caja lista solo `EducacionPaymentReport`.
-   * Si quedó un ciclo en revisión (`paymentReviewPending`) sin fila de reporte
-   * (backfill de migración falló / venta solo por waCycleId), materializa el pendiente.
-   */
-  async ensureLegacyPendingReports() {
-    const orphans = await this.prisma.educacionOpportunity.findMany({
-      where: { paymentReviewPending: true },
-      select: {
-        id: true,
-        waCycleId: true,
-        advisorEmail: true,
-        paymentReportedAt: true,
-        sales: {
-          select: {
-            id: true,
-            opportunityId: true,
-            amountAgreed: true,
-            reportedTxnCode: true,
-            reportedMethod: true,
-            notes: true,
-            advisorEmail: true,
-            createdAt: true,
-            updatedAt: true,
-            applications: { where: { reversedAt: null }, select: { amountApplied: true } },
-          },
-        },
-      },
-      take: 200,
-    });
-    if (!orphans.length) return { created: 0 };
-
-    const existing = await this.prisma.educacionPaymentReport.findMany({
-      where: { opportunityId: { in: orphans.map(o => o.id) }, status: 'pending' },
-      select: { opportunityId: true },
-    });
-    const hasPending = new Set(existing.map(r => r.opportunityId));
-    let created = 0;
-
-    for (const opp of orphans) {
-      if (hasPending.has(opp.id)) continue;
-      let sale: (typeof opp.sales)[number] | null = opp.sales[0] ?? null;
-      if (!sale && opp.waCycleId != null) {
-        sale = await this.prisma.educacionSale.findFirst({
-          where: { waCycleId: opp.waCycleId },
-          select: {
-            id: true,
-            opportunityId: true,
-            amountAgreed: true,
-            reportedTxnCode: true,
-            reportedMethod: true,
-            notes: true,
-            advisorEmail: true,
-            createdAt: true,
-            updatedAt: true,
-            applications: { where: { reversedAt: null }, select: { amountApplied: true } },
-          },
-        });
-      }
-      if (!sale) continue;
-      if (!sale.opportunityId) {
-        try {
-          await this.prisma.educacionSale.update({
-            where: { id: sale.id },
-            data: { opportunityId: opp.id },
-          });
-        } catch {
-          // @@unique(opportunityId): otra venta ya enlaza este ciclo; el reporte igual usa opportunityId.
-        }
-      }
-      const applied = sum(sale.applications);
-      const agreed = Number(sale.amountAgreed);
-      const amount = Math.max(0.01, Number((agreed - applied).toFixed(2)));
-      try {
-        await this.prisma.educacionPaymentReport.create({
-          data: {
-            id: `rpt_${sale.id}`,
-            createdAt: opp.paymentReportedAt ?? sale.updatedAt ?? sale.createdAt,
-            saleId: sale.id,
-            opportunityId: opp.id,
-            amount,
-            reportedTxnCode: sale.reportedTxnCode,
-            reportedMethod: sale.reportedMethod,
-            notes: sale.notes,
-            reportedByEmail: sale.advisorEmail ?? opp.advisorEmail ?? 'migracion@mali.pe',
-            status: 'pending',
-          },
-        });
-        created += 1;
-      } catch {
-        // id rpt_<saleId> ya existe (migración previa) u otra carrera; no bloquea el listado.
-      }
-    }
-    return { created };
+  /** Diagnóstico de solo lectura, independiente de filtros y pestañas de Caja. */
+  async reconciliation(page = 1) {
+    const size = 25;
+    const offset = (Math.max(1, Math.min(1000000, Math.trunc(page || 1))) - 1) * size;
+    const rows = await this.prisma.$queryRaw<Array<{
+      reason: string; sale_id: string | null; opportunity_id: string | null;
+      wa_cycle_id: number | null; code: string | null; advisor: string | null; total: number;
+    }>>`
+      WITH pendientes AS (
+        SELECT o.id AS opportunity_id, NULL::text AS sale_id, o."waCycleId" AS wa_cycle_id,
+               NULL::text AS code, o."advisorEmail" AS advisor, 'Sin venta. El asesor debe completar el pago' AS reason
+        FROM "EducacionOpportunity" o
+        WHERE o."paymentReviewPending" AND NOT EXISTS (
+          SELECT 1 FROM "EducacionSale" s WHERE s."opportunityId" = o.id OR s."waCycleId" = o."waCycleId"
+        )
+      ), ventas AS (
+        SELECT o.id AS opportunity_id, s.id AS sale_id, s."waCycleId" AS wa_cycle_id,
+          s."reportedTxnCode" AS code, COALESCE(o."advisorEmail", s."advisorEmail") AS advisor,
+          CASE
+            WHEN s."opportunityId" IS NULL AND wa.n > 1 THEN 'Varios ciclos coinciden con la venta de WhatsApp'
+            WHEN o.id IS NULL THEN 'Venta sin ciclo identificado'
+            WHEN o."closedAt" IS NOT NULL AND o."closeReason" IS DISTINCT FROM 'venta_exitosa'
+              THEN 'Ciclo cerrado sin venta. Revisar antes de vincular'
+            WHEN s."opportunityId" IS NULL THEN 'Venta sin vincular. Verificar ciclo, contacto y operación'
+            WHEN (s."waContactId" <> o."waContactId" OR s."waCycleId" <> o."waCycleId")
+              THEN 'Los datos de WhatsApp difieren entre venta y ciclo'
+            WHEN EXISTS (SELECT 1 FROM "EducacionPaymentReport" r WHERE r."saleId" = s.id
+              AND (r."opportunityId" <> o.id OR r.amount <= 0))
+              THEN 'Reporte con ciclo o importe inconsistente'
+            WHEN o."paymentReviewPending" <> EXISTS (SELECT 1 FROM "EducacionPaymentReport" r
+              WHERE r."saleId" = s.id AND r.status = 'pending')
+              THEN 'La revisión del ciclo no coincide con los reportes pendientes'
+            WHEN EXISTS (SELECT 1 FROM "EducacionPaymentReport" r WHERE r."saleId" = s.id AND r.status = 'confirmed'
+              AND NOT EXISTS (SELECT 1 FROM "EducacionPaymentApplication" a WHERE a.id = r."applicationId"
+                AND a."saleId" = s.id AND a."reversedAt" IS NULL AND NULLIF(trim(a."receiptNumber"), '') IS NOT NULL))
+              THEN 'Reporte confirmado sin aplicación vigente o comprobante'
+            WHEN EXISTS (SELECT 1 FROM "EducacionPaymentApplication" a WHERE a."saleId" = s.id AND a."reversedAt" IS NULL
+              AND (SELECT count(*) FROM "EducacionPaymentReport" r WHERE r."applicationId" = a.id
+                   AND r."saleId" = s.id AND r.status = 'confirmed') <> 1)
+              THEN 'Aplicación sin reporte confirmado único'
+            WHEN s."billingStatus" = 'boleteado' AND NOT EXISTS (
+              SELECT 1 FROM "EducacionPaymentApplication" a WHERE a."saleId" = s.id AND a."reversedAt" IS NULL)
+              THEN 'Venta boleteada sin aplicación vigente'
+            WHEN s.status = 'open' AND s."reportedTxnCode" IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM "EducacionPaymentReport" r WHERE r."saleId" = s.id)
+              THEN 'Operación sin reporte. Verificar el saldo y la vinculación'
+          END AS reason
+        FROM "EducacionSale" s
+        LEFT JOIN LATERAL (
+          SELECT count(*) AS n, min(x.id) AS id FROM "EducacionOpportunity" x
+          WHERE s."opportunityId" IS NULL AND x."waCycleId" = s."waCycleId"
+        ) wa ON true
+        LEFT JOIN "EducacionOpportunity" o ON o.id = COALESCE(s."opportunityId", CASE WHEN wa.n = 1 THEN wa.id END)
+        WHERE s.status <> 'cancelled'
+      )
+      SELECT *, (count(*) OVER ())::int AS total FROM (
+        SELECT * FROM pendientes UNION ALL SELECT * FROM ventas WHERE reason IS NOT NULL
+      ) issues ORDER BY sale_id NULLS FIRST, opportunity_id LIMIT ${size} OFFSET ${offset}`;
+    return { items: rows, total: rows[0]?.total ?? 0, limit: size };
   }
 
-  async listCaja(status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending') {
-    if (status === 'pending' || status === 'all') {
-      await this.ensureLegacyPendingReports();
+  async listCaja(status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending', filters: {
+    page?: number; limit?: number; q?: string; from?: string; to?: string;
+  } = {}) {
+    const limit = filters.limit && [25, 50, 100].includes(filters.limit) ? filters.limit : 25;
+    const start = (value: string) => {
+      const date = new Date(value + 'T00:00:00-05:00');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+        throw new BadRequestException('Fecha de reporte inválida');
+      }
+      return date;
+    };
+    const from = filters.from ? start(filters.from) : undefined;
+    const to = filters.to ? start(filters.to) : undefined;
+    if (from && to && from > to) throw new BadRequestException('La fecha inicial debe ser anterior o igual a la final');
+    const where: Prisma.EducacionPaymentReportWhereInput = {};
+    if (from || to) where.createdAt = { gte: from, lt: to && new Date(to.getTime() + 86400000) };
+    const q = filters.q?.trim().slice(0, 120);
+    if (q) {
+      const contains = (value: string) => ({ contains: value, mode: 'insensitive' as const });
+      const person = { AND: q.split(/\s+/).map(word => ({
+        OR: [{ name: contains(word) }, { lastName: contains(word) }, { documentId: contains(word) }],
+      })) };
+      where.OR = [
+        { reportedTxnCode: contains(q) },
+        { sale: { opportunity: { OR: [{ person }, { beneficiary: person }] } } },
+        { sale: { opportunityId: null, OR: [{ buyerName: contains(q) }, { studentName: contains(q) }] } },
+      ];
     }
+    const groups = await this.prisma.educacionPaymentReport.groupBy({ by: ['status'], where, _count: { _all: true } });
+    const counts = { pending: 0, confirmed: 0, observed: 0, all: 0 };
+    for (const group of groups) {
+      counts.all += group._count._all;
+      if (group.status === 'pending' || group.status === 'confirmed' || group.status === 'observed') {
+        counts[group.status] = group._count._all;
+      }
+    }
+    const total = counts[status];
+    const page = Math.min(Math.max(1, Math.trunc(filters.page || 1)), Math.max(1, Math.ceil(total / limit)));
     const reports = await this.prisma.educacionPaymentReport.findMany({
-      where: status === 'all' ? {} : { status },
+      where: status === 'all' ? where : { ...where, status },
       include: {
         proof: { select: { reportId: true } },
         sale: {
@@ -528,8 +538,8 @@ export class EducacionPaymentFlowService {
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (page - 1) * limit, take: limit,
     });
     // Reportes cuya venta no tiene opportunityId (espejo WA): cargar por report.opportunityId.
     const missingOppIds = [...new Set(
@@ -563,6 +573,7 @@ export class EducacionPaymentFlowService {
       ({ id: p.id, name: p.name, last_name: p.lastName, phone: p.phone, email: p.email, document_id: p.documentId });
 
     return {
+      page, limit, counts, total,
       items: reports.flatMap(report => {
         const sale = report.sale;
         const row = sale.opportunity ?? oppById.get(report.opportunityId) ?? null;
@@ -576,6 +587,7 @@ export class EducacionPaymentFlowService {
         return [{
           report_id: report.id,
           report_status: report.status,
+          receipt_number: sale.applications.find(a => a.id === report.applicationId)?.receiptNumber ?? null,
           opportunity_id: row.id,
           sale_id: sale.id,
           reported_at: report.createdAt.toISOString(),
@@ -830,7 +842,10 @@ export class EducacionPaymentFlowService {
       const report = input.reportId
         ? sale.paymentReports.find(r => r.id === input.reportId) ?? null
         : sale.paymentReports[0] ?? null;
-      if (input.reportId && !report) throw new ConflictException('Este reporte ya no está pendiente de Caja');
+      if (!report) throw new ConflictException('Este reporte ya no está pendiente de Caja');
+      if (!sale.opportunityId || report.opportunityId !== sale.opportunityId) {
+        throw new ConflictException('El reporte y la venta requieren conciliación en Caja.');
+      }
       const reportCode = report?.reportedTxnCode ?? sale.reportedTxnCode;
       const reportMethod = report?.reportedMethod ?? sale.reportedMethod;
       const share = sale.allocations.find(a => a.pool.status === 'family' && a.pool.transactionCode === reportCode);
@@ -856,6 +871,11 @@ export class EducacionPaymentFlowService {
             where: { id: sale.opportunityId }, include: { person: true, beneficiary: true },
           })
         : null;
+      if (!opp || (opp.closedAt && opp.closeReason !== 'venta_exitosa')
+        || (sale.waCycleId && opp.waCycleId && sale.waCycleId !== opp.waCycleId)
+        || (sale.waContactId && opp.waContactId && sale.waContactId !== opp.waContactId)) {
+        throw new ConflictException('El ciclo requiere conciliación en Caja.');
+      }
       if (opp) {
         const missing = missingSaleData(opp.person, opp.beneficiary);
         if (missing.length) throw missingDataError(missing, 'Obsérvalo para que el asesor los complete.');
@@ -991,23 +1011,13 @@ export class EducacionPaymentFlowService {
     if (!note) throw new BadRequestException('Escribe la observación');
     const opp = await this.prisma.educacionOpportunity.findUnique({ where: { id: input.opportunityId } });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    let report = input.reportId
+    const report = input.reportId
       ? await this.prisma.educacionPaymentReport.findFirst({
         where: { id: input.reportId, opportunityId: opp.id, status: 'pending' },
       })
       : await this.prisma.educacionPaymentReport.findFirst({
         where: { opportunityId: opp.id, status: 'pending' }, orderBy: { createdAt: 'asc' },
       });
-    if (!report && opp.paymentReviewPending) {
-      await this.ensureLegacyPendingReports();
-      report = input.reportId
-        ? await this.prisma.educacionPaymentReport.findFirst({
-          where: { id: input.reportId, opportunityId: opp.id, status: 'pending' },
-        })
-        : await this.prisma.educacionPaymentReport.findFirst({
-          where: { opportunityId: opp.id, status: 'pending' }, orderBy: { createdAt: 'asc' },
-        });
-    }
     if (!report) throw new ConflictException('Este pago ya no está pendiente de Caja');
     return this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "EducacionSale" WHERE id = ${report.saleId} FOR UPDATE`;

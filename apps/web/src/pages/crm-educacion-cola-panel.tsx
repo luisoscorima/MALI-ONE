@@ -743,6 +743,7 @@ function CycleSummary({ item, advisors }: { item: QueueItem; advisors?: Advisor[
     <span className="block truncate text-sm text-muted-foreground">{item.interest_course || 'Curso por definir'}</span>
     {item.beneficiary && <span className="block truncate text-xs">Participante: {personName(item.beneficiary)}</span>}
     {advisors && <span className="block truncate text-xs text-muted-foreground">{advisorName(advisors, item.advisor_email)}</span>}
+    {item.payment_incomplete && <span className="block truncate text-xs font-medium text-primary">Completar pago</span>}
     {item.next_action_type === 'observacion_caja' && <span className="block truncate text-xs text-primary">
       Observación de Caja</span>}
     {item.next_action_type === 'observacion' && item.next_action_at && <span className="block truncate text-xs text-primary">
@@ -890,7 +891,16 @@ function AddLeadDialog({ onDone, showSource, advisors }: { showSource: boolean; 
       setBusy(false);
     }
   }
+  const matches = found?.cycles.filter(cycle => cycle.category === form.category) ?? [];
+  const course = form.course.trim().toLowerCase();
+  const target = matches.find(cycle => cycle.course?.trim().toLowerCase() === course)
+    ?? matches.find(cycle => !course || !cycle.course);
+  const warning = !course && matches.length > 1 ? 'Indica el curso para identificar el ciclo.'
+    : target && !target.can_touch ? (target.advisor_email
+      ? 'Este ciclo pertenece a otro asesor. Solo el titular o su cobertura puede registrar el toque.'
+      : 'Coordinación debe asignar este ciclo antes de registrar un toque.') : '';
   async function submit() {
+    if (warning) return;
     setBusy(true);
     try {
       const result = await api.addCrmEducationLead({
@@ -952,7 +962,8 @@ function AddLeadDialog({ onDone, showSource, advisors }: { showSource: boolean; 
               .map(item => [item.slug, item.label] as [string, string])} />}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setFound(undefined)}>Cambiar número</Button>
-            <Button type="submit" disabled={busy}>{found.person ? 'Registrar toque' : 'Crear lead'}</Button>
+            {warning && <p role="status" className="text-sm text-muted-foreground">{warning}</p>}
+            <Button type="submit" disabled={busy || Boolean(warning)}>{!found.person ? 'Crear lead' : target ? 'Registrar toque' : 'Abrir otro ciclo'}</Button>
           </DialogFooter>
         </>}
       </form>
@@ -1163,7 +1174,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
       if (cancelled) return;
       setDetail(data);
       // #10: observación de Caja → abrir Pago con el formulario listo.
-      if (data.sale?.observed_reports?.length || data.next_action_type === 'observacion_caja') {
+      if (data.payment_incomplete || data.sale?.observed_reports?.length || data.next_action_type === 'observacion_caja') {
         setTab('pago');
         setShowPayment(true);
       }
@@ -1285,15 +1296,15 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
       title: 'Conversación de Prospectia', detail: detail.prospectia_last_at ? 'Última actividad' : null, url: detail.prospectia_url,
     }] : []),
   ].sort((a, b) => b.date.localeCompare(a.date));
-  const traceInfo = {
-    ...captacionInfo(detail ? detail.captacion : row.captacion, captacionCatalog),
-    conversations: [...new Set([
-      ...(detail?.conversations ?? []).filter(item => !(item.system === 'mali_whatsapp' && whatsappChats.some(chat => chat.line_phone)))
-        .map(item => labelOf(captacionCatalog?.systems, item.system)),
-      // Los números a los que escribió la persona.
-      ...whatsappChats.flatMap(chat => chat.line_phone ? [`mali-whatsapp ${chat.line_phone} (${programLabel(chat.line_program)})`] : []),
-    ])].join(', ') || (detail ? 'Sin conversación' : '…'),
-  };
+  const traceInfo = captacionInfo(detail ? detail.captacion : row.captacion, captacionCatalog);
+  // En Datos del ciclo: 1–2 enlaces (no lista larga de chats/líneas).
+  const conversationLinks = [
+    ...(whatsappUrl ? [{ label: 'WhatsApp', url: whatsappUrl }] : []),
+    ...(detail?.prospectia_url ? [{ label: 'Prospectia', url: detail.prospectia_url }] : []),
+  ];
+  const inactivitySideLabel = detail?.inactivity_side === 'lead' ? 'Lead'
+    : detail?.inactivity_side === 'team' ? 'Asesor'
+      : detail?.inactivity_side === 'caja' ? 'Caja' : null;
 
   return <Card className="gap-0 py-0" aria-label={`Ficha de ${personName(cycle.person) || 'contacto sin nombre'}`}>
     <header className="space-y-4 border-b p-5">
@@ -1303,6 +1314,13 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
           <Initials name={personName(cycle.person)} large />
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">{waCycle != null ? `${row.origin === 'one' ? 'Vinculado a' : 'Gestionado en'} mali-whatsapp · Ciclo #${waCycle}` : 'Ciclo de MALI ONE'}</p>
+            {detail?.advisor_email && !detail.closed_at && detail.next_action_owner_email
+              && detail.next_action_owner_email.toLowerCase() !== detail.advisor_email.toLowerCase() &&
+              <div className="my-2 text-sm">
+                <Badge variant="secondary">Cobertura temporal</Badge>
+                <p>Titular {advisorName(advisors, detail.advisor_email)} · Atiende {advisorName(advisors, detail.next_action_owner_email)}</p>
+                <p className="text-muted-foreground">Titular no disponible</p>
+              </div>}
             <h3 className="text-xl font-semibold tracking-tight">
               <button type="button" className="text-left underline-offset-4 hover:underline" onClick={() => setContactOpen(true)}
                 title="Ver todos los ciclos del lead">{personName(cycle.person) || 'Contacto sin nombre'}</button>
@@ -1332,7 +1350,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
     </header>
 
     {!row.can_open ? <section className="space-y-4 p-5">
-      <SummaryData cycle={cycle} advisors={advisors} traceInfo={traceInfo} showCapture={fromTeamView} />
+      <SummaryData cycle={cycle} advisors={advisors} traceInfo={traceInfo} conversationLinks={conversationLinks} showCapture={fromTeamView} />
       <p className="text-sm text-muted-foreground">Consulta resumida. El historial está disponible para el asesor y quienes tienen acceso al ciclo.</p>
     </section> : error ? <div className="p-5"><AlertBanner variant="error">{error}</AlertBanner></div>
       : <Tabs value={tab} onValueChange={setTab} className="gap-0">
@@ -1407,9 +1425,34 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             </form>}
           </section>
 
+          <section className="space-y-3 border-t pt-5" aria-label="Estado del ciclo">
+            <h4 className="flex items-center gap-2 font-semibold"><Clock className="size-4" aria-hidden="true" /> Estado del ciclo</h4>
+            {!detail ? <p role="status" className="text-sm text-muted-foreground">Cargando ficha…</p> : <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-xs text-muted-foreground">Sin actividad</dt>
+                <dd className="font-medium">
+                  {detail.inactive_days == null ? '—' : `${detail.inactive_days} días`}
+                  {detail.inactivity_threshold_days != null ? ` de ${detail.inactivity_threshold_days}` : ''}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Toques</dt>
+                <dd className="font-medium">{detail.touch_count ?? 0} / {detail.touch_limit ?? 8}</dd>
+              </div>
+              <div className="col-span-2 sm:col-span-1">
+                <dt className="text-xs text-muted-foreground">Última</dt>
+                <dd className="font-medium">
+                  {detail.last_interaction_at
+                    ? `${inactivitySideLabel ? `${inactivitySideLabel} · ` : ''}${dates.format(new Date(detail.last_interaction_at))}`
+                    : 'Sin registro'}
+                </dd>
+              </div>
+            </dl>}
+          </section>
+
           <section className="space-y-3 border-t pt-5">
             <h4 className="flex items-center gap-2 font-semibold"><UserRound className="size-4" aria-hidden="true" /> Datos del ciclo</h4>
-            <SummaryData cycle={cycle} advisors={advisors} traceInfo={traceInfo} showCapture={fromTeamView} />
+            <SummaryData cycle={cycle} advisors={advisors} traceInfo={traceInfo} conversationLinks={conversationLinks} showCapture={fromTeamView} />
             {row.contact_beneficiaries?.some(person => person.id !== row.beneficiary?.id) && <ContactBeneficiaries row={row} />}
           </section>
 
@@ -1451,6 +1494,10 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             <h4 className="font-semibold">Pago y matrícula</h4>
             {canManage && <Button variant="outline" size="sm" onClick={() => setShowPayment(value => !value)}>{showPayment ? 'Cerrar formulario' : 'Reportar pago'}</Button>}
           </div>
+          {detail?.payment_incomplete && <AlertBanner variant="info">
+            Este ciclo figura en revisión, pero no tiene una venta vinculada. Comprueba el participante,
+            el importe y la operación antes de reportar. Si el pago ya existe, solicita la conciliación a Caja.
+          </AlertBanner>}
           {selectedReport && <Label className="grid gap-1">Pago observado
             <select value={selectedReport.id} onChange={event => setCorrection(event.target.value)} disabled={busy}>
               {observed.map(r => <option key={r.id} value={r.id}>{r.code} · S/ {r.amount} · {r.note}</option>)}
@@ -1641,11 +1688,12 @@ function programLabel(slug?: string | null) {
   return value === 'ca' || value === 'ep' ? value.toUpperCase() : value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-function SummaryData({ cycle, advisors, traceInfo, showCapture }: {
+function SummaryData({ cycle, advisors, traceInfo, conversationLinks, showCapture }: {
   showCapture: boolean;
   cycle: { advisor_email?: string | null; interest_sede: string | null; beneficiary: { name: string | null; last_name: string | null } | null };
   advisors: Advisor[];
-  traceInfo: { source: string; medium: string; campaign: string; conversations: string };
+  traceInfo: { source: string; medium: string; campaign: string };
+  conversationLinks: Array<{ label: string; url: string }>;
 }) {
   return <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
     {[
@@ -1654,7 +1702,18 @@ function SummaryData({ cycle, advisors, traceInfo, showCapture }: {
       ...(showCapture ? [['Fuente', traceInfo.source],
       ['Medio', traceInfo.medium],
       ['Campaña o detalle', traceInfo.campaign]] : []),
-      ['Conversaciones', traceInfo.conversations],
     ].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="font-medium">{value}</dd></div>)}
+    <div>
+      <dt className="text-xs text-muted-foreground">Conversaciones</dt>
+      <dd className="font-medium">
+        {conversationLinks.length === 0 ? 'Sin conversación' : <span className="flex flex-wrap gap-x-3 gap-y-1">
+          {conversationLinks.map(link => (
+            <a key={link.label} href={link.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline">
+              {link.label} <ExternalLink className="size-3" aria-hidden="true" />
+            </a>
+          ))}
+        </span>}
+      </dd>
+    </div>
   </dl>;
 }

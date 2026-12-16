@@ -49,7 +49,9 @@ En orden. Cada bloque se puede publicar solo.
 - Definir quién es coordinador y quién es Caja, y encender `EDUCACION_ROLES_ACTIVE`.
 - Cerrar lo que hoy está abierto a todos: «Ver como», ver ciclos ajenos, familia y participante sin revisión en el servidor,
   validar pagos sin rol de Caja, y reasignar asesor limitado solo en pantalla.
-- En local, WhatsApp ya no toma leads por lectura, respuesta o asignación desde el chat. La cobertura conserva al titular.
+- WhatsApp no toma leads por lectura, respuesta o plantilla. Puente hasta el corte: el coordinador (lista completa) y el asesor
+  (solo claim si está libre) pueden asignar desde el chat; la escritura va a ONE y sync de vuelta. Tras el corte se puede apagar
+  el claim o el picker si la cola de ONE es la única UI.
 
 ### 2b. Titulares inconsistentes ONE ↔ WhatsApp (local, sin commit ni prod)
 

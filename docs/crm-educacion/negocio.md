@@ -221,6 +221,9 @@ nuevo, origen y motivo.
 
 Una operación autorizada por el proveedor no cierra el ciclo sola: siempre hace falta Caja.
 
+La etapa Pago reportado por sí sola no es un pago: sin importe ni operación, el ciclo no entra en Caja. Lo que no se puede
+vincular con seguridad queda en «Revisar conciliación» para que una persona lo resuelva.
+
 ## 8. Postventa
 
 - El N° de comprobante que registra Caja al validar deja la venta como «boleteado».
@@ -251,7 +254,8 @@ otro curso, nace otro ciclo del mismo lead.
 - **Disponibilidad de asesores (hecho local 16/12):** el coordinador marca/desmarca disponibilidad por día Lima (14 días).
   Sin marca = disponible. Desmarcado = ausente: no entra al reparto carga/equitativo. Si llega un mensaje WA y el titular
   está ausente, otro disponible **cubre** (`nextActionOwnerEmail` + chat WA temporal); el titular (`advisorEmail`) y la
-  comisión no cambian. Al volver el titular, la cobertura se restaura. Fuera de alcance: auto-cobertura de la cola de
+  comisión no cambian. El worker revisa cada diez minutos desde medianoche de Lima. Cuando el titular vuelve a estar
+  disponible, ONE le devuelve la atención y encola la actualización de WhatsApp sin esperar un mensaje nuevo. Fuera de alcance: auto-cobertura de la cola de
   llamadas Anura (solo WA inbound + reparto). El turno weekday+hora no se usa para esto.
 - **Medios sin Treasury:** Efectivo, Tarjeta, Enlace Niubiz, Transferencia IBK, Transferencia BCP AH, Transferencia BCP CTE,
   Dscto Planilla, Beca, Yape, Plin, Plataforma Pago Efectivo, Mercado Pago. **Todos exigen N° de operación.**
@@ -263,6 +267,8 @@ otro curso, nace otro ciclo del mismo lead.
 - **Matrícula.** El asesor selecciona al participante y registra curso, horario y sede o programa, versión y modalidad. Caja revisa estos datos al validar.
 
 ### Toques y pago por participante (2026-12-15)
+
+Al añadir un lead existente, solo el titular o quien lo cubre durante su ausencia puede registrar un toque en su ciclo. Otro curso abre un ciclo respetando la asignación por programa. Coordinación conserva la gestión desde la ficha.
 
 En Resumen → Actividad reciente y en pestaña Actividad → Añadir toque. WhatsApp corporativo corresponde al teléfono del asesor. También se admite llamada, presencial, correo y otro. Se cuenta un toque por canal y día. En Familia se elige un participante por ciclo. Para el pago se requiere su identidad y se acepta el celular y correo del contacto o del participante.
 

@@ -26,7 +26,7 @@ secretos de producción a la máquina local.
 | `educacion-person-identity.ts` | `resolvePersonBySignals`: teléfono, correo, DNI, `waUserId`, `waUsername`, `waContactId` |
 | `educacion-captacion.ts` / `.service.ts` | Clasifica Fuente, Medio, Campaña y Detalle; cierre histórico de la migración (`historicalClose`, `waReportedSale`); `report` para `GET captacion/report?from&to&category` (leads, ventas no anuladas y monto acordado por Fuente y Campaña; las ventas antiguas se unen por `waCycleId`) |
 | `educacion-channel-event.service.ts` / `educacion-channel-apply.service.ts` | Guarda y aplica los eventos de mali-whatsapp (`applyOne`, `applyWaArrival`, `applyWaCycleStage`) |
-| `educacion-cycle.service.ts` | Cola, ficha, asignación, reparto (`distributeUnassigned`), resumen para mali-whatsapp (`summaryForWaCycle`). Solo lista ciclos de ONE; de mali-whatsapp lee el «no leído» |
+| `educacion-cycle.service.ts` | Cola, ficha, asignación, reparto (`distributeUnassigned`), resumen para mali-whatsapp (`summaryForWaCycle`). Solo lista ciclos de ONE; de mali-whatsapp lee el «no leído». Detail: métricas de inactividad/toques (`inactive_days`, `touch_count`, etc.) |
 | `educacion-stages.ts` | Catálogo de 10 etapas, normalización de slugs viejos, plazos de inactividad |
 | `educacion-touch.ts` | `recordTouch` / `recordReply`: toques, 8.º intento, reinicio |
 | `educacion-shift.service.ts` | Cierres automáticos; disponibilidad por día (`EducacionAdvisorAvailability`); `ensureAbsenceCover`; turnos weekday apagados para el reparto |
@@ -65,7 +65,9 @@ Web: `apps/web/src/pages/crm-educacion-page.tsx`, `crm-educacion-cola-panel.tsx`
 | `maintenance-queue.processor.ts` | `expireDueCycles` apagado (fase 5) |
 
 Bloque «En MALI ONE» del chat: `GET leads/one/cycle` (`cycleSummary`) y `web/.../ConversationsInboxPage.tsx` (`ProfileBlock`).
-Permisos: `role-permissions.ts` (supervisor sin `conversations.assign`). Documentación propia: `docs/LEADS.md`.
+Puente de asignación (hasta el corte): el chat llama `POST /api/crm-educacion/internal/cycles/by-wa/:waCycleId/assign`
+(`assignByWaCycleId` → `assignGroup`); coordinador reasigna, asesor solo claim (`claim_only`). Sin autoasignar por mensaje.
+Permisos WA: `role-permissions.ts` + `education-assign-bridge.util.ts`. Documentación propia: `docs/LEADS.md`.
 
 ## 3. Datos (Prisma de ONE)
 
@@ -270,7 +272,7 @@ Estado del flujo: [../crm-educacion.md](../crm-educacion.md#pedidos-de-producto-
 | 5 | **Hecho local:** fecha flotante en `InboxMessageScroller` + `data-chat-date` |
 | 6 | **Hecho local:** `PAYMENT_METHODS_WITHOUT_TREASURY` (12 medios); API exige N° ≥4; UI ONE/WA sin «opcional» |
 | 7 | **Hecho local:** ONE y WA permiten elegir o crear participante y enviar datos del catálogo a Caja. **UI:** un solo «Reportar pago» en ficha (`lookup` + `report-payment`; sin CTA Asociar ni dependencia de `waCycleId` para el botón) |
-| 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id`; `ensureLegacyPendingReports` si Caja quedó vacía post-migrate |
+| 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id`; los pagos anteriores se recuperan con la migración `20261216183000` y lo dudoso se lista en `GET payments/reconciliation` |
 | 9 | **Hecho local:** Pendientes prioriza reportes observados incluso en ciclos cerrados. `correctedFromId` enlaza una única corrección al original |
 | 10 | **Hecho local:** banner `observacion_caja` + auto tab Pago + `showPayment` |
 | 11 | **Hecho local:** `proofMessageId` → WA verifica conversación y lee S3 → ONE guarda `EducacionPaymentProof`. Caja usa `GET payments/:id/proof` |

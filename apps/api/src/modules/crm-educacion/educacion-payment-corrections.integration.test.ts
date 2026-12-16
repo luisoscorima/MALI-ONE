@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionCycleService } from './educacion-cycle.service';
 
@@ -61,4 +62,108 @@ test('Caja conserva dos observaciones antes y después del cierre y permite corr
   assert.equal(detail.sale?.balance, 0);
   assert.equal(detail.sale?.status, 'won');
   assert.equal(await db.educacionPaymentReport.count({ where: { opportunityId, status: 'corrected' } }), 2);
+});
+
+test('Caja pagina todo el historial, filtra en hora de Lima y cuenta por estado', async t => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  const flow = new EducacionPaymentFlowService(db as never);
+  const key = String(randomInt(10000000, 90000000));
+  const opp = await db.educacionOpportunity.create({ data: {
+    channel: 'manual', externalId: key, person: { create: { name: 'Contacto' } },
+    beneficiary: { create: { name: 'Alumno', lastName: key, documentId: key } },
+  } });
+  const sale = await db.educacionSale.create({ data: { opportunityId: opp.id, amountAgreed: 210 } });
+  t.after(async () => {
+    await db.educacionSale.delete({ where: { id: sale.id } });
+    await db.educacionOpportunity.delete({ where: { id: opp.id } });
+    await db.educacionPerson.deleteMany({ where: { id: { in: [opp.personId, opp.beneficiaryPersonId!] } } });
+    await db.$disconnect();
+  });
+  await db.educacionPaymentReport.createMany({ data: Array.from({ length: 210 }, (_, index) => ({
+    saleId: sale.id, opportunityId: opp.id, amount: 1, reportedByEmail: 'test@example.test',
+    status: ['pending', 'observed', 'confirmed'][index % 3], reportedTxnCode: 'TX' + key + '-' + index,
+    createdAt: new Date(Date.parse('2026-12-16T05:00:00Z') + (index - 1) * 1000),
+  })) });
+  const last = await flow.listCaja('all', { q: 'alumno ' + key, limit: 100, page: 3 });
+  assert.equal(last.items.length, 10);
+  assert.deepEqual(last.counts, { all: 210, confirmed: 70, observed: 70, pending: 70 });
+  assert.equal(last.items.at(-1)?.reported_txn_code, 'TX' + key + '-0');
+  const day = await flow.listCaja('observed', { q: key, from: '2026-12-16', to: '2026-12-16', page: 2, limit: 50 });
+  assert.equal(day.counts.all, 209);
+  assert.equal(day.items.length, 20);
+  const code = await flow.listCaja('all', { q: 'tx' + key + '-0', to: '2026-12-15' });
+  assert.equal(code.total, 1);
+  await assert.rejects(flow.listCaja('all', { from: '2026-02-30' }), /inválida/);
+});
+
+test('La conciliación histórica recupera solo pagos comprobables, no duplica y lista el resto', async t => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  t.after(() => db.$disconnect());
+  const migration = readFileSync('prisma/migrations/20261216183000_educacion_caja_reconciliation/migration.sql', 'utf8');
+  const key = `conc${randomInt(10000000, 90000000)}`;
+  let wa = randomInt(100000000, 900000000);
+  const rollback = new Error('rollback');
+  // La migración recorre toda la base: se revierte para no tocar otros datos locales.
+  await assert.rejects(db.$transaction(async tx => {
+    const cycle = async (
+      name: string,
+      opp: Partial<Prisma.EducacionOpportunityUncheckedCreateInput>,
+      sale?: Partial<Prisma.EducacionSaleUncheckedCreateInput>,
+      receiptNumber?: string,
+    ) => {
+      const ids = { waCycleId: ++wa, waContactId: wa };
+      const { id: personId } = await tx.educacionPerson.create({ data: { name } });
+      const id = `${key}_${name}`;
+      await tx.educacionOpportunity.create({ data: { id, personId, channel: 'manual', externalId: id, ...ids, ...opp } });
+      if (sale) await tx.educacionSale.create({ data: { id, ...ids, amountAgreed: 300, ...sale } });
+      if (receiptNumber) await tx.educacionPaymentApplication.create({ data: {
+        id, saleId: id, provider: 'niubiz', providerPaymentId: id, transactionCode: id, amountApplied: 300,
+        validatedByEmail: 'caja@example.test', receiptNumber,
+      } });
+    };
+    const reported = { stageSlug: 'pago_reportado' };
+    const closed = (closeReason: string) => ({ closedAt: new Date(), closeReason });
+    const won = { status: 'won', billingStatus: 'boleteado', paymentStatus: 'pagado' };
+    await cycle('abierta', reported, { reportedTxnCode: `${key}-1` });
+    await cycle('inactiva', { ...reported, ...closed('inactividad') }, { reportedTxnCode: `${key}-2` });
+    await cycle('otra_etapa', { stageSlug: 'evaluando' }, { reportedTxnCode: `${key}-3` });
+    await cycle('otro_contacto', reported, { reportedTxnCode: `${key}-4`, waContactId: 1 });
+    await cycle('sin_venta', { ...reported, paymentReviewPending: true });
+    await cycle('boleteada', closed('venta_exitosa'), { ...won, opportunityId: `${key}_boleteada` }, 'B001-1');
+    await cycle('solo_etapa', reported);
+
+    await tx.$executeRawUnsafe(migration);
+    await tx.$executeRawUnsafe(migration);
+
+    const reports = await tx.educacionPaymentReport.findMany({
+      where: { opportunityId: { startsWith: key } }, orderBy: { opportunityId: 'asc' },
+      select: { opportunityId: true, status: true, applicationId: true },
+    });
+    assert.deepEqual(reports, [
+      { opportunityId: `${key}_abierta`, status: 'pending', applicationId: null },
+      { opportunityId: `${key}_boleteada`, status: 'confirmed', applicationId: `${key}_boleteada` },
+    ]);
+    const linked = await tx.educacionSale.findUniqueOrThrow({ where: { id: `${key}_abierta` }, include: { opportunity: true } });
+    assert.equal(linked.opportunity?.paymentReviewPending, true);
+
+    const flow = new EducacionPaymentFlowService(tx as never);
+    const issues = new Map<string, string>();
+    for (let page = 1, total = 1; (page - 1) * 25 < total; page++) {
+      const result = await flow.reconciliation(page);
+      total = result.total;
+      for (const item of result.items) {
+        if (item.opportunity_id?.startsWith(key)) issues.set(item.opportunity_id.slice(key.length + 1), item.reason);
+      }
+    }
+    assert.deepEqual([...issues.keys()].sort(), ['inactiva', 'otra_etapa', 'otro_contacto', 'sin_venta']);
+    assert.match(issues.get('inactiva')!, /cerrado sin venta/);
+    assert.match(issues.get('sin_venta')!, /Sin venta/);
+    throw rollback;
+  }, { timeout: 60_000 }), rollback);
 });

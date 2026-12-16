@@ -2,8 +2,8 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
-import { normalizeEducacionStage } from './educacion-stages';
-import { recordTouch, type TouchChannel } from './educacion-touch';
+import { limaDayKey, normalizeEducacionStage } from './educacion-stages';
+import { canTouchCycle, recordTouch, type TouchChannel } from './educacion-touch';
 import { findPersonIdsByPhone, phoneKey } from './educacion-person-phone';
 
 export { phoneKey };
@@ -20,7 +20,7 @@ export class EducacionLeadEntryService {
   constructor(private readonly prisma: PrismaService, private readonly intake: EducacionIntakeService) {}
 
   /** Persona de ONE con ese número (y sus ciclos abiertos), o null. */
-  async lookup(phone: string) {
+  async lookup(phone: string, actorEmail = '') {
     const key = phoneKey(phone);
     if (!key) throw new BadRequestException('Escribe un teléfono de al menos 9 dígitos');
     const person = await this.findPerson(key);
@@ -28,11 +28,15 @@ export class EducacionLeadEntryService {
     const cycles = await this.prisma.educacionOpportunity.findMany({
       where: { personId: person.id, closedAt: null },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, interestCourse: true, interestSede: true, stageSlug: true, advisorEmail: true, category: true },
+      select: { id: true, interestCourse: true, interestSede: true, stageSlug: true, advisorEmail: true, nextActionOwnerEmail: true, category: true },
     });
+    const absent = new Set((await this.prisma.educacionAdvisorAvailability.findMany({
+      where: { dayKey: limaDayKey(), available: false }, select: { advisorEmail: true },
+    })).map(r => r.advisorEmail.toLowerCase()));
     return {
       person: { id: person.id, name: person.name, last_name: person.lastName, phone: person.phone },
       cycles: cycles.map(cycle => ({
+        can_touch: canTouchCycle(cycle, actorEmail, absent),
         id: cycle.id, course: cycle.interestCourse, sede: cycle.interestSede, category: cycle.category,
         stage_slug: normalizeEducacionStage(cycle.stageSlug), advisor_email: cycle.advisorEmail,
       })),
@@ -57,11 +61,12 @@ export class EducacionLeadEntryService {
         orderBy: { createdAt: 'desc' },
         select: { id: true, interestCourse: true },
       });
-      const same = open.find(cycle => !course || !cycle.interestCourse
-        || cycle.interestCourse.trim().toLowerCase() === course.toLowerCase());
+      if (!course && open.length > 1) throw new BadRequestException('Indica el curso para identificar el ciclo.');
+      const same = open.find(cycle => cycle.interestCourse?.trim().toLowerCase() === course?.toLowerCase())
+        ?? open.find(cycle => !course || !cycle.interestCourse);
       if (same) {
         const touch = await this.prisma.$transaction(tx => recordTouch(tx, {
-          opportunityId: same.id, channel: input.channel, platform: 'manual', actorEmail, notes: 'Añadido desde ONE',
+          opportunityId: same.id, channel: input.channel, platform: 'manual', actorEmail, requireOwner: true, notes: 'Añadido desde ONE',
         }));
         return { action: 'touch' as const, opportunity_id: same.id, touch };
       }

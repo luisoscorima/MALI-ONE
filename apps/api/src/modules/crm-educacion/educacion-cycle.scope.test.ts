@@ -9,7 +9,8 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     stageSlug: 'evaluando', category: 'ca', channel: 'manual', sourceLabel: null,
     interestCourse: null, interestSede: null, waCycleId: null, waContactId: null, prospectiaConversationId: null,
     paymentReviewPending: false, totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null,
-    createdAt: new Date('2026-01-01T12:00:00Z'), updatedAt: new Date('2026-01-01T12:00:00Z'), lastInteractionAt: null,
+    createdAt: new Date('2026-01-01T12:00:00Z'), updatedAt: new Date('2026-01-01T12:00:00Z'),
+    lastInteractionAt: null, inactivitySide: null as string | null,
     person: { id: `p-${id}`, name: id, lastName: null, phone: null, email: null, waContactId: null }, beneficiary: null,
     ...patch,
   });
@@ -99,6 +100,36 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const detail = await service.getCycleDetail('wa-cycle-80', { actorEmail: 'asesor@mali.pe', isCoordinator: false });
     assert.equal(detail.id, 'one-80');
     assert.match(JSON.stringify(asked), /"waCycleId":80/);
+  });
+
+  it('detalle expone métricas de inactividad y toques (CA 30 / EP 60 / toques 8)', async () => {
+    const last = new Date('2026-12-01T15:00:00Z');
+    const prisma = {
+      educacionCrmActivity: { findMany: async () => [] },
+      educacionOpportunity: {
+        findMany: async () => [],
+        findUnique: async ({ where }: { where: { id: string } }) => ({
+          ...oneRow(where.id, {
+            category: 'ep',
+            lastInteractionAt: last,
+            inactivitySide: 'lead',
+            totalCallAttempts: 3,
+            totalMessageAttempts: 2,
+          }),
+          sales: [], attemptLogs: [], ownershipChanges: [], activities: [], captures: [], conversations: [],
+          interestOptions: null, paymentReportedAt: null, paymentModality: null, firstInstallmentAmount: null,
+        }),
+      },
+    };
+    const service = new EducacionCycleService(prisma as never);
+    const detail = await service.getCycleDetail('opp-metrics', { actorEmail: 'asesor@mali.pe', isCoordinator: false });
+    assert.equal(detail.touch_count, 5);
+    assert.equal(detail.touch_limit, 8);
+    assert.equal(detail.inactivity_threshold_days, 60);
+    assert.equal(detail.inactivity_side, 'lead');
+    assert.equal(detail.last_interaction_at, last.toISOString());
+    assert.equal(typeof detail.inactive_days, 'number');
+    assert.ok((detail.inactive_days as number) >= 0);
   });
 
   it('«Ver como» muestra la cartera del asesor elegido aunque quien consulta no sea coordinador', async () => {

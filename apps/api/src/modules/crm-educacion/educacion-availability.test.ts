@@ -85,8 +85,9 @@ describe('disponibilidad de asesores', () => {
           waCycleId: null,
           closedAt: null,
         }),
-        update: async (q: unknown) => { updates.push(q); return q; },
+        updateMany: async (q: unknown) => { updates.push(q); return { count: 1 }; },
       },
+      $transaction: async (fn: (tx: unknown) => Promise<void>) => fn(prisma),
       educacionOwnershipChange: { create: async () => null },
     };
     const service = new EducacionShiftService(prisma as never);

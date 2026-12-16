@@ -518,8 +518,8 @@ export class CrmEducacionController {
 
   /** ¿El número ya existe en ONE? Devuelve la persona y sus ciclos abiertos. */
   @Get('leads/lookup')
-  lookupLead(@Query('phone') phone = '') {
-    return this.leadEntry.lookup(phone.slice(0, 32));
+  lookupLead(@Req() req: Request, @Query('phone') phone = '') {
+    return this.leadEntry.lookup(phone.slice(0, 32), educacionActorEmail(req.user as EducacionAuthUser));
   }
 
   /** Asesor añade un lead: si existe, registra el toque; si no, lo crea a su nombre. */
@@ -1015,7 +1015,8 @@ export class CrmEducacionController {
       channel: body.channel,
       notes: body.notes,
       technicalResult: body.technical_result,
-      actorEmail: (req.user as User).email,
+      requireOwner: !isEducacionCoordinator(req.user as EducacionAuthUser),
+      actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
     });
   }
 
@@ -1128,13 +1129,20 @@ export class CrmEducacionController {
     return this.paymentFlow.proof(id);
   }
 
+  @Get('payments/reconciliation')
+  reconciliation(@Req() req: Request, @Query('page') page?: string) {
+    this.cajaEmail(req);
+    return this.paymentFlow.reconciliation(Number(page));
+  }
+
   @Get('payments/pending')
-  pendingPayments(@Query('status') status?: string) {
+  pendingPayments(@Query('status') status?: string, @Query('page') page?: string,
+    @Query('limit') limit?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) {
     const allowed = ['pending', 'confirmed', 'observed', 'all'] as const;
     const selected = allowed.includes(status as typeof allowed[number])
       ? (status as typeof allowed[number])
       : 'pending';
-    return this.paymentFlow.listCaja(selected);
+    return this.paymentFlow.listCaja(selected, { page: Number(page), limit: Number(limit), q, from, to });
   }
 
   @Post('payments/shared-deposit')
