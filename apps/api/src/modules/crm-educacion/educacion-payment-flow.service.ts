@@ -428,7 +428,7 @@ export class EducacionPaymentFlowService {
 
     for (const opp of orphans) {
       if (hasPending.has(opp.id)) continue;
-      let sale = opp.sales[0] ?? null;
+      let sale: (typeof opp.sales)[number] | null = opp.sales[0] ?? null;
       if (!sale && opp.waCycleId != null) {
         sale = await this.prisma.educacionSale.findFirst({
           where: { waCycleId: opp.waCycleId },
