@@ -2,6 +2,30 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-16] — Correcciones por pago, datos de boleta y comprobantes
+
+- Pendientes incluye observaciones de ventas ganadas. Corregir crea un reporte vinculado al original y conserva la imagen salvo que se adjunte otra desde WA.
+- El asesor prepara la matrícula en ONE o WA. Caja puede corregir el detalle al validar cada reporte.
+- Migración aditiva `20261216160000_educacion_payment_corrections`. Las imágenes nuevas se guardan aparte de los listados. Los enlaces históricos siguen disponibles.
+
+## [2026-12-16] — Un solo «Reportar pago» + copy Tesorería (local, sin commit)
+
+- Ficha (pestaña Pago): se quita el CTA «Asociar pago»; queda un solo «Reportar pago» (asesor/cover, con o sin WA).
+- El formulario incluye búsqueda en Tesorería (`payments/lookup`) y «No encuentro la operación en Tesorería» (medios + N°); guarda siempre con `report-payment` de ONE.
+- Copy UI: textos visibles «Treasury» → «Tesorería» (ficha, panel utilitario, Caja). WA associate: mismo checkbox.
+- Matiz: la API `payments/associate` sigue exigiendo `waCycleId` si se usa por ese camino; la ficha no depende de ella.
+
+## [2026-12-16] — Tablero: scroll por columna + búsqueda (local, sin commit)
+
+- Scroll: tablero con altura viewport; cada columna `overflow-y-auto` (horizontal si hay muchas etapas). Misma idea que lista #3.
+- Búsqueda: el input compartido Lista/Tablero ya iba en `params.query`; se añade debounce 250 ms en tablero y empty «Sin coincidencias».
+- Ficha en tablero sigue en diálogo (sin sticky lateral).
+
+## [2026-12-16] — #3 ficha sticky al scrollear lista (local, sin commit)
+
+- Causa: `max-h` en el grid sin altura real; KPIs/filtros arriba → scrolleaba la página y la ficha se iba.
+- Fix: lista con `lg:max-h`+`overflow-y-auto`; ficha `lg:sticky lg:top-4` + `max-h`+`overflow-y-auto` en su panel.
+
 ## [2026-12-16] — Caja vacía post-`EducacionPaymentReport` (local, sin commit)
 
 - Causa: `listCaja` solo leía `EducacionPaymentReport`; pendientes legacy (`paymentReviewPending` sin fila de reporte, p. ej. venta solo por `waCycleId`) no aparecían en ningún tab.
@@ -36,9 +60,14 @@ Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del m�
 - 12 medios sin Treasury (lista de negocio); todos exigen N° de operación en API y UI (ONE + WA).
 - Observación de Caja usa `observacion_caja` y va primero en Pendientes (antes que no leídos). Re-reportar limpia la tarea.
 
+## [2026-12-16] — #2 «Añadir toque» más visible (local, sin commit)
+
+- «Añadir toque» en Resumen (Actividad reciente) y pestaña Actividad; no en el encabezado.
+- Visible si eres dueño del ciclo o puedes asignar (`can_assign`).
+
 ## [2026-12-16] — Oleada A UX (local, sin commit)
 
-- Lista CRM: scroll independiente lista/ficha.
+- Lista CRM: scroll independiente lista/ficha (ver corrección #3 sticky más arriba).
 - «Añadir lead» muestra nombre, teléfono, curso, etapa y asesor; «Añadir toque» en Resumen y Actividad sobre el ciclo abierto.
 - mali-whatsapp: bloque ONE fuera del header (3ª columna / sheet); fecha flotante al scrollear el chat.
 

@@ -203,11 +203,12 @@ nuevo, origen y motivo.
 ## 7. De la promesa a la venta
 
 1. **Promesa de compra.** El asesor registra el acuerdo, el curso y la fecha.
-2. **Reportar pago.** El asesor indica el importe acordado y el N° de operación. Si el pago no pasará por Treasury (efectivo,
-   crédito, otro), lo reporta «sin operación» con el medio; una transferencia siempre lleva su número. Exige los datos del
-   participante: nombre, apellido, documento, celular y correo (los dos últimos pueden ser del contacto). El ciclo pasa a
+2. **Reportar pago.** Un solo flujo en la ficha (con o sin WhatsApp): el asesor busca la operación en Tesorería o marca
+   «No encuentro…» con medio + N°. Indica el importe acordado. Si el pago no pasará por Tesorería (efectivo, crédito, otro),
+   lo reporta «sin operación» con el medio; una transferencia siempre lleva su número. Exige los datos del participante:
+   nombre, apellido, documento, celular y correo (los dos últimos pueden ser del contacto). El ciclo pasa a
    **Pago reportado** y entra en la lista de Caja. No cambia el precio, el dueño ni declara el saldo pagado.
-3. **Caja valida.** Elige la operación de Treasury (o «sin operación» con fecha de pago), indica el importe aplicado, el
+3. **Caja valida.** Elige la operación de Tesorería (o «sin operación» con fecha de pago), indica el importe aplicado, el
    N° de comprobante y lo vendido (curso, versión, modalidad, horario, sede). El sistema impide aplicar más que el saldo de la
    venta o que el remanente del depósito, también con confirmaciones simultáneas. Una operación rechazada o en estado
    desconocido no se acepta.
@@ -256,16 +257,14 @@ otro curso, nace otro ciclo del mismo lead.
   Dscto Planilla, Beca, Yape, Plin, Plataforma Pago Efectivo, Mercado Pago. **Todos exigen N° de operación.**
 - **Varios pagos por ciclo:** cada reporte se acumula; uno no reemplaza al anterior (con o sin Treasury). Pueden existir
   **varios reportes pendientes a la vez** en Caja para el mismo ciclo; Caja valida cada uno.
-- **Observación de Caja:** el ciclo vuelve al asesor en Pendientes **siempre arriba** (antes que los no leídos). El asesor
-  completa datos o re-reporta desde la ficha.
-- **Participante al asociar pago:** en ONE, elegir si es el mismo contacto u otro y **crear el otro inline en el modal de pago**.
-  En WhatsApp: mismo → editar ahí; otro → ir a ONE. Caja necesita curso, horario y sede para boletear.
-- **Comprobante desde WA:** se guarda la **URL de la imagen en mali-whatsapp** (no S3). El botón «Adjuntar comprobante» solo
-  si la etapa es **Promesa de compra** o **Pago reportado**.
+- **Participante al asociar pago.** Tanto en ONE como en WhatsApp se puede elegir al contacto, seleccionar a otro miembro de la familia o crear al participante en el formulario de pago. ONE impide cambiarlo si hay pagos en revisión o validados.
+- **Comprobante desde WA.** En Promesa de compra, Pago reportado o Venta exitosa se puede adjuntar una imagen del chat. ONE conserva la copia por reporte y Caja puede ampliarla y descargarla. Los comprobantes antiguos conservan su enlace.
+- **Observaciones.** Cada reporte observado vuelve a Pendientes antes de los no leídos, incluso tras cerrar la venta. Reenviarlo conserva el original y su observación. Los demás pagos mantienen su estado.
+- **Matrícula.** El asesor selecciona al participante y registra curso, horario y sede o programa, versión y modalidad. Caja revisa estos datos al validar.
 
 ### Toques y pago por participante (2026-12-15)
 
-En Resumen → Registrar toque, WhatsApp corporativo corresponde al teléfono del asesor. También se admite llamada, presencial, correo y otro. Se cuenta un toque por canal y día. En Familia se elige un participante por ciclo. Para el pago se requiere su identidad y se acepta el celular y correo del contacto o del participante.
+En Resumen → Actividad reciente y en pestaña Actividad → Añadir toque. WhatsApp corporativo corresponde al teléfono del asesor. También se admite llamada, presencial, correo y otro. Se cuenta un toque por canal y día. En Familia se elige un participante por ciclo. Para el pago se requiere su identidad y se acepta el celular y correo del contacto o del participante.
 
 ### Familia y depósitos compartidos
 

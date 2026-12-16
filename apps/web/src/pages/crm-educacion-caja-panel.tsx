@@ -27,7 +27,7 @@ const fullName = (person: { name: string | null; last_name: string | null } | nu
 const same = (a?: string | null, b?: string | null) =>
   Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 const statusLabel = (status?: string) =>
-  status === 'confirmed' ? 'Boleteado' : status === 'observed' ? 'Observado' : 'Por boletear';
+  status === 'corrected' ? 'Corregido' : status === 'confirmed' ? 'Boleteado' : status === 'observed' ? 'Observado' : 'Por boletear';
 
 /** Vista Caja: tabs + tabla densa; validar en fila expandida. */
 export function CrmEducacionCajaPanel() {
@@ -165,7 +165,7 @@ function ReadOnlyDetail({ item }: { item: CrmEducationPendingPayment }) {
       {(item.beneficiary ?? item.person).document_id ? ` · ${(item.beneficiary ?? item.person).document_id}` : ''}
       {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''}</p>
     {item.observed_note && <p className="text-muted-foreground">Observación: {item.observed_note}</p>}
-    {item.proof_url && <p><a className="text-primary underline" href={item.proof_url} target="_blank" rel="noreferrer">Ver comprobante</a></p>}
+    <Proof key={item.report_id} item={item} />
     <p className="text-muted-foreground">Acordado {money(item.amount_agreed, item.currency)} · Validado {money(item.amount_applied, item.currency)} · Saldo {money(item.balance, item.currency)}</p>
   </div>;
 }
@@ -181,7 +181,7 @@ function Choice({ label, options, value, onChange, disabled }: {
   </Label>;
 }
 
-function initialItem(item: CrmEducationPendingPayment, options: CrmEducationSaleOptions, ep: boolean) {
+export function initialItem(item: Pick<CrmEducationPendingPayment, 'item' | 'interest_course' | 'interest_sede'>, options: CrmEducationSaleOptions, ep: boolean) {
   const sold = item.item;
   const byInterest = ep
     ? options.programas.find(row => same(row.nombre, item.interest_course))
@@ -257,7 +257,7 @@ function PendingDetail({ item, options, onDone }: {
     }), item.closed ? 'Pago validado.' : 'Pago validado. El ciclo quedó como Venta exitosa.');
   };
 
-  const setSoldField = (key: keyof typeof sold) => (value: string) => setSold(current => ({ ...current, [key]: value }));
+
 
   return <div className="space-y-3">
     <div className="flex flex-wrap items-start justify-between gap-2 text-sm">
@@ -269,7 +269,7 @@ function PendingDetail({ item, options, onDone }: {
           {[item.interest_course, item.interest_sede].filter(Boolean).join(' · ') || 'Interés sin definir'}
           {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''}
         </p>
-        {item.proof_url && <p><a className="text-primary underline" href={item.proof_url} target="_blank" rel="noreferrer">Ver comprobante adjunto</a></p>}
+        <Proof key={item.report_id} item={item} />
       </div>
       {item.closed && <Badge variant="secondary">Cuota de venta ya ganada</Badge>}
     </div>
@@ -293,7 +293,7 @@ function PendingDetail({ item, options, onDone }: {
       {item.family_share && <p className="text-sm font-medium">Pago familiar · Aplicar {money(item.family_share.amount, item.currency)} de {money(item.family_share.total, item.currency)} a este ciclo.</p>}
       {item.without_treasury_note && <p className="text-sm text-muted-foreground">{item.without_treasury_note}</p>}
       {item.candidates.length === 0 && item.reported_txn_code
-        && <p className="text-sm text-muted-foreground">Ese código todavía no aparece en Treasury.</p>}
+        && <p className="text-sm text-muted-foreground">Ese código todavía no aparece en Tesorería.</p>}
       {item.candidates.map(hit => {
         const disabled = !usable.includes(hit);
         return <label key={hit.provider_payment_id}
@@ -314,33 +314,14 @@ function PendingDetail({ item, options, onDone }: {
       {reportedWithout && <label className="flex items-center gap-2 rounded-md border p-2 text-sm">
         <input type="radio" name={`op-${item.report_id}`} disabled={busy}
           checked={withoutTreasury} onChange={() => pick(SIN_OPERACION)} />
-        Validar sin operación de Treasury
+        Validar sin operación de Tesorería
       </label>}
       {!usable.length && !reportedWithout && <p className="text-sm text-muted-foreground">
-        Se reportó con código: espera a que la operación aparezca en Treasury u obsérvalo.
+        Se reportó con código: espera a que la operación aparezca en Tesorería u obsérvalo.
       </p>}
     </fieldset>
 
-    <fieldset className="space-y-2">
-      <legend className="text-sm font-medium">Lo vendido</legend>
-      <div className="flex flex-wrap items-end gap-2">
-        {ep ? <>
-          <Choice label="Programa" options={options.programas.map(row => [`programa:${row.id}`, row.nombre])}
-            value={sold.catalogRef} onChange={setSoldField('catalogRef')} disabled={busy} />
-          <Label className="grid gap-1">Versión<Input value={sold.version} onChange={event => setSoldField('version')(event.target.value)} disabled={busy} /></Label>
-          <Choice label="Modalidad" options={MODALITIES} value={sold.modality} onChange={setSoldField('modality')} disabled={busy} />
-        </> : <>
-          <Choice label="Curso" options={options.cursos.map(row => [`curso:${row.id}`, row.nombre])}
-            value={sold.catalogRef} disabled={busy}
-            onChange={value => setSold(current => ({
-              ...current, catalogRef: value,
-              schedule: current.schedule || options.cursos.find(row => `curso:${row.id}` === value)?.horario || '',
-            }))} />
-          <Label className="grid gap-1">Horario<Input value={sold.schedule} onChange={event => setSoldField('schedule')(event.target.value)} disabled={busy} /></Label>
-          <Choice label="Sede" options={options.sedes.map(row => [row.nombre, row.nombre])} value={sold.sede} onChange={setSoldField('sede')} disabled={busy} />
-        </>}
-      </div>
-    </fieldset>
+    <SoldFields {...{ ep, options, sold, setSold, busy }} />
 
     {observing ? <div className="flex flex-wrap items-end gap-2">
       <Label className="grid min-w-64 flex-1 gap-1">Observación para el asesor
@@ -364,5 +345,57 @@ function PendingDetail({ item, options, onDone }: {
       <Button type="button" disabled={busy || !canValidate} onClick={validate}>Validar</Button>
       <Button type="button" variant="outline" disabled={busy} onClick={() => setObserving(true)}>Observar</Button>
     </div>}
+  </div>;
+}
+
+
+export type Sold = ReturnType<typeof initialItem>;
+export function SoldFields({ ep, options, sold, setSold, busy }: {
+  ep: boolean; options: CrmEducationSaleOptions; sold: Sold; setSold: React.Dispatch<React.SetStateAction<Sold>>; busy: boolean;
+}) {
+  const setSoldField = (key: keyof typeof sold) => (value: string) => setSold(current => ({ ...current, [key]: value }));
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">Lo vendido</legend>
+      <div className="flex flex-wrap items-end gap-2">
+        {ep ? <>
+          <Choice label="Programa" options={options.programas.map(row => [`programa:${row.id}`, row.nombre])}
+            value={sold.catalogRef} onChange={setSoldField('catalogRef')} disabled={busy} />
+          <Label className="grid gap-1">Versión<Input value={sold.version} onChange={event => setSoldField('version')(event.target.value)} disabled={busy} /></Label>
+          <Choice label="Modalidad" options={MODALITIES} value={sold.modality} onChange={setSoldField('modality')} disabled={busy} />
+        </> : <>
+          <Choice label="Curso" options={options.cursos.map(row => [`curso:${row.id}`, row.nombre])}
+            value={sold.catalogRef} disabled={busy}
+            onChange={value => setSold(current => ({
+              ...current, catalogRef: value,
+              schedule: options.cursos.find(row => `curso:${row.id}` === value)?.horario || '',
+            }))} />
+          <Label className="grid gap-1">Horario<Input value={sold.schedule} onChange={event => setSoldField('schedule')(event.target.value)} disabled={busy} /></Label>
+          <Choice label="Sede" options={options.sedes.map(row => [row.nombre, row.nombre])} value={sold.sede} onChange={setSoldField('sede')} disabled={busy} />
+        </>}
+      </div>
+    </fieldset>
+  );
+}
+
+function Proof({ item }: { item: CrmEducationPendingPayment }) {
+  const [image, setImage] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!item.has_proof) return;
+    let active = true;
+    void api.paymentProof(item.report_id).then(res => { if (active) setImage(res.image); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [item.report_id, item.has_proof]);
+  if (!item.has_proof) return item.proof_url ? <a className="underline" href={item.proof_url} target="_blank" rel="noreferrer">Ver comprobante anterior</a> : null;
+  if (!image) return <p>{failed ? 'No se pudo abrir el comprobante.' : 'Cargando comprobante…'}</p>;
+  return <div className="grid justify-items-start gap-1">
+    <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      <img src={image} className={expanded ? 'max-h-[75vh] max-w-full' : 'h-24'} alt="Comprobante de pago" />
+      {expanded ? 'Reducir' : 'Ampliar'}
+    </button>
+    <a className="underline" download={`comprobante-${item.report_id}.${image.slice(11, image.indexOf(';'))}`} href={image}>Descargar</a>
   </div>;
 }

@@ -15,6 +15,7 @@ export function SaleDataForm({ participant, isContact, missing, disabled, onSave
 }) {
   const toast = useToast();
   const [draft, setDraft] = useState({
+    phone: '',
     name: participant.name ?? '',
     last_name: participant.last_name ?? '',
     document_id: participant.document_id ?? '',
@@ -34,6 +35,7 @@ export function SaleDataForm({ participant, isContact, missing, disabled, onSave
     setBusy(true);
     try {
       await api.patchCrmEducationPerson(participant.id, {
+        phone: draft.phone.trim() || undefined,
         name: draft.name.trim() || undefined,
         last_name: draft.last_name.trim() || undefined,
         document_id: draft.document_id.trim() || undefined,
@@ -60,6 +62,9 @@ export function SaleDataForm({ participant, isContact, missing, disabled, onSave
       <Label className="grid gap-1">Nombres<Input {...field('name')} /></Label>
       <Label className="grid gap-1">Apellidos<Input {...field('last_name')} /></Label>
       <Label className="grid gap-1">Documento (DNI, CE, pasaporte)<Input {...field('document_id')} maxLength={12} /></Label>
+      {missing.includes('celular') && <Label className="grid gap-1">Celular del participante
+        <Input type="tel" {...field('phone')} maxLength={16} />
+      </Label>}
       <Label className="grid gap-1">Correo<Input type="email" {...field('email')} /></Label>
       <Label className="grid gap-1">Fecha de nacimiento (opcional)<Input type="date" min="1900-01-01" max={new Date().toISOString().slice(0, 10)} {...field('birth_date')} /></Label>
       <Label className="grid gap-1">Distrito (opcional)<Input {...field('district')} /></Label>

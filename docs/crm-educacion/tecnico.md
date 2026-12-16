@@ -263,14 +263,15 @@ Estado del flujo: [../crm-educacion.md](../crm-educacion.md#pedidos-de-producto-
 | # | Dónde tocar |
 | --- | --- |
 | 1 | **Hecho local:** `EducacionAdvisorAvailability` + migración `20261216140000`; `GET/PUT availability`; `filterAvailable` en `distributeUnassigned`; `ensureAbsenceCover` en inbound WA; sync WA usa `nextActionOwnerEmail`; UI `crm-educacion-availability-panel.tsx` |
-| 2 | **Hecho local:** `AddLeadDialog` (lead); «Añadir toque» en Resumen/Actividad → `first-contact` del ciclo actual |
-| 3 | **Hecho local:** scroll independiente lista/ficha en `crm-educacion-cola-panel.tsx` |
+| 2 | **Hecho local:** `AddLeadDialog` (lead); «Añadir toque» en Resumen (Actividad reciente) y pestaña Actividad → `first-contact`; dueño o `can_assign` |
+| 3 | **Hecho local (corregido):** lista `max-h`+overflow; ficha `lg:sticky`+`max-h`+overflow en `crm-educacion-cola-panel.tsx` |
+| — | **Tablero (local):** `CycleBoard` altura viewport + scroll por columna; búsqueda compartida (`params.query`) con debounce y empty «Sin coincidencias»; ficha en Dialog |
 | 4 | **Hecho local:** línea ONE en header WA (`ConversationsInboxPage`); sin 3ª columna |
 | 5 | **Hecho local:** fecha flotante en `InboxMessageScroller` + `data-chat-date` |
 | 6 | **Hecho local:** `PAYMENT_METHODS_WITHOUT_TREASURY` (12 medios); API exige N° ≥4; UI ONE/WA sin «opcional» |
-| 7 | **Hecho local:** `PaymentParticipantPicker` en pestaña Pago; WA: copy + link Familia ONE |
+| 7 | **Hecho local:** ONE y WA permiten elegir o crear participante y enviar datos del catálogo a Caja. **UI:** un solo «Reportar pago» en ficha (`lookup` + `report-payment`; sin CTA Asociar ni dependencia de `waCycleId` para el botón) |
 | 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id`; `ensureLegacyPendingReports` si Caja quedó vacía post-migrate |
-| 9 | **Hecho local:** `observeByCaja` → `observacion_caja`; `readPage` pending: Caja → unread → reminder → resto |
+| 9 | **Hecho local:** Pendientes prioriza reportes observados incluso en ciclos cerrados. `correctedFromId` enlaza una única corrección al original |
 | 10 | **Hecho local:** banner `observacion_caja` + auto tab Pago + `showPayment` |
-| 11 | **Hecho local:** `ChatMessageBubble` «Adjuntar comprobante»; `proofUrl` en associate → `EducacionPaymentReport.proofUrl`; Caja enlace |
+| 11 | **Hecho local:** `proofMessageId` → WA verifica conversación y lee S3 → ONE guarda `EducacionPaymentProof`. Caja usa `GET payments/:id/proof` |
 | 12 | **Hecho local:** `crm-educacion-caja-panel.tsx` tabs + tabla + copiar; `GET payments/pending?status=` |

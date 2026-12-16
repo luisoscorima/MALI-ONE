@@ -104,12 +104,14 @@ Investigación en ONE + mali-whatsapp. No borrar el progreso de arriba. Orden po
 
 | # | Pedido | Estado | Esfuerzo |
 | --- | --- | --- | --- |
-| 3 | Ficha sticky / scroll independiente en lista CRM | **Hecho en local (16/12):** lista y ficha con scroll independiente (`max-h` + `overflow-y-auto`) | **S** |
+| 3 | Ficha sticky / scroll independiente en lista CRM | **Hecho en local (16/12, corregido):** lista `max-h`+`overflow-y-auto`; ficha `lg:sticky` + `max-h`+`overflow-y-auto` (el `max-h` solo en el grid no bastaba: scrolleaba la página) | **S** |
 | 4 | Encabezado ONE en mali-whatsapp no tape el chat | **Hecho en local (16/12):** línea compacta `ONE · etapa · asesor` **dentro** del header (sin 3ª columna) | **M** |
 | 5 | Fecha flotante al scrollear el chat (como WhatsApp) | **Hecho en local (16/12):** chip flotante según marcador de día visible | **S–M** |
-| 2 | Botones «Añadir lead» vs «Añadir toque» | **Hecho en local (16/12):** lead con ficha al buscar; «Añadir toque» en Resumen y Actividad sobre el ciclo actual | **S** |
+| 2 | Botones «Añadir lead» vs «Añadir toque» | **Hecho en local (16/12):** lead con ficha al buscar; «Añadir toque» en Resumen (Actividad reciente) y pestaña Actividad (`can_assign`) | **S** |
 
 **UI #3:** en desktop, `lg: sticky` en la columna de la ficha + `max-h`/`overflow-y-auto` en lista y ficha por separado (mismo grid de 2 columnas). En móvil, el diálogo a pantalla completa que ya existe.
+
+**Tablero (16/12 local):** columnas con altura viewport y scroll vertical propio; tablero scrollea en horizontal; el buscador de la barra (mismo que Lista) filtra cards en todas las columnas; ficha al click en diálogo (sin sticky lateral).
 
 **UI #4:** ONE en una línea del bloque de identidad del header (no tapa el chat ni abre columna).
 
@@ -127,11 +129,11 @@ reparto (turnos weekday+hora no se usan). Sin fila = disponible; `available=fals
 | # | Pedido | Estado | Esfuerzo |
 | --- | --- | --- | --- |
 | 6 | Ampliar medios «sin Treasury» | **Hecho local:** 12 medios; todos exigen N° de operación (API + UI ONE/WA) | **S** |
-| 7 | Asociar pago + participantes pendientes (ONE + WA) | **Hecho local:** picker inline en Pago (ONE); WA edita el actual y link a Familia en ONE | **M** |
+| 7 | Asociar pago + participantes pendientes (ONE + WA) | **Hecho local:** selección y alta de participante, catálogo y datos de boleta en ONE y WA. **UI 16/12:** un solo «Reportar pago» en ficha (lookup Tesorería + sin operación); sin CTA «Asociar» | **M** |
 | 8 | Varios pagos en una ficha sin reemplazar | **Hecho local:** `EducacionPaymentReport`; Caja ve un ítem por reporte (`report_id`) | **L** |
 | 9 | Caja observa → Pendientes antes de No leídos | **Hecho local:** `observacion_caja` primero en Pendientes (antes que no leídos) | **S** |
 | 10 | Tras rechazo de caja, completar datos desde la ficha | **Hecho local:** banner + abre pestaña Pago con formulario | **S–M** |
-| 11 | WA: adjuntar comprobante desde imagen → asociar pago; ver en Caja | **Hecho local:** botón en imagen (etapas promesa/pago); `proofUrl` → Caja | **L** |
+| 11 | WA: adjuntar comprobante desde imagen → asociar pago; ver en Caja | **Hecho local:** copia por reporte en ONE, ampliación y descarga en Caja | **L** |
 | 12 | Vista Cajero: tabs Por boletear / Boleteados / Observados / Todos; lista; copiar | **Hecho local:** tabla densa + tabs + copiar; reciente→antiguo; detalle en fila | **M** |
 
 **UI #12:** tabla densa (filas) + filtros tipo pestaña; columnas copiables (nombre, doc, curso, horario, sede, importe, código). Detalle en fila expandida.

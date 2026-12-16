@@ -534,7 +534,7 @@ export class EducacionCycleService {
       where: { waCycleId }, orderBy: { createdAt: 'desc' },
       select: {
         id: true, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true, paymentReviewPending: true,
-        nextActionType: true, nextActionAt: true, interestCourse: true, category: true,
+        nextActionType: true, nextActionAt: true, interestCourse: true, interestSede: true, category: true,
         person: { select: { id: true, name: true, lastName: true, documentId: true, email: true, phone: true } },
         beneficiary: { select: { id: true, name: true, lastName: true, documentId: true, email: true, phone: true } },
         captureSourceSlug: true, captureMedium: true, captureCampaign: true, captureDetail: true, captureSystem: true,
@@ -544,6 +544,7 @@ export class EducacionCycleService {
     if (!row) return null;
     return {
       payment_data: {
+        contactId: row.person.id,
         participantId: (row.beneficiary ?? row.person).id,
         participant: row.beneficiary ? [row.beneficiary.name, row.beneficiary.lastName].filter(Boolean).join(' ') || 'Participante' : null,
         missing: missingSaleData(row.person, row.beneficiary),
@@ -552,7 +553,7 @@ export class EducacionCycleService {
       closed_at: row.closedAt?.toISOString() ?? null, close_reason: row.closeReason,
       advisor_email: row.advisorEmail?.toLowerCase() ?? null, payment_review_pending: row.paymentReviewPending,
       next_action_type: row.nextActionType, next_action_at: row.nextActionAt?.toISOString() ?? null,
-      interest_course: row.interestCourse,
+      interest_course: row.interestCourse, interest_sede: row.interestSede,
       captacion: captacionDto(row.captureSourceSlug ? {
         source: row.captureSourceSlug, medium: row.captureMedium as Captacion['medium'], campaign: row.captureCampaign,
         detail: row.captureDetail, system: row.captureSystem as Captacion['system'],
@@ -581,7 +582,7 @@ export class EducacionCycleService {
         sales: {
           include: {
             applications: { where: { reversedAt: null } },
-            paymentReports: { where: { status: 'pending' }, orderBy: { createdAt: 'asc' } },
+            paymentReports: { where: { status: { in: ['pending', 'observed'] } }, orderBy: { createdAt: 'asc' } },
           },
         },
         activities: { orderBy: { occurredAt: 'desc' } },
@@ -714,7 +715,11 @@ export class EducacionCycleService {
             amount_applied: applied,
             balance: Math.max(0, Number(sale.amountAgreed) - applied),
             reported_txn_code: sale.reportedTxnCode,
-            pending_reports: sale.paymentReports.map(r => ({
+            observed_reports: sale.paymentReports.filter(r => r.status === 'observed').map(r => ({
+              id: r.id, amount: Number(r.amount), code: r.reportedTxnCode, method: r.reportedMethod,
+              note: r.observedNote, item: r.soldItem,
+            })),
+            pending_reports: sale.paymentReports.filter(r => r.status === 'pending').map(r => ({
               id: r.id,
               amount: Number(r.amount),
               reported_txn_code: r.reportedTxnCode,
@@ -882,11 +887,14 @@ export class EducacionCycleService {
       { person: { waContactId: { in: [...waUnreadContacts] } } },
       { prospectiaConversationId: { in: [...prospectiaUnread] } },
     ] };
-    const cajaObserved = { nextActionType: 'observacion_caja' };
+    const cajaObserved = { OR: [
+      { nextActionType: 'observacion_caja' },
+      { sales: { some: { paymentReports: { some: { status: 'observed' } } } } },
+    ] };
     const reminder = { nextActionType: 'observacion', nextActionAt: { lte: endOfLimaDay(now) } };
-    if (params.bucket === 'pending') clauses.push({ closedAt: null, OR: [
-      cajaObserved, unread, reminder, { stageSlug: { in: PENDING_STAGES.flatMap(rawStageSlugs) } },
-    ] });
+    if (params.bucket === 'pending') clauses.push({ OR: [cajaObserved, { closedAt: null, OR: [
+      unread, reminder, { stageSlug: { in: PENDING_STAGES.flatMap(rawStageSlugs) } },
+    ] }] });
     if (params.origin) clauses.push({ channel: { in: [...EDUCACION_ORIGIN_CHANNELS[params.origin]] } });
     // Llamadas y gestiones manuales pueden estar ligadas solo al ciclo de WA (sin oportunidad en ONE).
     const activitySystem = params.interaction === 'anura' || params.interaction === 'manual' ? params.interaction : null;

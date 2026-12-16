@@ -29,7 +29,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
         if (q.select) return [];
         const group = q.where.AND[1];
         let rows: ReturnType<typeof oneRow>[];
-        if (group.nextActionType === 'observacion_caja') rows = [caja];
+        if (group.OR?.[0]?.nextActionType === 'observacion_caja') rows = [caja];
         else if (group.OR) rows = [unread];
         else if (group.nextActionType === 'observacion') {
           assert.equal(group.nextActionAt.lte.toISOString().slice(11), '04:59:59.999Z');

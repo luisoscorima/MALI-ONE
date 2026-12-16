@@ -1254,10 +1254,13 @@ model EducacionPaymentReport {
   reportedTxnCode String?
   reportedMethod  String?
   notes           String?
-  /// URL de la imagen del comprobante (p. ej. media de mali-whatsapp); no se sube a S3 de ONE.
+  correctedFromId String? @unique
+  soldItem Json?
+  proof EducacionPaymentProof?
+  /// Enlace de comprobantes antiguos.
   proofUrl        String?
   reportedByEmail String
-  /// pending | confirmed | observed
+  /// pending | confirmed | observed | corrected
   status          String        @default("pending")
   observedNote    String?
   observedAt      DateTime?
@@ -1267,6 +1270,13 @@ model EducacionPaymentReport {
   @@index([saleId, status])
   @@index([opportunityId, status])
   @@index([status, createdAt])
+}
+
+model EducacionPaymentProof {
+  reportId String @id
+  report EducacionPaymentReport @relation(fields: [reportId], references: [id])
+  image Bytes
+  mime String
 }
 
 model EducacionSaleItem {

@@ -16,7 +16,9 @@ import {
 import { Type } from 'class-transformer';
 import { Public } from '../../core/guards/public.decorator';
 import { EducacionSaleService } from './educacion-sale.service';
-import { AssociatePaymentBody } from './crm-educacion.controller';
+import { CatalogEducacionService } from '../catalog-educacion/catalog-educacion.service';
+import { EducacionFamilyService } from './educacion-family.service';
+import { AssociatePaymentBody, ParticipantBody, SoldItemBody } from './crm-educacion.controller';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 import { EducacionChannelEventService } from './educacion-channel-event.service';
@@ -39,7 +41,15 @@ class CompletePaymentDataBody extends WaContactSnapshot {
   @IsOptional() @IsEmail() @MaxLength(180) declare email?: string;
 }
 
+class PaymentOptionsBody extends ParticipantBody {
+  @IsInt() @Min(1) waCycleId!: number;
+  @IsOptional() @IsString() actorEmail?: string;
+}
+
 class InternalAssociateBody extends AssociatePaymentBody {
+  @IsOptional() @IsString() @MaxLength(120) correctedFromId?: string;
+  @IsOptional() @IsString() @MaxLength(11200000) proofImage?: string;
+  @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
   @IsOptional() @IsString() @MaxLength(120) participantId?: string;
   @IsOptional() @IsString() @MaxLength(200) actorEmail?: string;
   /** Datos del contacto en mali-whatsapp para completar los vacíos en ONE. */
@@ -82,6 +92,8 @@ export class CrmEducacionInternalController {
     private readonly paymentFlow: EducacionPaymentFlowService,
     private readonly config: ConfigService,
     private readonly cycles: EducacionCycleService,
+    private readonly catalog: CatalogEducacionService,
+    private readonly families: EducacionFamilyService,
   ) {}
 
   private assertServiceToken(headerToken?: string, authorization?: string): void {
@@ -132,6 +144,26 @@ export class CrmEducacionInternalController {
   }
 
   @Public()
+  @Post('payments/options')
+  async paymentOptions(@Body() body: PaymentOptionsBody,
+    @Headers('x-crm-educacion-service-token') token?: string) {
+    this.assertServiceToken(token);
+    const cycle = await this.cycles.summaryForWaCycle(body.waCycleId);
+    if (!cycle) throw new UnauthorizedException('Ciclo de ONE no disponible');
+    const { members } = await this.families.family(cycle.payment_data.contactId);
+    if (body.person_id || body.same_as_contact || body.person) {
+      if (body.person_id && !members.some(m => m.id === body.person_id)) throw new UnauthorizedException();
+      return this.families.setParticipant(cycle.opportunity_id, {
+        sameAsContact: body.same_as_contact, personId: body.person_id,
+        person: body.person && { name: body.person.name, lastName: body.person.last_name, documentId: body.person.document_id },
+      }, body.actorEmail || 'mali-whatsapp@system');
+    }
+    return { ...await this.catalog.options(), observed: await this.paymentFlow.observedPayments(cycle.opportunity_id),
+      contactId: cycle.payment_data.contactId,
+      members: members.map(m => ({ id: m.id, name: [m.name, m.last_name].filter(Boolean).join(' ') })) };
+  }
+
+  @Public()
   @Post('payments/associate')
   associate(
     @Body() body: InternalAssociateBody,
@@ -147,6 +179,9 @@ export class CrmEducacionInternalController {
       withoutTreasury: body.withoutTreasuryMethod ? { method: body.withoutTreasuryMethod, note: body.note } : undefined,
       itemLabel: body.itemLabel,
       proofUrl: body.proofUrl,
+      correctedFromId: body.correctedFromId,
+      proofImage: body.proofImage,
+      item: body.item && { ...body.item, catalogRef: body.item.catalog_ref },
       contact: body.contact,
       participantId: body.participantId,
       actorEmail: body.actorEmail?.trim().toLowerCase() || 'mali-whatsapp@system',

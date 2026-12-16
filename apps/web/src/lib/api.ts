@@ -479,6 +479,7 @@ export type CrmEducationPendingPayment = {
   report_amount: number;
   family_share?: { amount: number; total: number } | null;
   reported_txn_code: string | null; reported_method: CrmEducationPaymentMethod | null; without_treasury_note: string | null;
+  has_proof?: boolean;
   proof_url?: string | null;
   observed_note?: string | null;
   candidates: Array<{
@@ -1097,6 +1098,7 @@ export const api = {
   }),
   getCrmEducationSaleOptions: () => request<CrmEducationSaleOptions>('/api/crm-educacion/sale-options'),
   patchCrmEducationPerson: (id: string, body: {
+    phone?: string;
     name?: string; last_name?: string; email?: string; document_id?: string;
     birth_date?: string | null; district?: string | null;
   }) => request<CrmEducationSalePerson>(`/api/crm-educacion/persons/${encodeURIComponent(id)}`, {
@@ -1250,6 +1252,7 @@ export const api = {
       stage_history?: Array<{ id: string; date: string; previous: string; next: string; actor: string; actor_name?: string | null; system?: string; note: string | null }>;
       id: string;
       wa_cycle_id: number | null;
+      category: string;
       stage_slug: string; closed_at: string | null; close_reason: string | null;
       channel?: string;
       observation?: { text: string; actor: string | null; date: string; remind_at?: string | null } | null;
@@ -1262,6 +1265,8 @@ export const api = {
       sale: {
         payment_status: string; balance: number; status?: string; amount_agreed?: number;
         amount_applied?: number; reported_txn_code?: string | null;
+        observed_reports?: Array<{ id: string; amount: number; code: string | null; method: CrmEducationPaymentMethod | null;
+          note: string | null; item: { catalogRef: string; schedule: string | null; sede: string | null; modality: string | null; version: string | null } | null }>;
         pending_reports?: Array<{
           id: string; amount: number; reported_txn_code: string | null;
           reported_method: string | null; reported_at: string;
@@ -1308,7 +1313,10 @@ export const api = {
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/first-contact`, {
     method: 'POST', body: JSON.stringify(body),
   }),
+  paymentProof: (id: string) => request<{ image: string }>(`/api/crm-educacion/payments/${id}/proof`),
   reportCrmEducationPayment: (id: string, body: {
+    correctedFromId?: string; participantId?: string;
+    item?: { catalog_ref: string; schedule?: string; sede?: string; modality?: string; version?: string };
     transaction_code?: string;
     amount_agreed: number;
     without_treasury_method?: CrmEducationPaymentMethod;

@@ -337,6 +337,7 @@ export class EducacionOpportunityService {
   /** Alta nativa ONE (manual/widget). Escritor = one. */
   /** Ficha de la persona (contacto o participante): datos que Caja necesita para boletear. */
   async patchPerson(id: string, input: {
+    phone?: string;
     name?: string; lastName?: string; email?: string | null; documentId?: string | null;
     birthDate?: string | null; district?: string | null;
   }) {
@@ -352,8 +353,9 @@ export class EducacionOpportunityService {
       }
     }
     const updated = await this.prisma.educacionPerson.update({
-      where: { id },
+      where: { id, ...(input.phone ? { OR: [{ phone: null }, { phone: '' }] } : {}) },
       data: {
+        phone: input.phone,
         name: text(input.name) ?? undefined,
         lastName: text(input.lastName) ?? undefined,
         email: text(input.email)?.toLowerCase() ?? (input.email === undefined ? undefined : null),
@@ -363,7 +365,7 @@ export class EducacionOpportunityService {
       },
     });
     return {
-      id: updated.id, name: updated.name, last_name: updated.lastName, email: updated.email,
+      id: updated.id, name: updated.name, last_name: updated.lastName, email: updated.email, phone: updated.phone,
       document_id: updated.documentId, birth_date: updated.birthDate?.toISOString().slice(0, 10) ?? null,
       district: updated.district,
     };

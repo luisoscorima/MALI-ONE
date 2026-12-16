@@ -1,3 +1,6 @@
+import { PaymentParticipantPicker } from './crm-educacion-payment-participant';
+import { SaleDataForm } from './crm-educacion-sale-data-form';
+import { SoldFields, initialItem, type Sold } from './crm-educacion-caja-panel';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { useSearchParams } from 'react-router-dom';
@@ -261,7 +264,6 @@ export function CrmEducacionPage() {
   const [managementCatalog, setManagementCatalog] = useState<EducationManagementCatalog>({ advisors: [], statuses: [] });
   const [managementSaving, setManagementSaving] = useState(false);
   const [distributing, setDistributing] = useState<'carga' | 'equitativo' | null>(null);
-  const [paymentDialogCycle, setPaymentDialogCycle] = useState<number | null>(null);
   const [paymentCyclePrefill, setPaymentCyclePrefill] = useState('');
   const [ingestingProspectia, setIngestingProspectia] = useState(false);
   const [prospectiaIngestWatch, setProspectiaIngestWatch] = useState(0);
@@ -722,7 +724,7 @@ export function CrmEducacionPage() {
             setPaymentCyclePrefill(String(cycle.id));
             setTab('payments');
           }}>
-          Asociar pago
+          Reportar pago
         </Button>
       </div>;
     } },
@@ -1026,15 +1028,6 @@ export function CrmEducacionPage() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    <Dialog open={paymentDialogCycle !== null} onOpenChange={open => { if (!open) setPaymentDialogCycle(null); }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Asociar pago</DialogTitle>
-          <DialogDescription>Selecciona la operación de Treasury para el ciclo #{paymentDialogCycle}.</DialogDescription>
-        </DialogHeader>
-        {paymentDialogCycle !== null && <AssociatePaymentPanel initialCycleId={String(paymentDialogCycle)} fixedCycle />}
-      </DialogContent>
-    </Dialog>
     <PageHeader
       title="CRM Educación"
       actions={<>
@@ -1066,7 +1059,7 @@ export function CrmEducacionPage() {
     </div>}
     <Tabs value={tab} onValueChange={(value) => setTab(value)}>
       <TabsContent value="cola" className="space-y-4">
-        <CrmEducacionColaPanel categoria="all" onAssociatePayment={setPaymentDialogCycle}
+        <CrmEducacionColaPanel categoria="all"
           onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-6">
             <CrmEducacionAvailabilityPanel />
             <div className="space-y-4">
@@ -1514,6 +1507,28 @@ function AssociatePaymentPanel({
 }) {
   const toast = useToast();
   const [cycleId, setCycleId] = useState(initialCycleId);
+  const [detail, setDetail] = useState<Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>>();
+  const [options, setOptions] = useState<Awaited<ReturnType<typeof api.getCrmEducationSaleOptions>>>();
+  const [revision, setRevision] = useState(0);
+  const [problem, setProblem] = useState('');
+  const [sold, setSold] = useState<Sold>({ catalogRef: '', schedule: '', sede: '', version: '', modality: '' });
+  const ep = detail?.category === 'ep';
+  useEffect(() => {
+    setDetail(undefined);
+    setProblem('');
+    if (!/^[1-9][0-9]*$/.test(cycleId)) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void Promise.all([api.getCrmEducationCycleDetail('wa-cycle-' + cycleId), api.getCrmEducationSaleOptions()])
+        .then(([cycle, catalog]) => {
+          if (!active) return;
+          setDetail(cycle);
+          setOptions(catalog);
+          setSold(initialItem({ ...cycle, item: null }, catalog, cycle.category === 'ep'));
+        }).catch(() => { if (active) setProblem('No se pudo abrir la ficha o el catálogo de ONE.'); });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [cycleId, revision]);
   const [provider, setProvider] = useState('all');
   const [code, setCode] = useState('');
   const [amount, setAmount] = useState('');
@@ -1537,7 +1552,7 @@ function AssociatePaymentPanel({
     try {
       const data = await api.lookupCrmEducationPayment(code.trim(), provider);
       setHits(data.hits);
-      if (!data.hits.length) toast.error('Sin coincidencias. Si no aparece, repórtalo sin operación en Treasury.');
+      if (!data.hits.length) toast.error('Sin coincidencias. Si no aparece, repórtalo sin operación en Tesorería.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Error al buscar');
     } finally {
@@ -1562,12 +1577,19 @@ function AssociatePaymentPanel({
     }
     setBusy(true);
     try {
-      await api.associateCrmEducationPayment({
-        waCycleId,
-        amountAgreed: Number(amount),
-        transactionCode: transactionCode || undefined,
-        ...(withoutMethod ? { withoutTreasuryMethod: withoutMethod, note: note.trim() || undefined } : {}),
+      if (!detail || detail.wa_cycle_id !== waCycleId) return;
+      await api.reportCrmEducationPayment(detail.id, {
+        participantId: detail.beneficiary?.id ?? detail.person.id,
+        amount_agreed: Number(amount), transaction_code: transactionCode,
+        item: { catalog_ref: sold.catalogRef, ...(ep ? { version: sold.version, modality: sold.modality }
+          : { schedule: sold.schedule, sede: sold.sede }) },
+        ...(withoutMethod ? { without_treasury_method: withoutMethod, note: note.trim() || undefined } : {}),
       });
+      setAmount('');
+      setCode('');
+      setHits([]);
+      setSelectedCode(null);
+      setRevision(r => r + 1);
       toast.success('Pago reportado. Queda en Pago reportado hasta que Caja lo valide.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'No se pudo reportar el pago');
@@ -1588,13 +1610,22 @@ function AssociatePaymentPanel({
       </div>
     </>}
     <div className="space-y-1">
-      <Label>Importe acordado (S/)</Label>
+      {problem && <p role="alert">{problem}</p>}
+      {detail && options && <>
+        {!detail.closed_at && <PaymentParticipantPicker opportunityId={detail.id} contactId={detail.person.id}
+          participantId={detail.beneficiary?.id ?? null} disabled={busy || Boolean(detail.sale?.pending_reports?.length)}
+          onChanged={() => setRevision(r => r + 1)} />}
+        <SaleDataForm participant={detail.beneficiary ?? detail.person} isContact={!detail.beneficiary}
+          missing={detail.missing_fields ?? []} disabled={busy} onSaved={() => setRevision(r => r + 1)} />
+        <SoldFields {...{ ep, options, sold, setSold, busy }} />
+      </>}
+      <Label>Importe de este pago (S/)</Label>
       <Input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
     </div>
     <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" checked={Boolean(withoutMethod)}
         onChange={(e) => { setSelectedCode(null); setWithoutMethod(e.target.checked ? 'efectivo' : ''); }} />
-      No encuentro la operación en Treasury
+      No encuentro la operación en Tesorería
     </label>
     {withoutMethod ? <div className="grid gap-3 sm:grid-cols-2">
       <div className="space-y-1">
@@ -1636,10 +1667,11 @@ function AssociatePaymentPanel({
     </>}
     <div className="flex gap-2">
       {!withoutMethod && <Button type="button" variant="outline" disabled={busy || code.trim().length < 4} onClick={() => void lookup()}>
-        Buscar
+        Buscar en Tesorería
       </Button>}
       <Button type="button"
-        disabled={busy || selectedBlocked || !cycleId || !(Number(amount) > 0)
+        disabled={busy || !detail || Boolean(detail.missing_fields?.length) || !sold.catalogRef
+          || !(ep ? sold.version && sold.modality : sold.schedule && sold.sede) || selectedBlocked || !cycleId || !(Number(amount) > 0)
           || (!selectedCode && code.trim().length < 4)}
         onClick={() => void associate()}>
         Reportar pago

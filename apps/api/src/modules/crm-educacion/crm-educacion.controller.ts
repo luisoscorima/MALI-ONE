@@ -263,6 +263,7 @@ export class AssociatePaymentBody {
 }
 
 class PatchPersonBody {
+  @IsOptional() @Matches(/^\+?[0-9]{7,15}$/) phone?: string;
   @IsOptional() @IsString() @MaxLength(150) name?: string;
   @IsOptional() @IsString() @MaxLength(150) last_name?: string;
   @IsOptional() @IsEmail() email?: string;
@@ -278,7 +279,7 @@ class NewParticipantBody {
 }
 
 /** Uno de los tres: el mismo contacto, una persona existente o una nueva. */
-class ParticipantBody {
+export class ParticipantBody {
   @IsOptional() @IsBoolean() same_as_contact?: boolean;
   @IsOptional() @IsString() @MaxLength(64) person_id?: string;
   @IsOptional() @ValidateNested() @Type(() => NewParticipantBody) person?: NewParticipantBody;
@@ -339,7 +340,19 @@ class ConfirmAnuraBody {
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
 }
 
+export class SoldItemBody {
+  /** programa:<id> (Extensión Profesional) | curso:<id> (Cursos) */
+  @IsString() @MaxLength(80) catalog_ref!: string;
+  @IsOptional() @IsString() @MaxLength(80) version?: string;
+  @IsOptional() @IsIn(['presencial', 'virtual', 'hibrida']) modality?: string;
+  @IsOptional() @IsString() @MaxLength(120) schedule?: string;
+  @IsOptional() @IsString() @MaxLength(120) sede?: string;
+}
+
 class ReportPaymentBody {
+  @IsOptional() @IsString() @MaxLength(120) correctedFromId?: string;
+  @IsOptional() @IsString() @MaxLength(120) participantId?: string;
+  @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
   @IsOptional() @IsString() @MaxLength(120) transaction_code?: string;
   @IsNumber() @Min(0.01) amount_agreed!: number;
   @IsOptional() @IsIn(Object.keys(PAYMENT_METHODS_WITHOUT_TREASURY)) without_treasury_method?: PaymentMethodWithoutTreasury;
@@ -361,15 +374,6 @@ class SharedDepositBody {
   @IsOptional() @IsString() provider_payment_id?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => SharedDepositAllocBody)
   allocations?: SharedDepositAllocBody[];
-}
-
-class SoldItemBody {
-  /** programa:<id> (Extensión Profesional) | curso:<id> (Cursos) */
-  @IsString() @MaxLength(80) catalog_ref!: string;
-  @IsOptional() @IsString() @MaxLength(80) version?: string;
-  @IsOptional() @IsIn(['presencial', 'virtual', 'hibrida']) modality?: string;
-  @IsOptional() @IsString() @MaxLength(120) schedule?: string;
-  @IsOptional() @IsString() @MaxLength(120) sede?: string;
 }
 
 class ConfirmCajaBody {
@@ -827,6 +831,7 @@ export class CrmEducacionController {
   @Patch('persons/:id')
   patchPerson(@Param('id') id: string, @Body() body: PatchPersonBody) {
     return this.opportunities.patchPerson(id, {
+      phone: body.phone,
       name: body.name,
       lastName: body.last_name,
       email: body.email,
@@ -1107,6 +1112,9 @@ export class CrmEducacionController {
       transactionCode: body.transaction_code,
       amountAgreed: body.amount_agreed,
       withoutTreasury: body.without_treasury_method ? { method: body.without_treasury_method, note: body.note } : undefined,
+      correctedFromId: body.correctedFromId,
+      participantId: body.participantId,
+      item: body.item && { ...body.item, catalogRef: body.item.catalog_ref },
       itemLabel: body.item_label,
       proofUrl: body.proof_url,
       actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
@@ -1114,6 +1122,12 @@ export class CrmEducacionController {
   }
 
   /** Lista de Caja: por defecto pendientes; `status` = pending|confirmed|observed|all. */
+  @Get('payments/:id/proof')
+  paymentProof(@Param('id') id: string, @Req() req: Request) {
+    this.cajaEmail(req);
+    return this.paymentFlow.proof(id);
+  }
+
   @Get('payments/pending')
   pendingPayments(@Query('status') status?: string) {
     const allowed = ['pending', 'confirmed', 'observed', 'all'] as const;

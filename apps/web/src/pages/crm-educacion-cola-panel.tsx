@@ -15,18 +15,26 @@ import {
   api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPaymentMethod, type EducationCategoryScope,
 } from '@/lib/api';
 import { CALL_RESULT_LABELS } from '@/lib/crm-educacion-labels';
-import { CrmEducacionCajaPanel } from './crm-educacion-caja-panel';
+import { CrmEducacionCajaPanel, SoldFields, initialItem, type Sold } from './crm-educacion-caja-panel';
 import { SaleDataForm } from './crm-educacion-sale-data-form';
 import { PaymentParticipantPicker } from './crm-educacion-payment-participant';
 import { FamilyPanel } from './crm-educacion-family-panel';
 import { CrmEducacionOwnerReviewPanel } from './crm-educacion-owner-review-panel';
 import { downloadLeadsTemplate, readLeadsFile } from '@/lib/crm-educacion-leads-import';
+import { TreasuryStatusBadge } from './treasury-status';
 import {
   Badge, Button, Card, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, DialogTrigger, Input, Label, Pagination, Popover, PopoverContent, PopoverTrigger,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui';
+
+const PAYMENT_PROVIDERS = [
+  { id: 'all', label: 'Todas las fuentes' },
+  { id: 'niubiz', label: 'Niubiz' },
+  { id: 'paycash', label: 'PagoEfectivo' },
+  { id: 'mercadopago', label: 'Mercado Pago' },
+] as const;
 
 type Advisor = Awaited<ReturnType<typeof api.listCrmEducationAdvisors>>[number];
 type Queue = Awaited<ReturnType<typeof api.listCrmEducationQueue>>;
@@ -206,11 +214,10 @@ function Picker({ label, options, value, onChange }: {
   </div>;
 }
 
-export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkChange, onAssociatePayment }: {
+export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkChange }: {
   categoria: EducationCategoryScope;
   teamWorkContent: ReactNode;
   onTeamWorkChange: (active: boolean) => void;
-  onAssociatePayment: (id: number) => void;
 }) {
   const { user } = useAuth();
   const [mode, setMode] = useState<Mode>('advisor');
@@ -303,7 +310,7 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
         : view === 'owners' ? <TabsContent value="owners" className="pt-2"><CrmEducacionOwnerReviewPanel /></TabsContent>
         : <TabsContent value={view} className="pt-2">
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
-            onAssociatePayment={onAssociatePayment} view={view} advisors={advisors ?? []} actor={email}
+            view={view} advisors={advisors ?? []} actor={email}
             advisor={view === 'queue' ? 'all' : advisor}
             ready={view === 'queue' || Boolean(advisors) || advisorError}
             onOwnersChanged={() => setRefreshDirectory(value => value + 1)} />
@@ -413,14 +420,13 @@ function lastContactLabel(iso?: string | null) {
   return limaDay(date) === limaDay(new Date()) ? `Hoy ${shortTime.format(date)}` : shortDate.format(date);
 }
 
-function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged, onAssociatePayment }: {
+function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged }: {
   categoria: EducationCategoryScope;
   view: Exclude<View, 'management' | 'owners'>;
   advisors: Advisor[];
   actor: string;
   advisor: string;
   ready: boolean;
-  onAssociatePayment: (id: number) => void;
   onOwnersChanged: () => void;
 }) {
   const tabs = listTabs[view];
@@ -543,7 +549,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const resolveTabs = tabs.filter(item => item.resolve);
 
   const detailProps = {
-    live, portfolioAdvisor: view === 'cycles' ? advisor : undefined, onAssociatePayment,
+    live, portfolioAdvisor: view === 'cycles' ? advisor : undefined,
     advisors, actor, canAssign: Boolean(queue?.can_assign),
     // Cambiar el asesor solo desde la vista Coordinador (Cola del equipo), no desde la bandeja del asesor.
     fromTeamView: view === 'queue',
@@ -684,34 +690,33 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
             onBack={() => setBoardRow(undefined)} onRelated={setBoardRow} />}
         </DialogContent>
       </Dialog>
-    </> : <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:max-h-[calc(100dvh-11rem)]">
-      <Card className={`gap-0 py-0 lg:min-h-0 lg:flex-col lg:overflow-hidden ${row ? 'hidden lg:flex' : 'flex flex-col'}`}>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {error ? <div className="p-4"><AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setRevision(value => value + 1)}>Reintentar</Button></AlertBanner></div>
-            : loading ? <div className="p-4"><TableShellSkeleton rows={5} cols={2} density="compact" /></div>
-              : queue?.items.length ? <ul className="divide-y">
-                {queue.items.map(item => {
-                  const selected = selection === item.id && !relatedRow;
-                  return <li key={item.id}>
-                    <button type="button" aria-current={selected ? 'true' : undefined}
-                      onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
-                      className={`flex w-full items-center gap-3 border-l-2 px-4 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent focus-visible:outline-none ${selected ? 'border-l-primary bg-accent' : 'border-l-transparent'}`}>
-                      <Initials name={personName(item.person)} />
-                      <CycleSummary item={item} advisors={view === 'queue' ? advisors : undefined} />
-                      <span className="flex shrink-0 flex-col items-end gap-1">
-                        <StageBadge cycle={item} />
-                        {item.last_contact_at && <span className="text-xs tabular-nums text-muted-foreground" title="Último contacto">{lastContactLabel(item.last_contact_at)}</span>}
-                      </span>
-                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    </button>
-                  </li>;
-                })}
-              </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda, otros filtros o cambia de pestaña." />}
-        </div>
-        {queue && queue.total > pageSize && <Pagination className="shrink-0 border-t p-3" page={queue.page}
+    </> : <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      {/* Desktop: cada columna scrollea sola; sticky evita que la ficha se vaya con el scroll de página. */}
+      <Card className={`gap-0 py-0 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto ${row ? 'hidden lg:block' : ''}`}>
+        {error ? <div className="p-4"><AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setRevision(value => value + 1)}>Reintentar</Button></AlertBanner></div>
+          : loading ? <div className="p-4"><TableShellSkeleton rows={5} cols={2} density="compact" /></div>
+            : queue?.items.length ? <ul className="divide-y">
+              {queue.items.map(item => {
+                const selected = selection === item.id && !relatedRow;
+                return <li key={item.id}>
+                  <button type="button" aria-current={selected ? 'true' : undefined}
+                    onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
+                    className={`flex w-full items-center gap-3 border-l-2 px-4 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent focus-visible:outline-none ${selected ? 'border-l-primary bg-accent' : 'border-l-transparent'}`}>
+                    <Initials name={personName(item.person)} />
+                    <CycleSummary item={item} advisors={view === 'queue' ? advisors : undefined} />
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <StageBadge cycle={item} />
+                      {item.last_contact_at && <span className="text-xs tabular-nums text-muted-foreground" title="Último contacto">{lastContactLabel(item.last_contact_at)}</span>}
+                    </span>
+                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  </button>
+                </li>;
+              })}
+            </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda, otros filtros o cambia de pestaña." />}
+        {queue && queue.total > pageSize && <Pagination className="border-t p-3" page={queue.page}
           totalPages={Math.ceil(queue.total / pageSize)} onPageChange={next => { setPage(next); setSelection(''); setRelatedRow(undefined); }} />}
       </Card>
-      {row ? <div className="min-h-0 overflow-y-auto lg:max-h-full">
+      {row ? <div className="lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
         <CycleDetail key={row.id} {...detailProps} onRelated={setRelatedRow} onBack={resetSelection} row={row} />
       </div>
         : <Card className="hidden items-center justify-center gap-2 px-6 py-16 text-center lg:flex">
@@ -757,14 +762,18 @@ function CycleBoard({ params, paramsKey, stagesList, live, revision, showAdvisor
   const [reload, setReload] = useState(0);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor));
   const stagesKey = stagesList.join();
+  const searching = Boolean(params.query);
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all(stagesList.map(stage => api.listCrmEducationQueue({ ...params, stage, page: 1, limit: limits[stage] ?? 20 })
-      .then(result => [stage, { items: result.items, total: result.total }] as const)))
-      .then(entries => { if (!cancelled) { setColumns(Object.fromEntries(entries)); setError(''); } })
-      .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar el tablero.'); });
-    return () => { cancelled = true; };
+    // Misma espera que la lista al teclear, para no disparar N columnas por tecla.
+    const timeout = window.setTimeout(() => {
+      void Promise.all(stagesList.map(stage => api.listCrmEducationQueue({ ...params, stage, page: 1, limit: limits[stage] ?? 20 })
+        .then(result => [stage, { items: result.items, total: result.total }] as const)))
+        .then(entries => { if (!cancelled) { setColumns(Object.fromEntries(entries)); setError(''); } })
+        .catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar el tablero.'); });
+    }, searching ? 250 : 0);
+    return () => { cancelled = true; window.clearTimeout(timeout); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- params se resume en paramsKey
   }, [paramsKey, stagesKey, limits, live, revision, reload]);
 
@@ -796,33 +805,41 @@ function CycleBoard({ params, paramsKey, stagesList, live, revision, showAdvisor
   }
 
   if (error) return <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setReload(value => value + 1)}>Reintentar</Button></AlertBanner>;
+  const loaded = stagesList.every(stage => columns[stage]);
+  const matchTotal = stagesList.reduce((sum, stage) => sum + (columns[stage]?.total ?? 0), 0);
   return <DndContext sensors={sensors} onDragEnd={event => void move(event)}>
-    <div className="flex gap-3 overflow-x-auto pb-2">
-      {stagesList.map(stage => <BoardColumn key={stage} stage={stage} column={columns[stage]}
+    {/* Altura viewport: scroll horizontal del tablero; cada columna scrollea sola (mismo criterio que lista #3). */}
+    <div className="flex h-[calc(100dvh-14rem)] gap-3 overflow-x-auto pb-2">
+      {stagesList.map(stage => <BoardColumn key={stage} stage={stage} column={columns[stage]} searching={searching}
         onMore={() => setLimits(current => ({ ...current, [stage]: Math.min(100, (current[stage] ?? 20) + 20) }))}>
         {columns[stage]?.items.map(item => <BoardCard key={item.id} item={item} onOpen={onOpen}
           advisors={showAdvisor ? advisors : undefined} />)}
       </BoardColumn>)}
     </div>
+    {loaded && searching && matchTotal === 0 && <p role="status" className="text-sm text-muted-foreground">
+      Sin coincidencias. Prueba otra búsqueda u otros filtros.
+    </p>}
   </DndContext>;
 }
 
-function BoardColumn({ stage, column, onMore, children }: {
-  stage: string; column?: { items: QueueItem[]; total: number }; onMore: () => void; children: ReactNode;
+function BoardColumn({ stage, column, searching, onMore, children }: {
+  stage: string; column?: { items: QueueItem[]; total: number }; searching?: boolean; onMore: () => void; children: ReactNode;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: stage });
   const [, dot] = stageTones[stage] ?? neutralTone;
   return <section ref={setNodeRef} aria-label={stages[stage]}
-    className={`flex w-72 shrink-0 flex-col gap-2 rounded-xl border bg-muted/40 p-2 ${isOver ? 'ring-2 ring-primary/40' : ''}`}>
-    <header className="flex items-center justify-between px-1 pt-1">
+    className={`flex h-full w-72 shrink-0 flex-col gap-2 rounded-xl border bg-muted/40 p-2 ${isOver ? 'ring-2 ring-primary/40' : ''}`}>
+    <header className="flex shrink-0 items-center justify-between px-1 pt-1">
       <span className="flex items-center gap-2 text-sm font-semibold"><span className={`size-2 rounded-full ${dot}`} aria-hidden="true" />{stages[stage]}</span>
       <Badge variant="secondary" className="tabular-nums">{column ? column.total.toLocaleString('es-PE') : '…'}</Badge>
     </header>
-    {!column ? <TableShellSkeleton rows={3} cols={1} density="compact" />
-      : column.items.length ? <ul className="flex flex-col gap-2">{children}</ul>
-        : <p className="px-1 py-6 text-center text-xs text-muted-foreground">Sin ciclos</p>}
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      {!column ? <TableShellSkeleton rows={3} cols={1} density="compact" />
+        : column.items.length ? <ul className="flex flex-col gap-2">{children}</ul>
+          : <p className="px-1 py-6 text-center text-xs text-muted-foreground">{searching ? 'Sin coincidencias' : 'Sin ciclos'}</p>}
+    </div>
     {column && column.items.length < column.total && column.items.length < 100 &&
-      <Button type="button" size="sm" variant="ghost" onClick={onMore}>Ver más</Button>}
+      <Button type="button" size="sm" variant="ghost" className="shrink-0" onClick={onMore}>Ver más</Button>}
   </section>;
 }
 
@@ -1091,7 +1108,7 @@ function StageStepper({ cycle }: { cycle: { stage_slug: string; closed_at: strin
   </ol>;
 }
 
-function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors, actor, canAssign, fromTeamView, onSaved, onAssigned, onAssociatePayment }: {
+function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors, actor, canAssign, fromTeamView, onSaved, onAssigned }: {
   row: QueueItem;
   live: number;
   onBack: () => void;
@@ -1103,7 +1120,6 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   fromTeamView: boolean;
   onSaved: () => void;
   onAssigned: () => void;
-  onAssociatePayment: (id: number) => void;
 }) {
   const toast = useToast();
   const [params] = useSearchParams();
@@ -1123,11 +1139,22 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const [observationAt, setObservationAt] = useState('');
   const [contactResult, setContactResult] = useState('conversation');
   const [channel, setChannel] = useState('whatsapp_corporativo');
+  const [correction, setCorrection] = useState('');
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof api.getCrmEducationSaleOptions>>>();
+  const [sold, setSold] = useState<Sold>({ catalogRef: '', version: '', modality: '', schedule: '', sede: '' });
+  const ep = row.category === 'ep';
   const [showPayment, setShowPayment] = useState(false);
   const [code, setCode] = useState('');
   const [amount, setAmount] = useState('');
   const [withoutMethod, setWithoutMethod] = useState<CrmEducationPaymentMethod | ''>('');
   const [paymentNote, setPaymentNote] = useState('');
+  const [provider, setProvider] = useState('all');
+  const [selectedCode, setSelectedCode] = useState<string | null>(null);
+  const [hits, setHits] = useState<Array<{
+    provider: string; transactionCode: string; amount: number; currency: string; status: string;
+    settlementKind?: 'positive' | 'authorized' | 'in_progress' | 'negative' | 'unknown';
+    customerName: string | null; customerEmail: string | null;
+  }>>([]);
   useEffect(() => {
     if (!row.can_open) return;
     let cancelled = false;
@@ -1136,7 +1163,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
       if (cancelled) return;
       setDetail(data);
       // #10: observación de Caja → abrir Pago con el formulario listo.
-      if (data.next_action_type === 'observacion_caja') {
+      if (data.sale?.observed_reports?.length || data.next_action_type === 'observacion_caja') {
         setTab('pago');
         setShowPayment(true);
       }
@@ -1167,7 +1194,47 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   ].includes(actor));
   // La familia vive en las personas de ONE: los ciclos que solo existen en WhatsApp no tienen.
   const hasFamily = Boolean(detail?.person?.id && !row.id.startsWith('wa-cycle-'));
-  const canAddTouch = canManage;
+  const observed = detail?.sale?.observed_reports ?? [];
+  const selectedReport = observed.find(r => r.id === correction) ?? observed[0];
+  const canPay = canManage || Boolean(selectedReport && actor && detail?.advisor_email?.toLowerCase() === actor);
+  const paymentTxn = selectedCode || code.trim();
+  const selectedPaymentHit = hits.find(hit => hit.transactionCode === selectedCode);
+  const paymentBlocked = !withoutMethod && selectedPaymentHit?.settlementKind === 'negative';
+  useEffect(() => {
+    if (!showPayment || !detail) return;
+    let active = true;
+    setCode(selectedReport?.code ?? '');
+    setAmount(selectedReport ? String(selectedReport.amount) : '');
+    setWithoutMethod(selectedReport?.method ?? '');
+    setPaymentNote('');
+    setSelectedCode(null);
+    setHits([]);
+    setProvider('all');
+    const item = selectedReport?.item;
+    void api.getCrmEducationSaleOptions().then(options => {
+      if (!active) return;
+      setCatalog(options);
+      setSold(initialItem({ interest_course: detail.interest_course, interest_sede: detail.interest_sede,
+        item: item ? { ...item, catalog_ref: item.catalogRef, label: '' } : null }, options, ep));
+    }).catch(() => { if (active) setError('No se pudo cargar el catálogo.'); });
+    return () => { active = false; };
+  }, [showPayment, selectedReport?.id, detail?.person.id, ep]);
+
+  async function lookupPayment() {
+    setBusy(true);
+    setSelectedCode(null);
+    try {
+      const data = await api.lookupCrmEducationPayment(code.trim(), provider);
+      setHits(data.hits);
+      if (!data.hits.length) toast.error('Sin coincidencias. Si no aparece, repórtalo sin operación en Tesorería.');
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Error al buscar');
+    } finally {
+      setBusy(false);
+    }
+  }
+  // Mismo criterio que Familia: dueño del ciclo o quien puede asignar (cola del equipo).
+  const canAddTouch = Boolean(detail && !detail.closed_at && (canManage || canAssign));
   // La etapa se sincroniza con WA y Prospectia: se cambia en cualquier ciclo guardado en ONE.
   const isOwner = Boolean(actor && [detail?.advisor_email?.toLowerCase(), detail?.next_action_owner_email?.toLowerCase()].includes(actor));
   const canChangeStage = row.origin === 'one' && detail && !detail.closed_at && (isOwner || canAssign);
@@ -1310,8 +1377,6 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                     En Pendientes el {shortDate.format(new Date(detail.observation.remind_at))}</p>}
                 </div>
               </div>
-              {canAddTouch && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
-                <Phone aria-hidden="true" /> Añadir toque</Button>}
             </div>
             {canChangeStage && <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
               event.preventDefault();
@@ -1349,9 +1414,13 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
           </section>
 
           <section className="space-y-1 border-t pt-5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="flex items-center gap-2 font-semibold"><Activity className="size-4" aria-hidden="true" /> Actividad reciente</h4>
-              <Button type="button" variant="link" size="sm" onClick={() => setTab('actividad')}>Ver historial <ArrowRight aria-hidden="true" /></Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {canAddTouch && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
+                  <Phone aria-hidden="true" /> Añadir toque</Button>}
+                <Button type="button" variant="link" size="sm" onClick={() => setTab('actividad')}>Ver historial <ArrowRight aria-hidden="true" /></Button>
+              </div>
             </div>
             {!detail ? <p role="status" className="text-sm text-muted-foreground">Cargando ficha…</p> : <Timeline items={timeline.slice(0, 3)} />}
           </section>
@@ -1380,12 +1449,15 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
         <TabsContent value="pago" className="space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="font-semibold">Pago y matrícula</h4>
-            <div className="flex flex-wrap gap-2">
-              {waCycle != null && <Button variant="outline" size="sm" onClick={() => onAssociatePayment(waCycle)}>Asociar pago</Button>}
-              {canManage && <Button variant="outline" size="sm" onClick={() => setShowPayment(value => !value)}>{showPayment ? 'Cerrar formulario' : 'Reportar pago'}</Button>}
-            </div>
+            {canManage && <Button variant="outline" size="sm" onClick={() => setShowPayment(value => !value)}>{showPayment ? 'Cerrar formulario' : 'Reportar pago'}</Button>}
           </div>
-          {detail?.next_action_type === 'observacion_caja' && <AlertBanner variant="info">
+          {selectedReport && <Label className="grid gap-1">Pago observado
+            <select value={selectedReport.id} onChange={event => setCorrection(event.target.value)} disabled={busy}>
+              {observed.map(r => <option key={r.id} value={r.id}>{r.code} · S/ {r.amount} · {r.note}</option>)}
+            </select>
+            <AlertBanner variant="info">{selectedReport.note}</AlertBanner>
+          </Label>}
+          {!selectedReport && detail?.next_action_type === 'observacion_caja' && <AlertBanner variant="info">
             Caja observó este pago{detail.observation?.text ? `: ${detail.observation.text.replace(/^Caja:\s*/i, '')}` : '.'}
             {' '}Completa los datos o vuelve a reportar.
           </AlertBanner>}
@@ -1422,40 +1494,105 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
           </div>}
           {canManage && showPayment && detail && <PaymentParticipantPicker
             opportunityId={row.id} contactId={detail.person.id} participantId={detail.beneficiary?.id ?? null}
-            disabled={busy} onChanged={() => setRevision(value => value + 1)} />}
-          {canManage && showPayment && detail && <SaleDataForm key={`${revision}`}
+            disabled={busy || Boolean(detail.sale?.pending_reports?.length)} onChanged={() => setRevision(value => value + 1)} />}
+          {canPay && showPayment && detail && <SaleDataForm key={`${revision}`}
             participant={detail.beneficiary ?? detail.person} isContact={!detail.beneficiary}
             missing={detail.missing_fields ?? []} disabled={busy} onSaved={() => setRevision(value => value + 1)} />}
-          {canManage && showPayment && <form className="flex flex-wrap items-end gap-2 rounded-lg border p-3" onSubmit={event => {
+          {canPay && showPayment && catalog && <form className="grid gap-3 rounded-lg border p-3" onSubmit={event => {
             event.preventDefault();
-            if (!(Number(amount) > 0) || code.trim().length < 4) return;
+            if (!(Number(amount) > 0) || paymentTxn.length < 4 || paymentBlocked) return;
             void save(async () => {
+              // Siempre report-payment de ONE (con o sin WA). Lookup no exige waCycleId.
               await api.reportCrmEducationPayment(row.id, {
+                correctedFromId: selectedReport?.id,
+                participantId: detail?.beneficiary?.id ?? detail?.person.id,
+                item: { catalog_ref: sold.catalogRef, ...(ep ? { version: sold.version, modality: sold.modality }
+                  : { schedule: sold.schedule, sede: sold.sede }) },
                 amount_agreed: Number(amount),
-                transaction_code: code.trim() || undefined,
+                transaction_code: paymentTxn || undefined,
                 ...(withoutMethod ? { without_treasury_method: withoutMethod, note: paymentNote.trim() || undefined } : {}),
               });
               setCode('');
               setAmount('');
               setWithoutMethod('');
               setPaymentNote('');
+              setSelectedCode(null);
+              setHits([]);
               setShowPayment(false);
             }, 'Pago reportado. Caja lo validará.');
           }}>
-            <Label className="grid gap-1">Importe acordado<Input type="number" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} required /></Label>
-            {withoutMethod && <Picker label="Medio de pago" options={CRM_EDUCATION_PAYMENT_METHODS} value={withoutMethod}
-              onChange={value => setWithoutMethod(value as CrmEducationPaymentMethod)} />}
-            <Label className="grid gap-1">
-              {withoutMethod ? 'N° de operación' : 'Código de operación'}
-              <Input value={code} onChange={event => setCode(event.target.value)} required />
-            </Label>
-            {withoutMethod && <Label className="grid gap-1">Nota para Caja<Input value={paymentNote} onChange={event => setPaymentNote(event.target.value)} /></Label>}
-            <label className="flex items-center gap-2 self-center text-sm">
+            <div className="flex flex-wrap items-end gap-2">
+              <SoldFields {...{ sold, setSold, options: catalog, ep, busy }} />
+              <Label className="grid gap-1">Importe de este pago
+                <Input type="number" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} required />
+              </Label>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={Boolean(withoutMethod)}
-                onChange={event => setWithoutMethod(event.target.checked ? 'efectivo' : '')} />
-              No encuentro la operación en Treasury
+                onChange={event => {
+                  setSelectedCode(null);
+                  setHits([]);
+                  setWithoutMethod(event.target.checked ? 'efectivo' : '');
+                }} />
+              No encuentro la operación en Tesorería
             </label>
-            <Button type="submit" disabled={busy || Boolean(detail?.missing_fields?.length)}>Guardar</Button>
+            {withoutMethod ? <div className="flex flex-wrap items-end gap-2">
+              <Picker label="Medio de pago" options={CRM_EDUCATION_PAYMENT_METHODS} value={withoutMethod}
+                onChange={value => setWithoutMethod(value as CrmEducationPaymentMethod)} />
+              <Label className="grid gap-1">N° de operación
+                <Input value={code} onChange={event => setCode(event.target.value)} required />
+              </Label>
+              <Label className="grid gap-1">Nota para Caja
+                <Input value={paymentNote} onChange={event => setPaymentNote(event.target.value)} />
+              </Label>
+            </div> : <div className="space-y-2">
+              <div className="flex flex-wrap items-end gap-2">
+                <Picker label="Fuente" options={PAYMENT_PROVIDERS.map(item => [item.id, item.label])}
+                  value={provider} onChange={setProvider} />
+                <Label className="grid min-w-48 flex-1 gap-1">Código / pedido / CIP (primeros dígitos)
+                  <Input value={code} onChange={event => { setCode(event.target.value); setSelectedCode(null); }}
+                    placeholder="Escribe ≥4 caracteres"
+                    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void lookupPayment(); } }} />
+                </Label>
+                <Button type="button" variant="outline" disabled={busy || code.trim().length < 4}
+                  onClick={() => void lookupPayment()}>Buscar en Tesorería</Button>
+              </div>
+              {hits.length > 0 && <div className="max-h-56 space-y-2 overflow-y-auto">
+                {hits.map(hit => {
+                  const active = selectedCode === hit.transactionCode;
+                  const blocked = hit.settlementKind === 'negative';
+                  return <button key={`${hit.provider}-${hit.transactionCode}`} type="button" disabled={blocked}
+                    className={`w-full rounded-md border px-3 py-2 text-left text-sm ${
+                      blocked ? 'cursor-not-allowed opacity-60'
+                        : active ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                    }`}
+                    onClick={() => {
+                      if (blocked) return;
+                      setSelectedCode(hit.transactionCode);
+                      setCode(hit.transactionCode);
+                    }}>
+                    <span className="flex flex-wrap items-center gap-2 font-medium">
+                      <span>{hit.provider} · {hit.transactionCode}</span>
+                      <TreasuryStatusBadge status={hit.status} />
+                    </span>
+                    <span className="mt-0.5 block text-muted-foreground">
+                      {hit.amount} {hit.currency}
+                      {hit.customerName ? ` · ${hit.customerName}` : ''}
+                      {hit.customerEmail ? ` · ${hit.customerEmail}` : ''}
+                      {blocked ? ' · No asociable' : ''}
+                    </span>
+                  </button>;
+                })}
+              </div>}
+              {!hits.length && <p className="text-sm text-muted-foreground">
+                Busca la operación en Tesorería o marca «No encuentro…» si aún no aparece.
+              </p>}
+            </div>}
+            <Button type="submit" disabled={busy || paymentBlocked || !sold.catalogRef
+              || !(ep ? sold.version && sold.modality : sold.schedule && sold.sede)
+              || Boolean(detail?.missing_fields?.length) || !(Number(amount) > 0) || paymentTxn.length < 4}>
+              {selectedReport ? 'Reenviar a Caja' : 'Guardar'}
+            </Button>
           </form>}
         </TabsContent>
       </Tabs>}
