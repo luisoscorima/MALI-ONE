@@ -244,6 +244,23 @@ otro curso, nace otro ciclo del mismo lead.
 - Ratificar estas reglas con asesor, coordinador y Caja con cinco casos: compra normal, captación repetida por otro medio,
   retorno tras inactividad, nuevo interés tras un cierre y pago parcial u observado.
 
+### Producto 16/12 (decisiones 16/12)
+
+- **Disponibilidad de asesores:** el coordinador marca quién está disponible en los próximos días. El reparto equitativo/por carga
+  solo incluye a los marcados. Si el titular no está disponible, otro asesor disponible **cubre** chats WA **y** la cola de ONE;
+  el asesor asignado (titular) **no cambia** ni la comisión (regla §3.9). El turno semanal weekday+hora existente no se usa para
+  esto; la disponibilidad por días es lo que manda.
+- **Medios sin Treasury:** Efectivo, Tarjeta, Enlace Niubiz, Transferencia IBK, Transferencia BCP AH, Transferencia BCP CTE,
+  Dscto Planilla, Beca, Yape, Plin, Plataforma Pago Efectivo, Mercado Pago. **Todos exigen N° de operación.**
+- **Varios pagos por ciclo:** cada reporte se acumula; uno no reemplaza al anterior (con o sin Treasury). Pueden existir
+  **varios reportes pendientes a la vez** en Caja para el mismo ciclo; Caja valida cada uno.
+- **Observación de Caja:** el ciclo vuelve al asesor en Pendientes **siempre arriba** (antes que los no leídos). El asesor
+  completa datos o re-reporta desde la ficha.
+- **Participante al asociar pago:** en ONE, elegir si es el mismo contacto u otro y **crear el otro inline en el modal de pago**.
+  En WhatsApp: mismo → editar ahí; otro → ir a ONE. Caja necesita curso, horario y sede para boletear.
+- **Comprobante desde WA:** se guarda la **URL de la imagen en mali-whatsapp** (no S3). El botón «Adjuntar comprobante» solo
+  si la etapa es **Promesa de compra** o **Pago reportado**.
+
 ### Toques y pago por participante (2026-12-15)
 
 En Resumen → Registrar toque, WhatsApp corporativo corresponde al teléfono del asesor. También se admite llamada, presencial, correo y otro. Se cuenta un toque por canal y día. En Familia se elige un participante por ciclo. Para el pago se requiere su identidad y se acepta el celular y correo del contacto o del participante.

@@ -585,7 +585,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
               <Button type="button" size="sm" variant={display === 'board' ? 'secondary' : 'ghost'} aria-pressed={display === 'board'}
                 onClick={() => setDisplay('board')}><Columns3 aria-hidden="true" /> Tablero</Button>
             </div>
-            <AddLeadDialog showSource={view === 'queue'} onDone={added} />
+            <AddLeadDialog showSource={view === 'queue'} advisors={advisors} onDone={added} />
             {view === 'queue' && <ImportLeadsDialog onDone={() => { setRevision(value => value + 1); openTab('unassigned'); }} />}
           </div>
         </div>
@@ -683,32 +683,36 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
             onBack={() => setBoardRow(undefined)} onRelated={setBoardRow} />}
         </DialogContent>
       </Dialog>
-    </> : <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <Card className={`gap-0 py-0 ${row ? 'hidden lg:flex' : ''}`}>
-        {error ? <div className="p-4"><AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setRevision(value => value + 1)}>Reintentar</Button></AlertBanner></div>
-          : loading ? <div className="p-4"><TableShellSkeleton rows={5} cols={2} density="compact" /></div>
-            : queue?.items.length ? <ul className="divide-y">
-              {queue.items.map(item => {
-                const selected = selection === item.id && !relatedRow;
-                return <li key={item.id}>
-                  <button type="button" aria-current={selected ? 'true' : undefined}
-                    onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
-                    className={`flex w-full items-center gap-3 border-l-2 px-4 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent focus-visible:outline-none ${selected ? 'border-l-primary bg-accent' : 'border-l-transparent'}`}>
-                    <Initials name={personName(item.person)} />
-                    <CycleSummary item={item} advisors={view === 'queue' ? advisors : undefined} />
-                    <span className="flex shrink-0 flex-col items-end gap-1">
-                      <StageBadge cycle={item} />
-                      {item.last_contact_at && <span className="text-xs tabular-nums text-muted-foreground" title="Último contacto">{lastContactLabel(item.last_contact_at)}</span>}
-                    </span>
-                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  </button>
-                </li>;
-              })}
-            </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda, otros filtros o cambia de pestaña." />}
-        {queue && queue.total > pageSize && <Pagination className="border-t p-3" page={queue.page}
+    </> : <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:max-h-[calc(100dvh-11rem)]">
+      <Card className={`gap-0 py-0 lg:min-h-0 lg:flex-col lg:overflow-hidden ${row ? 'hidden lg:flex' : 'flex flex-col'}`}>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {error ? <div className="p-4"><AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={() => setRevision(value => value + 1)}>Reintentar</Button></AlertBanner></div>
+            : loading ? <div className="p-4"><TableShellSkeleton rows={5} cols={2} density="compact" /></div>
+              : queue?.items.length ? <ul className="divide-y">
+                {queue.items.map(item => {
+                  const selected = selection === item.id && !relatedRow;
+                  return <li key={item.id}>
+                    <button type="button" aria-current={selected ? 'true' : undefined}
+                      onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
+                      className={`flex w-full items-center gap-3 border-l-2 px-4 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent focus-visible:outline-none ${selected ? 'border-l-primary bg-accent' : 'border-l-transparent'}`}>
+                      <Initials name={personName(item.person)} />
+                      <CycleSummary item={item} advisors={view === 'queue' ? advisors : undefined} />
+                      <span className="flex shrink-0 flex-col items-end gap-1">
+                        <StageBadge cycle={item} />
+                        {item.last_contact_at && <span className="text-xs tabular-nums text-muted-foreground" title="Último contacto">{lastContactLabel(item.last_contact_at)}</span>}
+                      </span>
+                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    </button>
+                  </li>;
+                })}
+              </ul> : <EmptyState title="Sin ciclos para esta vista" description="Prueba otra búsqueda, otros filtros o cambia de pestaña." />}
+        </div>
+        {queue && queue.total > pageSize && <Pagination className="shrink-0 border-t p-3" page={queue.page}
           totalPages={Math.ceil(queue.total / pageSize)} onPageChange={next => { setPage(next); setSelection(''); setRelatedRow(undefined); }} />}
       </Card>
-      {row ? <CycleDetail key={row.id} {...detailProps} onRelated={setRelatedRow} onBack={resetSelection} row={row} />
+      {row ? <div className="min-h-0 overflow-y-auto lg:max-h-full">
+        <CycleDetail key={row.id} {...detailProps} onRelated={setRelatedRow} onBack={resetSelection} row={row} />
+      </div>
         : <Card className="hidden items-center justify-center gap-2 px-6 py-16 text-center lg:flex">
           <Layers3 className="size-8 text-muted-foreground" aria-hidden="true" />
           <p className="font-medium">Selecciona un ciclo</p>
@@ -841,7 +845,7 @@ const touchChannels: [string, string][] = [
 const emptyLead = { name: '', last_name: '', category: 'ca', course: '', sede: '', channel: 'llamada', source: 'sin_dato' };
 
 /** Añadir lead por teléfono: si ya existe registra un toque; si es otro curso abre otro ciclo del mismo lead. */
-function AddLeadDialog({ onDone, showSource }: { showSource: boolean; onDone: () => void }) {
+function AddLeadDialog({ onDone, showSource, advisors }: { showSource: boolean; advisors: Advisor[]; onDone: () => void }) {
   const captacionCatalog = useCaptacionCatalog();
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -890,7 +894,7 @@ function AddLeadDialog({ onDone, showSource }: { showSource: boolean; onDone: ()
     <DialogContent>
       <DialogHeader>
         <DialogTitle>Añadir lead</DialogTitle>
-        <DialogDescription>Busca el teléfono. Si ya existe, cuenta como un toque; si no, se crea a tu nombre.</DialogDescription>
+        <DialogDescription>Busca el teléfono. Si ya existe, muestra la ficha y puede registrar un toque; si no, se crea a tu nombre.</DialogDescription>
       </DialogHeader>
       <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void (found ? submit() : lookup()); }}>
         <div className="flex items-end gap-2">
@@ -901,11 +905,14 @@ function AddLeadDialog({ onDone, showSource }: { showSource: boolean; onDone: ()
           {!found && <Button type="submit" disabled={busy || phone.replace(/\D/g, '').length < 9}><Search aria-hidden="true" /> Buscar</Button>}
         </div>
         {found && (found.person ? <div role="status" className="rounded-lg border bg-muted/40 p-3 text-sm">
-          <p className="font-medium">Ya existe: {personName(found.person) || 'Contacto sin nombre'}</p>
-          {found.cycles.length ? <ul className="mt-1 text-muted-foreground">{found.cycles.map(cycle => <li key={cycle.id}>
-            {cycle.course || 'Curso por definir'} · {stages[cycle.stage_slug] ?? cycle.stage_slug}</li>)}</ul>
-            : <p className="text-muted-foreground">Sin ciclos abiertos.</p>}
-          <p className="mt-1 text-xs text-muted-foreground">Mismo curso: se registra el toque. Otro curso: se abre otro ciclo del mismo lead.</p>
+          <p className="font-medium">{personName(found.person) || 'Contacto sin nombre'}</p>
+          <p className="text-muted-foreground">{found.person.phone || phone}</p>
+          {found.cycles.length ? <ul className="mt-2 space-y-1 text-muted-foreground">{found.cycles.map(cycle => <li key={cycle.id}>
+            {cycle.course || 'Curso por definir'} · {stages[cycle.stage_slug] ?? cycle.stage_slug}
+            {' · '}{cycle.advisor_email ? advisorName(advisors, cycle.advisor_email) : 'Sin asesor'}
+          </li>)}</ul>
+            : <p className="mt-1 text-muted-foreground">Sin ciclos abiertos.</p>}
+          <p className="mt-2 text-xs text-muted-foreground">Mismo curso: se registra el toque. Otro curso: se abre otro ciclo del mismo lead.</p>
         </div> : <p role="status" className="rounded-lg border bg-muted/40 p-3 text-sm">No existe en ONE. Se creará un lead nuevo a tu nombre.</p>)}
         {found && <>
           {!found.person && <div className="grid gap-3 sm:grid-cols-2">
@@ -925,7 +932,7 @@ function AddLeadDialog({ onDone, showSource }: { showSource: boolean; onDone: ()
               .map(item => [item.slug, item.label] as [string, string])} />}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setFound(undefined)}>Cambiar número</Button>
-            <Button type="submit" disabled={busy}>{found.person ? 'Registrar' : 'Crear lead'}</Button>
+            <Button type="submit" disabled={busy}>{found.person ? 'Registrar toque' : 'Crear lead'}</Button>
           </DialogFooter>
         </>}
       </form>
@@ -1151,7 +1158,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   ].includes(actor));
   // La familia vive en las personas de ONE: los ciclos que solo existen en WhatsApp no tienen.
   const hasFamily = Boolean(detail?.person?.id && !row.id.startsWith('wa-cycle-'));
-  const canRegisterFirstContact = canManage;
+  const canAddTouch = canManage;
   // La etapa se sincroniza con WA y Prospectia: se cambia en cualquier ciclo guardado en ONE.
   const isOwner = Boolean(actor && [detail?.advisor_email?.toLowerCase(), detail?.next_action_owner_email?.toLowerCase()].includes(actor));
   const canChangeStage = row.origin === 'one' && detail && !detail.closed_at && (isOwner || canAssign);
@@ -1294,8 +1301,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                     En Pendientes el {shortDate.format(new Date(detail.observation.remind_at))}</p>}
                 </div>
               </div>
-              {canRegisterFirstContact && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
-                <Phone aria-hidden="true" /> Registrar toque</Button>}
+              {canAddTouch && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
+                <Phone aria-hidden="true" /> Añadir toque</Button>}
             </div>
             {canChangeStage && <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
               event.preventDefault();
@@ -1342,9 +1349,13 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
         </TabsContent>
 
         <TabsContent value="actividad" className="space-y-3 p-5">
-          <div role="group" aria-label="Filtrar actividad" className="-mx-1 flex gap-1 overflow-x-auto px-1">
-            {timelineFilters.map(([id, label]) => <Button key={id} type="button" size="sm" aria-pressed={activityFilter === id}
-              variant={activityFilter === id ? 'secondary' : 'ghost'} className="shrink-0" onClick={() => setActivityFilter(id)}>{label}</Button>)}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div role="group" aria-label="Filtrar actividad" className="-mx-1 flex gap-1 overflow-x-auto px-1">
+              {timelineFilters.map(([id, label]) => <Button key={id} type="button" size="sm" aria-pressed={activityFilter === id}
+                variant={activityFilter === id ? 'secondary' : 'ghost'} className="shrink-0" onClick={() => setActivityFilter(id)}>{label}</Button>)}
+            </div>
+            {canAddTouch && <Button type="button" variant="outline" size="sm" onClick={() => setDialog('contact')}>
+              <Phone aria-hidden="true" /> Añadir toque</Button>}
           </div>
           {detail?.whatsapp_history_unavailable && <p className="text-sm text-muted-foreground">El historial de chats de mali-whatsapp no está disponible por ahora.</p>}
           {!detail ? <p role="status" className="text-sm text-muted-foreground">Cargando ficha…</p>
@@ -1438,8 +1449,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
           </DialogFooter>
         </>}
         {dialog === 'contact' && <>
-          <DialogHeader><DialogTitle>Registrar toque</DialogTitle>
-            <DialogDescription>WhatsApp corporativo es el número propio del asesor. No envía mensajes por mali-whatsapp. Se cuenta un toque por canal al día.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Añadir toque</DialogTitle>
+            <DialogDescription>Sobre este ciclo (sin buscar ni crear persona). WhatsApp corporativo es el número del asesor; no envía por mali-whatsapp. Un toque por canal al día.</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
             <Picker label="Canal" options={touchChannels} value={channel} onChange={setChannel} />
             <Picker label="Resultado" options={[['conversation', 'Hubo conversación'], ['no_exchange', 'Sin respuesta']]} value={contactResult} onChange={setContactResult} />
@@ -1450,8 +1461,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
               () => api.firstContactCrmEducationOpportunity(row.id, {
                 outcome: contactResult as 'conversation' | 'no_exchange',
                 channel: channel === 'llamada' ? 'call' : channel === 'manual' ? 'other' : channel as 'whatsapp_corporativo' | 'presencial' | 'correo',
-              }), 'Contacto registrado.',
-            )}>Registrar</Button>
+              }), 'Toque registrado.',
+            )}>Añadir toque</Button>
           </DialogFooter>
         </>}
       </DialogContent>

@@ -254,3 +254,22 @@ El resumen de ciclo para WhatsApp incluye payment_data. El POST interno payments
 ### Familia y Caja
 
 Aplicar 20261215160000_educacion_family_role y regenerar Prisma. El campo familyRole de EducacionPerson es nullable y se limpia al desvincular a la persona. El endpoint additional-cycle admite member_id y conserva el ID del contacto. POST persons/:id/family/payment crea las ventas y EducacionPaymentPool con estado family y sus asignaciones dentro de una sola transacción serializable. La primera confirmación de Caja vincula el proveedor y la operación. Las demás verifican esa referencia, el importe total y el asignado. El código de operación es único en el registro de depósitos compartidos.
+
+## 13. Backlog producto 16/12 (mapa de código)
+
+Estado del flujo: [../crm-educacion.md](../crm-educacion.md#pedidos-de-producto-16122026--plan-sin-implementar). Sin implementar aún.
+
+| # | Dónde tocar |
+| --- | --- |
+| 1 | `educacion-shift.service.ts`, Prisma `EducacionAdvisorShift`/`Presence` (hoy weekday+hora); `distributeUnassigned` en `educacion-cycle.service.ts`; `coverTask`; UI Coordinador en `crm-educacion-cola-panel.tsx` / page; inbound WA → cobertura temporal |
+| 2 | **Hecho local:** `AddLeadDialog` (lead); «Añadir toque» en Resumen/Actividad → `first-contact` del ciclo actual |
+| 3 | **Hecho local:** scroll independiente lista/ficha en `crm-educacion-cola-panel.tsx` |
+| 4 | **Hecho local:** `OneCyclePanel` + `InboxWorkspace` `aside`; sin bloque ONE en header |
+| 5 | **Hecho local:** fecha flotante en `InboxMessageScroller` + `data-chat-date` |
+| 6 | Mismos archivos; **todos** los medios nuevos exigen N° de operación (validación en API + UI ONE/WA) |
+| 7 | Modal de pago ONE: elegir mismo contacto u otro + alta inline; WA: editar mismo / link a ONE; `SaleDataForm` / family |
+| 8 | `reportPayment` → cola de reportes pendientes (varios a la vez); Caja valida uno a uno; UI pestaña Pago |
+| 9 | `observeByCaja`; `readPage` pending: primero observados Caja, luego unread, luego resto |
+| 10 | Banner post-observación en ficha; reabrir formulario de datos/pago |
+| 11 | `ChatMessageBubble.tsx`; associate con URL media WA; solo etapas promesa_compra / pago_reportado; Caja muestra URL |
+| 12 | `crm-educacion-caja-panel.tsx` + `listPending` (filtros boleteados/observados; hoy solo `paymentReviewPending`) |

@@ -2,6 +2,12 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-16] — Oleada A UX (local, sin commit)
+
+- Lista CRM: scroll independiente lista/ficha.
+- «Añadir lead» muestra nombre, teléfono, curso, etapa y asesor; «Añadir toque» en Resumen y Actividad sobre el ciclo abierto.
+- mali-whatsapp: bloque ONE fuera del header (3ª columna / sheet); fecha flotante al scrollear el chat.
+
 ## [2026-12-15] — Familia editable desde Cola del equipo (local)
 
 - «Otra persona» y el resto del bloque Familia ya no quedan bloqueados si el ciclo no tiene asesor o lo mira un
