@@ -105,37 +105,36 @@ Investigación en ONE + mali-whatsapp. No borrar el progreso de arriba. Orden po
 | # | Pedido | Estado | Esfuerzo |
 | --- | --- | --- | --- |
 | 3 | Ficha sticky / scroll independiente en lista CRM | **Hecho en local (16/12):** lista y ficha con scroll independiente (`max-h` + `overflow-y-auto`) | **S** |
-| 4 | Encabezado ONE en mali-whatsapp no tape el chat | **Hecho en local (16/12):** ONE fuera del header → 3ª columna (≥1100px) o sheet (móvil) | **M** |
+| 4 | Encabezado ONE en mali-whatsapp no tape el chat | **Hecho en local (16/12):** línea compacta `ONE · etapa · asesor` **dentro** del header (sin 3ª columna) | **M** |
 | 5 | Fecha flotante al scrollear el chat (como WhatsApp) | **Hecho en local (16/12):** chip flotante según marcador de día visible | **S–M** |
 | 2 | Botones «Añadir lead» vs «Añadir toque» | **Hecho en local (16/12):** lead con ficha al buscar; «Añadir toque» en Resumen y Actividad sobre el ciclo actual | **S** |
 
 **UI #3:** en desktop, `lg: sticky` en la columna de la ficha + `max-h`/`overflow-y-auto` en lista y ficha por separado (mismo grid de 2 columnas). En móvil, el diálogo a pantalla completa que ya existe.
 
-**UI #4:** sacar ONE del header; 3ª columna a la derecha del chat (ficha ONE compacta, 2 filas de alto del hilo). En anchos bajos: drawer o pestaña «ONE» para no comprimir el chat.
+**UI #4:** ONE en una línea del bloque de identidad del header (no tapa el chat ni abre columna).
 
 ### Oleada B — Disponibilidad y cobertura (coordinador)
 
 | # | Pedido | Estado | Esfuerzo |
 | --- | --- | --- | --- |
-| 1 | Marcar asesores disponibles (días), excluir del reparto equitativo, redirigir mensajes si el titular no está | Parcial: turnos semanales + presencia (`EducacionAdvisorShift`/`Presence`, `educacion-shift.service.ts`, API `shifts*`); el reparto **no** los usa (`distributeUnassigned` solo mira el directorio WA); hay `coverTask` sin auto-redirigir inbound | **L–XL** |
+| 1 | Marcar asesores disponibles (días), excluir del reparto equitativo, redirigir mensajes si el titular no está | **Hecho local (16/12):** calendario por día `EducacionAdvisorAvailability`; UI Coordinador → Gestión; `distributeUnassigned` excluye ausencias; inbound WA auto-cubre con `nextActionOwnerEmail` (titular intacto) | **L–XL** |
 
-**Decidido 16/12:** cobertura también en la **cola** de ONE (no solo chat WA); el titular **no cambia**. Disponibilidad por días
-manda el reparto; el turno weekday+hora existente no es el mecanismo. Falta UI Coordinador, filtrar elegibles en
-`distributeUnassigned`, y cobertura temporal (cola + WA) sin transferir titular.
+**Decidido 16/12:** cobertura en **cola ONE + chat WA**; el titular **no cambia**. Disponibilidad por días manda el
+reparto (turnos weekday+hora no se usan). Sin fila = disponible; `available=false` = ausente.
 
 ### Oleada C — Pagos, participantes y Caja (acoplados)
 
 | # | Pedido | Estado | Esfuerzo |
 | --- | --- | --- | --- |
-| 6 | Ampliar medios «sin Treasury» | Parcial: 4 medios. **Decidido:** lista completa; **todos exigen N° de operación** | **S** |
-| 7 | Asociar pago + participantes pendientes (ONE + WA) | Parcial. **Decidido:** en ONE, crear «otro» participante **inline en el modal de pago** | **M** |
-| 8 | Varios pagos en una ficha sin reemplazar | Parcial: reportar sobrescribe. **Decidido:** varios reportes pendientes a la vez; Caja valida cada uno | **L** |
-| 9 | Caja observa → Pendientes antes de No leídos | Parcial: hoy no leídos van primero. **Decidido:** observados de Caja **siempre arriba** en Pendientes | **S** |
-| 10 | Tras rechazo de caja, completar datos desde la ficha | Parcial: form + re-reportar; falta banner/flujo guiado | **S–M** |
-| 11 | WA: adjuntar comprobante desde imagen → asociar pago; ver en Caja | No existe. **Decidido:** URL de WA; solo en **Promesa de compra** o **Pago reportado** | **L** |
-| 12 | Vista Cajero: tabs Por boletear / Boleteados / Observados / Todos; lista; copiar | Parcial: solo pendientes en fichas (`crm-educacion-caja-panel.tsx`); orden más antiguo primero; sin tabs ni copy | **M** |
+| 6 | Ampliar medios «sin Treasury» | **Hecho local:** 12 medios; todos exigen N° de operación (API + UI ONE/WA) | **S** |
+| 7 | Asociar pago + participantes pendientes (ONE + WA) | **Hecho local:** picker inline en Pago (ONE); WA edita el actual y link a Familia en ONE | **M** |
+| 8 | Varios pagos en una ficha sin reemplazar | **Hecho local:** `EducacionPaymentReport`; Caja ve un ítem por reporte (`report_id`) | **L** |
+| 9 | Caja observa → Pendientes antes de No leídos | **Hecho local:** `observacion_caja` primero en Pendientes (antes que no leídos) | **S** |
+| 10 | Tras rechazo de caja, completar datos desde la ficha | **Hecho local:** banner + abre pestaña Pago con formulario | **S–M** |
+| 11 | WA: adjuntar comprobante desde imagen → asociar pago; ver en Caja | **Hecho local:** botón en imagen (etapas promesa/pago); `proofUrl` → Caja | **L** |
+| 12 | Vista Cajero: tabs Por boletear / Boleteados / Observados / Todos; lista; copiar | **Hecho local:** tabla densa + tabs + copiar; reciente→antiguo; detalle en fila | **M** |
 
-**UI #12:** tabla densa (filas) + filtros tipo pestaña; columnas copiables (nombre, doc, curso, horario, sede, importe, código). Detalle en panel lateral o fila expandida — no tarjetas apiladas.
+**UI #12:** tabla densa (filas) + filtros tipo pestaña; columnas copiables (nombre, doc, curso, horario, sede, importe, código). Detalle en fila expandida.
 
 ### Dependencias
 
@@ -147,7 +146,7 @@ manda el reparto; el turno weekday+hora existente no es el mecanismo. Falta UI C
 
 ### Empezar YA si se dice «adelante»
 
-**Oleada A** (3 → 2 → 5 → 4): valor inmediato, bajo riesgo, sin migraciones de pago. En paralelo o justo después: **#6 y #9** (S) como puente a la oleada C.
+**Oleada A** + **Oleada B (#1)** + **Oleada C (#6–#12)**: **hecho local.**
 
 Archivos clave: ver [tecnico.md §13](./crm-educacion/tecnico.md#13-backlog-producto-1612).
 

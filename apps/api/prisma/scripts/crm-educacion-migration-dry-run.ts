@@ -404,7 +404,7 @@ async function main() {
     WHERE table_schema = 'public'
       AND table_name IN (
         'EducacionCapture', 'EducacionOwnershipChange', 'EducacionAttemptLog',
-        'EducacionAdvisorShift', 'EducacionPaymentPool', 'EducacionPaymentAllocation'
+        'EducacionAdvisorShift', 'EducacionAdvisorAvailability', 'EducacionPaymentPool', 'EducacionPaymentAllocation'
       )
   `;
   assert(tables.length >= 6, 'tablas nuevas CRM Educación presentes');

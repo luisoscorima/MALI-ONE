@@ -2,6 +2,35 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-16] — #1 disponibilidad asesores (local, sin commit)
+
+- Calendario por día Lima (`EducacionAdvisorAvailability`); sin fila = disponible; desmarcar = ausente.
+- Coordinador → Gestión: grilla 14 días; `GET/PUT /api/crm-educacion/availability`.
+- Reparto carga/equitativo excluye ausentes. Inbound WA: cobertura temporal (`nextActionOwnerEmail` + chat WA) sin cambiar titular.
+- Migración aditiva `20261216140000_educacion_advisor_availability`. Tests en `educacion-availability.test.ts`.
+
+## [2026-12-16] — #11 comprobante WA + #12 vista Caja (local, sin commit)
+
+- WA: «Adjuntar comprobante» en imágenes del chat (solo Promesa de compra / Pago reportado); envía `proofUrl` al associate.
+- ONE: `EducacionPaymentReport.proofUrl`; Caja muestra enlace al comprobante.
+- Caja: tabs Por boletear / Boleteados / Observados / Todos; tabla densa con copiar; orden reciente→antiguo; detalle en fila.
+
+## [2026-12-16] — #8 varios reportes pendientes (local, sin commit)
+
+- Tabla `EducacionPaymentReport`: cada reporte se acumula; Caja ve y valida uno a uno (`report_id`).
+- Migración aditiva `20261216120000_educacion_payment_report` con backfill de pendientes actuales (`proofUrl` incluido).
+
+## [2026-12-16] — #7 participante en pago + #10 banner Caja (local, sin commit)
+
+- Pestaña Pago: elegir/crear participante inline (`PaymentParticipantPicker` → PUT participant).
+- mali-whatsapp: editar datos del participante actual; otro → link a Familia en ONE.
+- Observación de Caja: banner en Pago y abre el formulario automáticamente.
+
+## [2026-12-16] — #6 medios sin Treasury + #9 observados Caja (local, sin commit)
+
+- 12 medios sin Treasury (lista de negocio); todos exigen N° de operación en API y UI (ONE + WA).
+- Observación de Caja usa `observacion_caja` y va primero en Pendientes (antes que no leídos). Re-reportar limpia la tarea.
+
 ## [2026-12-16] — Oleada A UX (local, sin commit)
 
 - Lista CRM: scroll independiente lista/ficha.

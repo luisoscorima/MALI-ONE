@@ -102,10 +102,15 @@ describe('channel-apply · plantilla e inbound', () => {
       },
       educacionChannelEvent: { create: async () => null },
     };
+    const covers: unknown[] = [];
     const shifts = {
       registerAttempt: async (input: unknown) => {
         attempts.push(input);
         return { recorded: true, reset: true };
+      },
+      ensureAbsenceCover: async (id: string) => {
+        covers.push(id);
+        return { opportunity_id: id, advisor_email: 'titular@mali.pe', covered_by: null, action: 'kept' };
       },
     };
     const service = new EducacionChannelApplyService(
@@ -130,5 +135,6 @@ describe('channel-apply · plantilla e inbound', () => {
     assert.equal(Object.hasOwn((updates[0] as { data: object }).data, 'advisorEmail'), false);
     // La respuesta del cliente no cambia la etapa (pasar a Evaluando es manual).
     assert.equal(Object.hasOwn((updates[0] as { data: object }).data, 'stageSlug'), false);
+    assert.deepEqual(covers, ['opp-1']);
   });
 });

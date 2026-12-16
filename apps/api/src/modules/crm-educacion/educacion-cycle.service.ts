@@ -8,7 +8,7 @@ import { randomUUID } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
-import { toReassignWhere } from './educacion-shift.service';
+import { EducacionShiftService, toReassignWhere } from './educacion-shift.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { missingSaleData } from './educacion-sale-data';
@@ -48,7 +48,7 @@ const registeredTask: Prisma.EducacionOpportunityWhereInput = { nextActionType: 
 
 
 export type QueueBucket = 'pending' | 'active' | 'closed';
-// Pendientes: por contactar, más los no leídos y las observaciones para hoy de cualquier etapa (decisión de Luis).
+// Pendientes: observados de Caja, no leídos, por contactar y observaciones para hoy (decisión de Luis).
 const PENDING_STAGES = ['por_contactar'];
 const ACTIVE_STAGES = ['contactado', 'evaluando', 'interesado', 'promesa_de_compra', 'pago_reportado'];
 
@@ -105,6 +105,7 @@ export class EducacionCycleService {
     private readonly waQueue?: EducacionWaQueueService,
     private readonly prospectia?: ProspectiaClientService,
     private readonly captacion?: EducacionCaptacionService,
+    private readonly shifts?: EducacionShiftService,
   ) {}
 
   /**
@@ -221,8 +222,12 @@ export class EducacionCycleService {
     const workload = new Map(open.map(row => [row.advisorEmail!.toLowerCase(), row._count._all]));
     const byArea = new Map<string, number>();
     let conflicts = 0;
+    // Disponibilidad por día Lima: ausencias (available=false) fuera del reparto.
+    const dayKey = limaDayKey();
     for (const { personId, category } of pending) {
-      const eligible = advisorsForCategory(directory, category);
+      const eligible = this.shifts
+        ? await this.shifts.filterAvailable(advisorsForCategory(directory, category), dayKey)
+        : advisorsForCategory(directory, category);
       if (!eligible.length) { conflicts++; continue; }
       const assigned = await this.prisma.$transaction(async tx => {
         await lockProgram(tx, personId, category);
@@ -573,7 +578,12 @@ export class EducacionCycleService {
       include: {
         person: true,
         beneficiary: true,
-        sales: { include: { applications: { where: { reversedAt: null } } } },
+        sales: {
+          include: {
+            applications: { where: { reversedAt: null } },
+            paymentReports: { where: { status: 'pending' }, orderBy: { createdAt: 'asc' } },
+          },
+        },
         activities: { orderBy: { occurredAt: 'desc' } },
         captures: { orderBy: { createdAt: 'desc' } },
         attemptLogs: { orderBy: { createdAt: 'desc' } },
@@ -625,7 +635,8 @@ export class EducacionCycleService {
       /** Última observación escrita en la etapa actual. */
       observation: observation ? {
         text: observation.notes ?? '', actor: observation.actorEmail, date: observation.occurredAt.toISOString(),
-        remind_at: row.nextActionType === 'observacion' ? row.nextActionAt?.toISOString() ?? null : null,
+        remind_at: row.nextActionType === 'observacion' || row.nextActionType === 'observacion_caja'
+          ? row.nextActionAt?.toISOString() ?? null : null,
       } : null,
       category: row.category,
       channel: row.channel,
@@ -703,6 +714,13 @@ export class EducacionCycleService {
             amount_applied: applied,
             balance: Math.max(0, Number(sale.amountAgreed) - applied),
             reported_txn_code: sale.reportedTxnCode,
+            pending_reports: sale.paymentReports.map(r => ({
+              id: r.id,
+              amount: Number(r.amount),
+              reported_txn_code: r.reportedTxnCode,
+              reported_method: r.reportedMethod,
+              reported_at: r.createdAt.toISOString(),
+            })),
           }
         : null,
       attempts: row.attemptLogs.map((a) => ({
@@ -864,9 +882,10 @@ export class EducacionCycleService {
       { person: { waContactId: { in: [...waUnreadContacts] } } },
       { prospectiaConversationId: { in: [...prospectiaUnread] } },
     ] };
+    const cajaObserved = { nextActionType: 'observacion_caja' };
     const reminder = { nextActionType: 'observacion', nextActionAt: { lte: endOfLimaDay(now) } };
     if (params.bucket === 'pending') clauses.push({ closedAt: null, OR: [
-      unread, reminder, { stageSlug: { in: PENDING_STAGES.flatMap(rawStageSlugs) } },
+      cajaObserved, unread, reminder, { stageSlug: { in: PENDING_STAGES.flatMap(rawStageSlugs) } },
     ] });
     if (params.origin) clauses.push({ channel: { in: [...EDUCACION_ORIGIN_CHANNELS[params.origin]] } });
     // Llamadas y gestiones manuales pueden estar ligadas solo al ciclo de WA (sin oportunidad en ONE).
@@ -928,12 +947,12 @@ export class EducacionCycleService {
         orderBy: [{ [sortField]: { sort: desc ? 'desc' : 'asc', nulls: 'last' } }, { id: 'asc' }],
         take,
       });
-    // Priorizar antes de paginar. Un recordatorio sin leer aparece una sola vez.
+    // Priorizar antes de paginar: Caja → no leídos → recordatorios → resto. Sin duplicar.
     const readPage = async () => {
       const take = pageOffset + limit;
       if (params.bucket !== 'pending') return read(where, take);
-      const rows = await read({ AND: [where, unread] }, take);
-      for (const group of [reminder, {}]) {
+      const rows = await read({ AND: [where, cajaObserved] }, take);
+      for (const group of [unread, reminder, {}]) {
         if (rows.length >= take) break;
         const remaining = await read({ AND: [where, group], id: { notIn: rows.map(row => row.id) } }, take - rows.length);
         rows.push(...remaining);

@@ -1039,7 +1039,7 @@ model EducacionOwnershipChange {
   fromEmail     String?
   toEmail       String?
   actorEmail    String
-  /// rotate | shift_open | reassign_sla | coordinator | continuity | cover_task
+  /// rotate | shift_open | reassign_sla | coordinator | continuity | cover_task | cover_absence
   source        String
   reason        String?
 
@@ -1100,6 +1100,21 @@ model EducacionAdvisorPresence {
 
   @@unique([advisorEmail, dayKey])
   @@index([dayKey, lastSeenAt])
+}
+
+/// Disponibilidad por día Lima (próximos días). Sin fila = disponible. available=false excluye del reparto y dispara cobertura.
+model EducacionAdvisorAvailability {
+  id           String   @id @default(cuid())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  advisorEmail String
+  /// Día Lima YYYY-MM-DD
+  dayKey       String
+  available    Boolean  @default(true)
+
+  @@unique([advisorEmail, dayKey])
+  @@index([dayKey, available])
+  @@index([advisorEmail])
 }
 
 /// Depósito Treasury pendiente de repartir entre matrículas.
@@ -1210,7 +1225,7 @@ model EducacionSale {
   studentName         String?
   payerName           String?
   reportedTxnCode     String?
-  /// Medio cuando el pago se reportó sin operación en Treasury: transferencia | efectivo | credito | otro
+  /// Medio cuando el pago se reportó sin operación en Treasury (último reporte; ver EducacionPaymentReport).
   reportedMethod      String?
   notes               String?
   /// true cuando el depósito está asociado pero falta instrucción de reparto
@@ -1218,12 +1233,40 @@ model EducacionSale {
   items               EducacionSaleItem[]
   applications        EducacionPaymentApplication[]
   allocations         EducacionPaymentAllocation[]
+  /// Reportes acumulados (varios pendientes a la vez); Caja valida uno a uno.
+  paymentReports      EducacionPaymentReport[]
 
   @@unique([waCycleId])
   @@unique([opportunityId])
   @@index([paymentStatus])
   @@index([billingStatus])
   @@index([reportedTxnCode])
+}
+
+/// Un reporte de pago del asesor. Varios pueden estar `pending` a la vez sobre la misma venta.
+model EducacionPaymentReport {
+  id              String        @id @default(cuid())
+  createdAt       DateTime      @default(now())
+  saleId          String
+  sale            EducacionSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  opportunityId   String
+  amount          Decimal       @db.Decimal(12, 2)
+  reportedTxnCode String?
+  reportedMethod  String?
+  notes           String?
+  /// URL de la imagen del comprobante (p. ej. media de mali-whatsapp); no se sube a S3 de ONE.
+  proofUrl        String?
+  reportedByEmail String
+  /// pending | confirmed | observed
+  status          String        @default("pending")
+  observedNote    String?
+  observedAt      DateTime?
+  confirmedAt     DateTime?
+  applicationId   String?
+
+  @@index([saleId, status])
+  @@index([opportunityId, status])
+  @@index([status, createdAt])
 }
 
 model EducacionSaleItem {

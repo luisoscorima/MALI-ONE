@@ -21,6 +21,10 @@ type SaleRow = {
     reversedAt: Date | null;
   }>;
   allocations: unknown[];
+  paymentReports?: Array<{
+    id: string; status: string; amount?: number;
+    reportedTxnCode?: string | null; reportedMethod?: string | null;
+  }>;
 };
 
 type OppRow = {
@@ -54,13 +58,26 @@ function makeService(opts: {
   const oppUpdates: Array<{ data: Record<string, unknown> }> = [];
   const depositSum = opts.depositApplied ?? 0;
 
+  const withReports = (sale: SaleRow | null) => sale && {
+    ...sale,
+    paymentReports: sale.paymentReports ?? [{
+      id: 'rpt-1', status: 'pending', amount: sale.amountAgreed,
+      reportedTxnCode: sale.reportedTxnCode ?? null, reportedMethod: sale.reportedMethod ?? null,
+    }],
+  };
   const tx = {
     $queryRaw: async () => [],
     educacionPaymentPool: { findUnique: async () => null, update: async () => ({}) },
     educacionPaymentAllocation: { update: async () => ({}) },
+    educacionPaymentReport: {
+      create: async (q: { data: Record<string, unknown> }) => ({ id: 'rpt-new', ...q.data }),
+      update: async () => ({}),
+      count: async () => 0,
+      findFirst: async () => null,
+    },
     educacionSale: {
-      findUnique: async () => opts.sale,
-      findFirst: async () => opts.sale,
+      findUnique: async () => withReports(opts.sale),
+      findFirst: async () => withReports(opts.sale),
       create: async (q: { data: Record<string, unknown> }) => {
         saleCreates.push(q);
         return { id: 'sale-new', ...q.data };
@@ -78,7 +95,7 @@ function makeService(opts: {
       aggregate: async () => ({ _sum: { amountApplied: depositSum } }),
       create: async (q: { data: Record<string, unknown> }) => {
         apps.push(q);
-        return q;
+        return { id: 'app-1', ...q.data };
       },
     },
     educacionOpportunity: {
@@ -314,12 +331,37 @@ describe('reportPayment · un solo camino', () => {
     await assert.rejects(() => report(service, { amountAgreed: 0 }), (err: unknown) => err instanceof BadRequestException);
   });
 
-  it('sin código exige el medio de pago; la transferencia exige su N° de operación', async () => {
+  it('sin código exige N° de operación también en medios sin Treasury', async () => {
     const { service } = makeService({ sale: null, opp });
     await assert.rejects(() => report(service, { transactionCode: null }), (err: unknown) => err instanceof BadRequestException);
-    await assert.rejects(() => report(service, { transactionCode: null, withoutTreasury: { method: 'transferencia' } }), /N° de operación/);
-    const ok = await report(service, { transactionCode: null, withoutTreasury: { method: 'credito' } });
+    await assert.rejects(() => report(service, { transactionCode: null, withoutTreasury: { method: 'efectivo' } }), /N° de operación/);
+    const ok = await report(service, { transactionCode: 'OP-1234', withoutTreasury: { method: 'yape' } });
     assert.equal(ok.without_treasury, true);
+    assert.ok(ok.report_id);
+  });
+
+  it('un segundo reporte no reemplaza el pendiente anterior', async () => {
+    const sale: SaleRow = {
+      ...baseSale,
+      reportedTxnCode: 'TX-OLD',
+      paymentReports: [{ id: 'rpt-old', status: 'pending', amount: 200, reportedTxnCode: 'TX-OLD' }],
+    };
+    const { service, saleUpdates } = makeService({ sale, opp });
+    const ok = await report(service, { transactionCode: 'TX-NEW', amountAgreed: 150 });
+    assert.equal(ok.reported_txn_code, 'TX-NEW');
+    assert.equal(ok.report_id, 'rpt-new');
+    // Precio acumula pendiente anterior + nuevo.
+    assert.equal(Number(saleUpdates[0].data.amountAgreed), 350);
+  });
+
+  it('exige URL http(s) del comprobante y acepta una absoluta', async () => {
+    const { service } = makeService({ sale: null, opp });
+    await assert.rejects(
+      () => report(service, { proofUrl: '/media/voucher.jpg' }),
+      /http\(s\)/,
+    );
+    const ok = await report(service, { proofUrl: 'https://wa.example/media/voucher.jpg' });
+    assert.ok(ok.report_id);
   });
 
   it('bloquea el reporte si faltan datos del participante', async () => {
@@ -338,13 +380,16 @@ describe('reportPayment · un solo camino', () => {
     assert.equal(oppUpdates[0].data.paymentReviewPending, true);
   });
 
-  it('no permite bajar el acordado por debajo de lo ya validado', async () => {
+  it('acumula el nuevo reporte sobre lo ya validado (no baja el precio)', async () => {
     const paid: SaleRow = {
       ...baseSale,
+      amountAgreed: 500,
       applications: [{ provider: 'niubiz', providerPaymentId: 'pay-0', amountApplied: 400, reversedAt: null }],
+      paymentReports: [],
     };
-    const { service } = makeService({ sale: paid, opp });
-    await assert.rejects(() => report(service, { amountAgreed: 300 }), (err: unknown) => err instanceof BadRequestException);
+    const { service, saleUpdates } = makeService({ sale: paid, opp });
+    await report(service, { amountAgreed: 150, transactionCode: 'TX-2' });
+    assert.equal(Number(saleUpdates[0].data.amountAgreed), 550);
   });
 
   it('rechaza un ciclo cerrado sin venta', async () => {

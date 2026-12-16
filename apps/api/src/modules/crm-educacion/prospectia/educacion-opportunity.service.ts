@@ -311,7 +311,9 @@ export class EducacionOpportunityService {
       } };
       // La observación nueva reemplaza el recordatorio de la anterior; no toca otras tareas internas.
       if (input.observationAt) Object.assign(data, { nextActionType: 'observacion', nextActionAt: input.observationAt });
-      else if (row.nextActionType === 'observacion') Object.assign(data, { nextActionType: null, nextActionAt: null });
+      else if (row.nextActionType === 'observacion' || row.nextActionType === 'observacion_caja') {
+        Object.assign(data, { nextActionType: null, nextActionAt: null });
+      }
     }
     try {
       const updated = await this.prisma.educacionOpportunity.update({

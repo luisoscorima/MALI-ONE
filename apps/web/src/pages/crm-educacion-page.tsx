@@ -24,6 +24,7 @@ import {
 } from '@/components/ui';
 import { TreasuryStatusBadge } from './treasury-status';
 import { CrmEducacionColaPanel } from './crm-educacion-cola-panel';
+import { CrmEducacionAvailabilityPanel } from './crm-educacion-availability-panel';
 import { CrmEducacionReportePanel } from './crm-educacion-reporte-panel';
 
 const EDUCATION_AREA: EducationArea = 'educacion';
@@ -1066,20 +1067,23 @@ export function CrmEducacionPage() {
     <Tabs value={tab} onValueChange={(value) => setTab(value)}>
       <TabsContent value="cola" className="space-y-4">
         <CrmEducacionColaPanel categoria="all" onAssociatePayment={setPaymentDialogCycle}
-          onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-4">
-            <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
-            {slaSummary}
-            <div className="flex flex-wrap gap-2">
-              <Button disabled={!!distributing} onClick={() => void distributeLeads('carga')}
-                title="Cada lead va al asesor con menos ciclos abiertos">
-                {distributing === 'carga' ? 'Asignando…' : 'Repartir por carga'}
-              </Button>
-              <Button variant="outline" disabled={!!distributing} onClick={() => void distributeLeads('equitativo')}
-                title="La misma cantidad de leads a cada asesor, sin mirar lo que ya tiene">
-                {distributing === 'equitativo' ? 'Asignando…' : 'Repartir equitativamente'}
-              </Button>
+          onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-6">
+            <CrmEducacionAvailabilityPanel />
+            <div className="space-y-4">
+              <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
+              {slaSummary}
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={!!distributing} onClick={() => void distributeLeads('carga')}
+                  title="Cada lead va al asesor con menos ciclos abiertos">
+                  {distributing === 'carga' ? 'Asignando…' : 'Repartir por carga'}
+                </Button>
+                <Button variant="outline" disabled={!!distributing} onClick={() => void distributeLeads('equitativo')}
+                  title="La misma cantidad de leads a cada asesor, sin mirar lo que ya tiene">
+                  {distributing === 'equitativo' ? 'Asignando…' : 'Repartir equitativamente'}
+                </Button>
+              </div>
+              {reentries}
             </div>
-            {reentries}
           </div>} />
       </TabsContent>
       <TabsContent value="contacts" className="space-y-4">
@@ -1552,8 +1556,8 @@ function AssociatePaymentPanel({
       toast.error('Indica el importe acordado');
       return;
     }
-    if ((!withoutMethod || withoutMethod === 'transferencia') && transactionCode.length < 4) {
-      toast.error(withoutMethod ? 'Indica el N° de operación de la transferencia' : 'Elige una coincidencia o escribe el código');
+    if (transactionCode.length < 4) {
+      toast.error(withoutMethod ? 'Indica el N° de operación' : 'Elige una coincidencia o escribe el código');
       return;
     }
     setBusy(true);
@@ -1574,7 +1578,6 @@ function AssociatePaymentPanel({
 
   const selectedHit = hits.find((h) => h.transactionCode === selectedCode);
   const selectedBlocked = !withoutMethod && selectedHit?.settlementKind === 'negative';
-  const needsCode = !withoutMethod || withoutMethod === 'transferencia';
 
   return <div className="max-w-xl space-y-4 rounded-md border p-4">
     {!fixedCycle && <>
@@ -1590,7 +1593,7 @@ function AssociatePaymentPanel({
     </div>
     <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" checked={Boolean(withoutMethod)}
-        onChange={(e) => { setSelectedCode(null); setWithoutMethod(e.target.checked ? 'transferencia' : ''); }} />
+        onChange={(e) => { setSelectedCode(null); setWithoutMethod(e.target.checked ? 'efectivo' : ''); }} />
       No encuentro la operación en Treasury
     </label>
     {withoutMethod ? <div className="grid gap-3 sm:grid-cols-2">
@@ -1605,8 +1608,8 @@ function AssociatePaymentPanel({
         </Select>
       </div>
       <div className="space-y-1">
-        <Label>N° de operación{needsCode ? '' : ' (opcional)'}</Label>
-        <Input value={code} onChange={(e) => setCode(e.target.value)} required={needsCode} />
+        <Label>N° de operación</Label>
+        <Input value={code} onChange={(e) => setCode(e.target.value)} required />
       </div>
       <div className="space-y-1 sm:col-span-2">
         <Label>Nota para Caja</Label>
@@ -1637,7 +1640,7 @@ function AssociatePaymentPanel({
       </Button>}
       <Button type="button"
         disabled={busy || selectedBlocked || !cycleId || !(Number(amount) > 0)
-          || (needsCode && !selectedCode && code.trim().length < 4)}
+          || (!selectedCode && code.trim().length < 4)}
         onClick={() => void associate()}>
         Reportar pago
       </Button>

@@ -146,6 +146,7 @@ export class CrmEducacionInternalController {
       amountAgreed: body.amountAgreed,
       withoutTreasury: body.withoutTreasuryMethod ? { method: body.withoutTreasuryMethod, note: body.note } : undefined,
       itemLabel: body.itemLabel,
+      proofUrl: body.proofUrl,
       contact: body.contact,
       participantId: body.participantId,
       actorEmail: body.actorEmail?.trim().toLowerCase() || 'mali-whatsapp@system',

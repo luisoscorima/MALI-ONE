@@ -24,11 +24,19 @@ export function missingSaleData(contact: SalePerson, participant?: SalePerson | 
   return missing;
 }
 
-/** Medio de pago cuando la operación no está en Treasury. */
+/** Medio de pago cuando la operación no está en Treasury. Todos exigen N° de operación. */
 export const PAYMENT_METHODS_WITHOUT_TREASURY = {
-  transferencia: 'Transferencia',
   efectivo: 'Efectivo',
-  credito: 'Crédito',
-  otro: 'Otro',
+  tarjeta: 'Tarjeta',
+  enlace_niubiz: 'Enlace Niubiz',
+  transferencia_ibk: 'Transferencia IBK',
+  transferencia_bcp_ah: 'Transferencia BCP AH',
+  transferencia_bcp_cte: 'Transferencia BCP CTE',
+  dscto_planilla: 'Dscto Planilla',
+  beca: 'Beca',
+  yape: 'Yape',
+  plin: 'Plin',
+  plataforma_pago_efectivo: 'Plataforma Pago Efectivo',
+  mercado_pago: 'Mercado Pago',
 } as const;
 export type PaymentMethodWithoutTreasury = keyof typeof PAYMENT_METHODS_WITHOUT_TREASURY;

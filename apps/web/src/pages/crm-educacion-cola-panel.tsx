@@ -17,6 +17,7 @@ import {
 import { CALL_RESULT_LABELS } from '@/lib/crm-educacion-labels';
 import { CrmEducacionCajaPanel } from './crm-educacion-caja-panel';
 import { SaleDataForm } from './crm-educacion-sale-data-form';
+import { PaymentParticipantPicker } from './crm-educacion-payment-participant';
 import { FamilyPanel } from './crm-educacion-family-panel';
 import { CrmEducacionOwnerReviewPanel } from './crm-educacion-owner-review-panel';
 import { downloadLeadsTemplate, readLeadsFile } from '@/lib/crm-educacion-leads-import';
@@ -106,7 +107,7 @@ type ListTab = {
 const kpiTones = {
   open: 'bg-primary/10 text-primary', done: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400', other: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
 };
-const pendingNote = 'Por contactar, no leídos y observaciones para hoy.';
+const pendingNote = 'Observados de Caja, no leídos, por contactar y observaciones para hoy.';
 const activeNote = 'Contactado, evaluando, interesado, promesa de compra y pago reportado.';
 /** Pendientes / Activos / Cerrados; el coordinador suma «Por resolver». */
 const listTabs: Record<Exclude<View, 'management' | 'owners'>, ListTab[]> = {
@@ -737,6 +738,8 @@ function CycleSummary({ item, advisors }: { item: QueueItem; advisors?: Advisor[
     <span className="block truncate text-sm text-muted-foreground">{item.interest_course || 'Curso por definir'}</span>
     {item.beneficiary && <span className="block truncate text-xs">Participante: {personName(item.beneficiary)}</span>}
     {advisors && <span className="block truncate text-xs text-muted-foreground">{advisorName(advisors, item.advisor_email)}</span>}
+    {item.next_action_type === 'observacion_caja' && <span className="block truncate text-xs text-primary">
+      Observación de Caja</span>}
     {item.next_action_type === 'observacion' && item.next_action_at && <span className="block truncate text-xs text-primary">
       Observación para el {shortDate.format(new Date(item.next_action_at))}</span>}
   </span>;
@@ -1130,7 +1133,13 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
     let cancelled = false;
     setError(undefined);
     void api.getCrmEducationCycleDetail(row.id).then(data => {
-      if (!cancelled) setDetail(data);
+      if (cancelled) return;
+      setDetail(data);
+      // #10: observación de Caja → abrir Pago con el formulario listo.
+      if (data.next_action_type === 'observacion_caja') {
+        setTab('pago');
+        setShowPayment(true);
+      }
     }).catch((cause: unknown) => {
       if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo abrir la ficha.');
     });
@@ -1376,10 +1385,17 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
               {canManage && <Button variant="outline" size="sm" onClick={() => setShowPayment(value => !value)}>{showPayment ? 'Cerrar formulario' : 'Reportar pago'}</Button>}
             </div>
           </div>
+          {detail?.next_action_type === 'observacion_caja' && <AlertBanner variant="info">
+            Caja observó este pago{detail.observation?.text ? `: ${detail.observation.text.replace(/^Caja:\s*/i, '')}` : '.'}
+            {' '}Completa los datos o vuelve a reportar.
+          </AlertBanner>}
           {!detail ? <p role="status" className="text-sm text-muted-foreground">Cargando ficha…</p>
             : <ol className="grid gap-3 sm:grid-cols-3">
               {[
-                ['Comprobante', detail.sale?.reported_txn_code ? `Recibido · ${detail.sale.reported_txn_code}` : detail.sale ? 'Registrado' : 'Sin comprobante', Boolean(detail.sale)],
+                ['Comprobante', detail.sale?.pending_reports?.length
+                  ? `${detail.sale.pending_reports.length} en Caja`
+                  : detail.sale?.reported_txn_code ? `Recibido · ${detail.sale.reported_txn_code}` : detail.sale ? 'Registrado' : 'Sin comprobante',
+                  Boolean(detail.sale?.pending_reports?.length || detail.sale?.reported_txn_code || detail.sale)],
                 ['Validación de Caja', detail.sale ? humanize(detail.sale.payment_status) : 'Por iniciar', detail.sale?.status === 'won'],
                 ['Venta', detail.sale?.status === 'won' ? 'Confirmada' : detail.sale?.status === 'cancelled' ? 'Anulada' : 'Pendiente', detail.sale?.status === 'won'],
               ].map(([label, value, done]) => <li key={String(label)} className="rounded-lg border p-3">
@@ -1394,13 +1410,25 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             {detail.sale.amount_applied != null && <div><dt className="text-xs text-muted-foreground">Pagado</dt><dd>S/ {detail.sale.amount_applied.toFixed(2)}</dd></div>}
             <div><dt className="text-xs text-muted-foreground">Saldo</dt><dd>S/ {detail.sale.balance.toFixed(2)}</dd></div>
           </dl>}
+          {detail?.sale?.pending_reports && detail.sale.pending_reports.length > 0 && <div className="space-y-1 text-sm">
+            <p className="font-medium">Reportes en Caja ({detail.sale.pending_reports.length})</p>
+            <ul className="space-y-1 text-muted-foreground">
+              {detail.sale.pending_reports.map(r => <li key={r.id}>
+                S/ {r.amount.toFixed(2)}
+                {r.reported_txn_code ? ` · ${r.reported_txn_code}` : ''}
+                {r.reported_method ? ` · ${r.reported_method}` : ''}
+              </li>)}
+            </ul>
+          </div>}
+          {canManage && showPayment && detail && <PaymentParticipantPicker
+            opportunityId={row.id} contactId={detail.person.id} participantId={detail.beneficiary?.id ?? null}
+            disabled={busy} onChanged={() => setRevision(value => value + 1)} />}
           {canManage && showPayment && detail && <SaleDataForm key={`${revision}`}
             participant={detail.beneficiary ?? detail.person} isContact={!detail.beneficiary}
             missing={detail.missing_fields ?? []} disabled={busy} onSaved={() => setRevision(value => value + 1)} />}
           {canManage && showPayment && <form className="flex flex-wrap items-end gap-2 rounded-lg border p-3" onSubmit={event => {
             event.preventDefault();
-            const needsCode = !withoutMethod || withoutMethod === 'transferencia';
-            if (!(Number(amount) > 0) || (needsCode && code.trim().length < 4)) return;
+            if (!(Number(amount) > 0) || code.trim().length < 4) return;
             void save(async () => {
               await api.reportCrmEducationPayment(row.id, {
                 amount_agreed: Number(amount),
@@ -1418,13 +1446,13 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
             {withoutMethod && <Picker label="Medio de pago" options={CRM_EDUCATION_PAYMENT_METHODS} value={withoutMethod}
               onChange={value => setWithoutMethod(value as CrmEducationPaymentMethod)} />}
             <Label className="grid gap-1">
-              {withoutMethod ? `N° de operación${withoutMethod === 'transferencia' ? '' : ' (opcional)'}` : 'Código de operación'}
-              <Input value={code} onChange={event => setCode(event.target.value)} required={!withoutMethod || withoutMethod === 'transferencia'} />
+              {withoutMethod ? 'N° de operación' : 'Código de operación'}
+              <Input value={code} onChange={event => setCode(event.target.value)} required />
             </Label>
             {withoutMethod && <Label className="grid gap-1">Nota para Caja<Input value={paymentNote} onChange={event => setPaymentNote(event.target.value)} /></Label>}
             <label className="flex items-center gap-2 self-center text-sm">
               <input type="checkbox" checked={Boolean(withoutMethod)}
-                onChange={event => setWithoutMethod(event.target.checked ? 'transferencia' : '')} />
+                onChange={event => setWithoutMethod(event.target.checked ? 'efectivo' : '')} />
               No encuentro la operación en Treasury
             </label>
             <Button type="submit" disabled={busy || Boolean(detail?.missing_fields?.length)}>Guardar</Button>

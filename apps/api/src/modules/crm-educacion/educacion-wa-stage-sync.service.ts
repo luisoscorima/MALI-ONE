@@ -155,6 +155,7 @@ export class EducacionWaStageSyncService {
         where: { opportunityId },
         include: { opportunity: { select: {
           waCycleId: true, stageSlug: true, closeReason: true, closedAt: true, advisorEmail: true,
+          nextActionOwnerEmail: true,
           activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { actorEmail: true } },
         } } },
       });
@@ -167,9 +168,10 @@ export class EducacionWaStageSyncService {
       }
       try {
         await this.wa.setEducationCycleStage(cycle.waCycleId, waStageFor(cycle), cycle.activities[0]?.actorEmail);
-        // El asesor viaja con la etapa; WA lo empareja por correo y responde «sin cambio» si ya es el mismo.
+        // Cobertura temporal: el chat WA sigue a nextActionOwnerEmail si cubre; el titular en ONE no cambia.
         if (!cycle.closedAt) {
-          const result = await this.wa.setEducationCycleAssignee(cycle.waCycleId, cycle.advisorEmail || null);
+          const assignee = (cycle.nextActionOwnerEmail || cycle.advisorEmail || '').trim().toLowerCase() || null;
+          const result = await this.wa.setEducationCycleAssignee(cycle.waCycleId, assignee);
           if (!result.changed && result.reason !== 'sin_cambio') {
             throw new Error(`Asignación WA pendiente: ${result.reason ?? 'respuesta inválida'}`);
           }

@@ -18,28 +18,34 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     started_at: '2026-02-01T12:00:00Z', updated_at: '2026-02-01T12:00:00Z', closed_at: null,
   });
 
-  it('Pendientes prioriza no leídos y luego recordatorios de Lima antes de paginar', async () => {
+  it('Pendientes prioriza observados de Caja, luego no leídos y recordatorios antes de paginar', async () => {
+    const caja = oneRow('caja', { nextActionType: 'observacion_caja', nextActionAt: new Date() });
     const reminder = oneRow('hoy', { nextActionType: 'observacion', nextActionAt: new Date() });
     const unread = oneRow('sin-leer', { waCycleId: 80, nextActionType: 'observacion', nextActionAt: new Date() });
     const regular = oneRow('nuevo', { stageSlug: 'por_contactar' });
     const prisma = { educacionOpportunity: {
-      count: async () => 3,
+      count: async () => 4,
       findMany: async (q: { select?: unknown; where: any; take: number }) => {
         if (q.select) return [];
         const group = q.where.AND[1];
-        if (group.nextActionType) assert.equal(group.nextActionAt.lte.toISOString().slice(11), '04:59:59.999Z');
-        const rows = group.OR ? [unread] : group.nextActionType ? [unread, reminder] : [regular, unread, reminder];
-        return rows.filter(row => !q.where.id?.notIn.includes(row.id)).slice(0, q.take);
+        let rows: ReturnType<typeof oneRow>[];
+        if (group.nextActionType === 'observacion_caja') rows = [caja];
+        else if (group.OR) rows = [unread];
+        else if (group.nextActionType === 'observacion') {
+          assert.equal(group.nextActionAt.lte.toISOString().slice(11), '04:59:59.999Z');
+          rows = [reminder];
+        } else rows = [regular];
+        return rows.filter(row => !q.where.id?.notIn?.includes(row.id)).slice(0, q.take);
       },
     } };
     const wa = { read: async () => ({ status: 'ok', rows: [waCycle(80, 5, true)] }) };
     const service = new EducacionCycleService(prisma as never, wa as never);
     const ids = [];
-    for (const page of [1, 2, 3]) {
+    for (const page of [1, 2, 3, 4]) {
       const queue = await service.listQueue({ view: 'portfolio', actorEmail: 'asesor@mali.pe', bucket: 'pending', page, limit: 1 });
       ids.push(queue.items[0].id);
     }
-    assert.deepEqual(ids, ['sin-leer', 'hoy', 'nuevo']);
+    assert.deepEqual(ids, ['caja', 'sin-leer', 'hoy', 'nuevo']);
   });
 
   it('solo lista ciclos de ONE: los de mali-whatsapp sin ciclo en ONE ya no aparecen como filas', async () => {

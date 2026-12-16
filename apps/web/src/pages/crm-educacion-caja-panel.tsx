@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
+import { Copy } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import {
   api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPendingPayment, type CrmEducationSaleOptions,
 } from '@/lib/api';
 import {
-  Badge, Button, Card, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Badge, Button, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui';
 import { TreasuryStatusBadge } from './treasury-status';
 
@@ -13,6 +15,7 @@ const PROVIDER_LABELS: Record<string, string> = { niubiz: 'Niubiz', paycash: 'Pa
 const METHOD_LABELS = Object.fromEntries(CRM_EDUCATION_PAYMENT_METHODS);
 const MODALITIES: [string, string][] = [['presencial', 'Presencial'], ['virtual', 'Virtual'], ['hibrida', 'Híbrida']];
 const SIN_OPERACION = 'sin_operacion';
+type CajaTab = 'pending' | 'confirmed' | 'observed' | 'all';
 
 const money = (amount: number, currency = 'PEN') =>
   new Intl.NumberFormat('es-PE', { style: 'currency', currency }).format(amount);
@@ -23,41 +26,148 @@ const fullName = (person: { name: string | null; last_name: string | null } | nu
   [person?.name, person?.last_name].filter(Boolean).join(' ') || 'Sin nombre';
 const same = (a?: string | null, b?: string | null) =>
   Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
+const statusLabel = (status?: string) =>
+  status === 'confirmed' ? 'Boleteado' : status === 'observed' ? 'Observado' : 'Por boletear';
 
-/** Vista Caja: pago + datos + N° de comprobante = Venta exitosa; Observar lo devuelve al asesor. */
+/** Vista Caja: tabs + tabla densa; validar en fila expandida. */
 export function CrmEducacionCajaPanel() {
+  const toast = useToast();
+  const [tab, setTab] = useState<CajaTab>('pending');
   const [items, setItems] = useState<CrmEducationPendingPayment[]>();
   const [options, setOptions] = useState<CrmEducationSaleOptions>();
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    void Promise.all([api.listCrmEducationPendingPayments(), api.getCrmEducationSaleOptions()])
-      .then(([data, catalog]) => { if (!cancelled) { setItems(data.items); setOptions(catalog); } })
-      .catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista de Caja.'); });
+    setItems(undefined);
+    void Promise.all([api.listCrmEducationPendingPayments(tab), api.getCrmEducationSaleOptions()])
+      .then(([data, catalog]) => {
+        if (cancelled) return;
+        setItems(data.items);
+        setOptions(catalog);
+        setOpenId(null);
+      })
+      .catch(cause => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista de Caja.');
+      });
     return () => { cancelled = true; };
-  }, [reload]);
+  }, [reload, tab]);
 
   const refresh = () => setReload(value => value + 1);
+
+  async function copy(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(`${label} copiado`);
+    } catch {
+      toast.error('No se pudo copiar');
+    }
+  }
+
   return <section className="space-y-3" aria-labelledby="caja-title">
     <div className="flex flex-wrap items-end justify-between gap-2">
       <div>
-        <h2 id="caja-title" className="text-2xl font-semibold tracking-tight">Caja · pagos por validar</h2>
+        <h2 id="caja-title" className="text-2xl font-semibold tracking-tight">Caja</h2>
         <p className="text-sm text-muted-foreground">
-          Revisa el importe y los datos del participante, emite el comprobante y regístralo. Validar cierra el ciclo como Venta exitosa; Observar lo devuelve al asesor.
+          Lista densa por estado. Validar cierra como Venta exitosa; Observar vuelve al asesor. Más reciente arriba.
         </p>
       </div>
       <Button type="button" variant="outline" onClick={refresh}>Actualizar</Button>
     </div>
-    {error ? <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={refresh}>Reintentar</Button></AlertBanner>
-      : !items || !options ? <TableShellSkeleton rows={4} cols={4} density="compact" />
-        : !items.length ? <EmptyState title="Sin pagos por validar" description="Cuando un asesor reporte un pago, aparecerá aquí." />
-          : <ul className="space-y-3">{items.map(item => <li key={item.opportunity_id}>
-            <PendingCard item={item} options={options} onDone={refresh} />
-          </li>)}</ul>}
+
+    <Tabs value={tab} onValueChange={value => setTab(value as CajaTab)}>
+      <TabsList>
+        <TabsTrigger value="pending">Por boletear</TabsTrigger>
+        <TabsTrigger value="confirmed">Boleteados</TabsTrigger>
+        <TabsTrigger value="observed">Observados</TabsTrigger>
+        <TabsTrigger value="all">Todos</TabsTrigger>
+      </TabsList>
+      <TabsContent value={tab} className="mt-3 space-y-2">
+        {error ? <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={refresh}>Reintentar</Button></AlertBanner>
+          : !items || !options ? <TableShellSkeleton rows={6} cols={7} density="compact" />
+            : !items.length ? <EmptyState title="Sin reportes" description="No hay pagos en este filtro." />
+              : <div className="overflow-x-auto rounded-md border">
+                <table className="w-full min-w-[720px] text-left text-sm">
+                  <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
+                    <tr>
+                      <th className="px-2 py-1.5 font-medium">Contacto</th>
+                      <th className="px-2 py-1.5 font-medium">Doc.</th>
+                      <th className="px-2 py-1.5 font-medium">Curso</th>
+                      <th className="px-2 py-1.5 font-medium">Horario / sede</th>
+                      <th className="px-2 py-1.5 font-medium">Importe</th>
+                      <th className="px-2 py-1.5 font-medium">Código</th>
+                      <th className="px-2 py-1.5 font-medium">Estado</th>
+                      <th className="px-2 py-1.5 font-medium">Cuando</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map(item => {
+                      const student = item.beneficiary ?? item.person;
+                      const open = openId === item.report_id;
+                      const doc = student.document_id || '—';
+                      const course = item.item?.label || item.interest_course || '—';
+                      const schedule = [item.item?.schedule, item.item?.sede || item.interest_sede].filter(Boolean).join(' · ') || '—';
+                      const code = item.reported_txn_code || '—';
+                      return <Fragment key={item.report_id}>
+                        <tr
+                          className={`cursor-pointer border-b hover:bg-muted/30 ${open ? 'bg-muted/40' : ''}`}
+                          onClick={() => setOpenId(open ? null : item.report_id)}>
+                          <td className="px-2 py-1.5">
+                            <CopyCell label="Nombre" value={fullName(item.person)} onCopy={copy} />
+                            {item.person.phone ? <span className="block text-xs text-muted-foreground">{item.person.phone}</span> : null}
+                          </td>
+                          <td className="px-2 py-1.5"><CopyCell label="Documento" value={doc} onCopy={copy} /></td>
+                          <td className="px-2 py-1.5"><CopyCell label="Curso" value={course} onCopy={copy} /></td>
+                          <td className="px-2 py-1.5"><CopyCell label="Horario/sede" value={schedule} onCopy={copy} /></td>
+                          <td className="px-2 py-1.5"><CopyCell label="Importe" value={money(item.report_amount, item.currency)} onCopy={copy} /></td>
+                          <td className="px-2 py-1.5">
+                            <CopyCell label="Código" value={code} onCopy={copy} />
+                            {item.reported_method ? <span className="block text-xs text-muted-foreground">{METHOD_LABELS[item.reported_method] ?? item.reported_method}</span> : null}
+                          </td>
+                          <td className="px-2 py-1.5"><Badge variant="secondary">{statusLabel(item.report_status)}</Badge></td>
+                          <td className="px-2 py-1.5 text-xs text-muted-foreground whitespace-nowrap">{when(item.reported_at)}</td>
+                        </tr>
+                        {open && <tr className="border-b bg-muted/20">
+                          <td colSpan={8} className="p-3" onClick={event => event.stopPropagation()}>
+                            {(item.report_status ?? 'pending') === 'pending' && options
+                              ? <PendingDetail item={item} options={options} onDone={refresh} />
+                              : <ReadOnlyDetail item={item} />}
+                          </td>
+                        </tr>}
+                      </Fragment>;
+                    })}
+                  </tbody>
+                </table>
+              </div>}
+      </TabsContent>
+    </Tabs>
   </section>;
+}
+
+function CopyCell({ label, value, onCopy }: {
+  label: string; value: string; onCopy: (label: string, value: string) => void;
+}) {
+  if (!value || value === '—') return <span>—</span>;
+  return <button type="button" className="inline-flex max-w-full items-center gap-1 text-left hover:underline"
+    title={`Copiar ${label}`}
+    onClick={event => { event.stopPropagation(); onCopy(label, value); }}>
+    <span className="truncate">{value}</span>
+    <Copy className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+  </button>;
+}
+
+function ReadOnlyDetail({ item }: { item: CrmEducationPendingPayment }) {
+  return <div className="space-y-1 text-sm">
+    <p>Participante: {fullName(item.beneficiary ?? item.person)}
+      {(item.beneficiary ?? item.person).document_id ? ` · ${(item.beneficiary ?? item.person).document_id}` : ''}
+      {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''}</p>
+    {item.observed_note && <p className="text-muted-foreground">Observación: {item.observed_note}</p>}
+    {item.proof_url && <p><a className="text-primary underline" href={item.proof_url} target="_blank" rel="noreferrer">Ver comprobante</a></p>}
+    <p className="text-muted-foreground">Acordado {money(item.amount_agreed, item.currency)} · Validado {money(item.amount_applied, item.currency)} · Saldo {money(item.balance, item.currency)}</p>
+  </div>;
 }
 
 function Choice({ label, options, value, onChange, disabled }: {
@@ -71,7 +181,6 @@ function Choice({ label, options, value, onChange, disabled }: {
   </Label>;
 }
 
-/** Prellena lo vendido: lo que ya registró Caja o el interés del ciclo si coincide con el catálogo. */
 function initialItem(item: CrmEducationPendingPayment, options: CrmEducationSaleOptions, ep: boolean) {
   const sold = item.item;
   const byInterest = ep
@@ -88,7 +197,7 @@ function initialItem(item: CrmEducationPendingPayment, options: CrmEducationSale
   };
 }
 
-function PendingCard({ item, options, onDone }: {
+function PendingDetail({ item, options, onDone }: {
   item: CrmEducationPendingPayment; options: CrmEducationSaleOptions; onDone: () => void;
 }) {
   const toast = useToast();
@@ -97,7 +206,8 @@ function PendingCard({ item, options, onDone }: {
   const usable = item.candidates.filter(hit => hit.settlement_kind !== 'negative' && hit.settlement_kind !== 'unknown' && hit.available > 0.009);
   const [choice, setChoice] = useState(usable[0]?.provider_payment_id ?? (reportedWithout ? SIN_OPERACION : ''));
   const selected = usable.find(hit => hit.provider_payment_id === choice) ?? null;
-  const suggested = item.family_share?.amount ?? (selected ? Math.min(item.balance, selected.available) : item.balance);
+  const suggested = item.family_share?.amount
+    ?? (selected ? Math.min(item.report_amount, item.balance, selected.available) : Math.min(item.report_amount, item.balance));
   const [amount, setAmount] = useState(suggested > 0 ? suggested.toFixed(2) : '');
   const [sold, setSold] = useState(() => initialItem(item, options, ep));
   const [receipt, setReceipt] = useState('');
@@ -111,7 +221,7 @@ function PendingCard({ item, options, onDone }: {
   function pick(id: string) {
     setChoice(id);
     const hit = usable.find(row => row.provider_payment_id === id);
-    const next = hit ? Math.min(item.balance, hit.available) : item.balance;
+    const next = hit ? Math.min(item.report_amount, item.balance, hit.available) : Math.min(item.report_amount, item.balance);
     if (!item.family_share) setAmount(next > 0 ? next.toFixed(2) : '');
   }
 
@@ -135,6 +245,7 @@ function PendingCard({ item, options, onDone }: {
     if (!item.sale_id) return toast.error('Este pago no tiene venta asociada; obsérvalo para que el asesor lo reporte de nuevo.');
     void run(() => api.confirmCrmEducationPayment({
       sale_id: item.sale_id!,
+      report_id: item.report_id,
       provider: selected ? selected.provider : SIN_OPERACION,
       provider_payment_id: selected?.provider_payment_id,
       amount_applied: Number(amount),
@@ -148,25 +259,24 @@ function PendingCard({ item, options, onDone }: {
 
   const setSoldField = (key: keyof typeof sold) => (value: string) => setSold(current => ({ ...current, [key]: value }));
 
-  return <Card className="gap-3 p-4" aria-label={`Pago de ${fullName(item.person)}`}>
-    <div className="flex flex-wrap items-start justify-between gap-2">
+  return <div className="space-y-3">
+    <div className="flex flex-wrap items-start justify-between gap-2 text-sm">
       <div>
-        <p className="font-medium">{fullName(item.person)}{item.person.phone ? ` · ${item.person.phone}` : ''}</p>
-        <p className="text-sm text-muted-foreground">
-          Participante: {item.beneficiary ? fullName(item.beneficiary) : 'el mismo contacto'}
+        <p className="font-medium">Participante: {fullName(item.beneficiary ?? item.person)}
           {(item.beneficiary ?? item.person).document_id ? ` · Doc. ${(item.beneficiary ?? item.person).document_id}` : ''}
-          {(item.beneficiary?.email ?? item.person.email) ? ` · ${item.beneficiary?.email ?? item.person.email}` : ''}
         </p>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-muted-foreground">
           {[item.interest_course, item.interest_sede].filter(Boolean).join(' · ') || 'Interés sin definir'}
-          {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''} · Reportado {when(item.reported_at)}
+          {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''}
         </p>
+        {item.proof_url && <p><a className="text-primary underline" href={item.proof_url} target="_blank" rel="noreferrer">Ver comprobante adjunto</a></p>}
       </div>
-      {item.closed && <Badge variant="secondary">Cuota de una venta ya ganada</Badge>}
+      {item.closed && <Badge variant="secondary">Cuota de venta ya ganada</Badge>}
     </div>
 
-    <dl className="grid grid-cols-3 gap-2 text-sm">
-      <div><dt className="text-xs text-muted-foreground">Acordado</dt><dd>{money(item.amount_agreed, item.currency)}</dd></div>
+    <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+      <div><dt className="text-xs text-muted-foreground">Este reporte</dt><dd>{money(item.report_amount, item.currency)}</dd></div>
+      <div><dt className="text-xs text-muted-foreground">Acordado venta</dt><dd>{money(item.amount_agreed, item.currency)}</dd></div>
       <div><dt className="text-xs text-muted-foreground">Validado</dt><dd>{money(item.amount_applied, item.currency)}</dd></div>
       <div><dt className="text-xs text-muted-foreground">Saldo</dt><dd>{money(item.balance, item.currency)}</dd></div>
     </dl>
@@ -188,7 +298,7 @@ function PendingCard({ item, options, onDone }: {
         const disabled = !usable.includes(hit);
         return <label key={hit.provider_payment_id}
           className={`flex items-start gap-2 rounded-md border p-2 text-sm ${disabled ? 'opacity-60' : ''}`}>
-          <input type="radio" name={`op-${item.opportunity_id}`} disabled={disabled || busy}
+          <input type="radio" name={`op-${item.report_id}`} disabled={disabled || busy}
             checked={choice === hit.provider_payment_id} onChange={() => pick(hit.provider_payment_id)} />
           <span>
             <span className="flex flex-wrap items-center gap-2">
@@ -202,7 +312,7 @@ function PendingCard({ item, options, onDone }: {
         </label>;
       })}
       {reportedWithout && <label className="flex items-center gap-2 rounded-md border p-2 text-sm">
-        <input type="radio" name={`op-${item.opportunity_id}`} disabled={busy}
+        <input type="radio" name={`op-${item.report_id}`} disabled={busy}
           checked={withoutTreasury} onChange={() => pick(SIN_OPERACION)} />
         Validar sin operación de Treasury
       </label>}
@@ -238,7 +348,7 @@ function PendingCard({ item, options, onDone }: {
       </Label>
       <Button type="button" variant="outline" disabled={busy} onClick={() => setObserving(false)}>Cancelar</Button>
       <Button type="button" disabled={busy || !note.trim()} onClick={() => void run(
-        () => api.observeCrmEducationPayment({ opportunity_id: item.opportunity_id, note: note.trim() }),
+        () => api.observeCrmEducationPayment({ opportunity_id: item.opportunity_id, report_id: item.report_id, note: note.trim() }),
         'Pago observado. Volvió al asesor.',
       )}>Enviar observación</Button>
     </div> : <div className="flex flex-wrap items-end gap-2">
@@ -254,5 +364,5 @@ function PendingCard({ item, options, onDone }: {
       <Button type="button" disabled={busy || !canValidate} onClick={validate}>Validar</Button>
       <Button type="button" variant="outline" disabled={busy} onClick={() => setObserving(true)}>Observar</Button>
     </div>}
-  </Card>;
+  </div>;
 }

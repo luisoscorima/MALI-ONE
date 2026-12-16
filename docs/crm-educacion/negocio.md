@@ -167,12 +167,13 @@ Reglas automáticas:
 «Pendientes». Tipos de tarea del sistema: Primer contacto, Reintento, Contacto acordado, Consultar por el pago prometido,
 Completar ficha para facturación, Otro.
 
-**Pendientes** = Por contactar, más los no leídos y las observaciones para hoy de cualquier etapa.
+**Pendientes** = Observados de Caja (siempre arriba), no leídos, por contactar y observaciones para hoy de cualquier etapa.
 
 ## 6. Asignación y permisos
 
-- Solo ONE asigna asesor. El reparto por turnos está apagado: los ciclos sin asesor esperan en «Para repartir» y el coordinador
-  reparte con «Repartir por carga» (al que tiene menos ciclos abiertos) o «Repartir equitativamente», los más antiguos primero.
+- Solo ONE asigna asesor. El reparto por turnos weekday está apagado: los ciclos sin asesor esperan en «Para repartir» y el
+  coordinador reparte con «Repartir por carga» o «Repartir equitativamente» (más antiguos primero), solo entre asesores
+  **disponibles ese día** (calendario de Coordinador → Gestión).
 - La asignación y la reasignación afectan solo a los ciclos abiertos de la persona en el programa elegido. CA y EP son independientes aunque un asesor atienda ambos. Los ciclos cerrados conservan su titular.
 - Al crear un ciclo, ONE conserva al titular habilitado del programa. Si no hay titular abierto, recupera al último asesor habilitado del mismo programa entre los ciclos cerrados, sin límite de antigüedad. Después considera al asesor que registra o atiende una llamada. Si no hay candidato, espera el reparto.
 - El reparto agrupa los pendientes por persona y programa y cuenta los ciclos efectivamente asignados. Si hay titulares abiertos distintos o un titular inhabilitado, el grupo queda para revisión.
@@ -246,10 +247,11 @@ otro curso, nace otro ciclo del mismo lead.
 
 ### Producto 16/12 (decisiones 16/12)
 
-- **Disponibilidad de asesores:** el coordinador marca quién está disponible en los próximos días. El reparto equitativo/por carga
-  solo incluye a los marcados. Si el titular no está disponible, otro asesor disponible **cubre** chats WA **y** la cola de ONE;
-  el asesor asignado (titular) **no cambia** ni la comisión (regla §3.9). El turno semanal weekday+hora existente no se usa para
-  esto; la disponibilidad por días es lo que manda.
+- **Disponibilidad de asesores (hecho local 16/12):** el coordinador marca/desmarca disponibilidad por día Lima (14 días).
+  Sin marca = disponible. Desmarcado = ausente: no entra al reparto carga/equitativo. Si llega un mensaje WA y el titular
+  está ausente, otro disponible **cubre** (`nextActionOwnerEmail` + chat WA temporal); el titular (`advisorEmail`) y la
+  comisión no cambian. Al volver el titular, la cobertura se restaura. Fuera de alcance: auto-cobertura de la cola de
+  llamadas Anura (solo WA inbound + reparto). El turno weekday+hora no se usa para esto.
 - **Medios sin Treasury:** Efectivo, Tarjeta, Enlace Niubiz, Transferencia IBK, Transferencia BCP AH, Transferencia BCP CTE,
   Dscto Planilla, Beca, Yape, Plin, Plataforma Pago Efectivo, Mercado Pago. **Todos exigen N° de operación.**
 - **Varios pagos por ciclo:** cada reporte se acumula; uno no reemplaza al anterior (con o sin Treasury). Pueden existir

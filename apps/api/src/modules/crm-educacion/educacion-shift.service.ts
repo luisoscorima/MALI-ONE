@@ -1,9 +1,11 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { isBackgroundProcess } from '../../core/process-role';
+import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
+import { advisorsForCategory, pickLeastLoaded } from './educacion-advisor';
 import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
@@ -14,6 +16,9 @@ import {
   limaHm,
   limaWeekday,
 } from './educacion-stages';
+
+/** Horizonte de programación en la UI del coordinador (días Lima desde hoy). */
+export const AVAILABILITY_HORIZON_DAYS = 14;
 
 const PRESENCE_TTL_MS = 5 * 60_000;
 /** Días en Por contactar desde que se asignó el asesor antes de pasar al coordinador para reasignar. */
@@ -42,7 +47,194 @@ export class EducacionShiftService {
     private readonly prisma: PrismaService,
     private readonly waQueue?: EducacionWaQueueService,
     private readonly prospectia?: ProspectiaClientService,
+    @Optional() private readonly wa?: WhatsappCrmClientService,
   ) {}
+
+  /** Días Lima desde `from` (incluido), longitud `days`. */
+  dayKeysFrom(from = new Date(), days = AVAILABILITY_HORIZON_DAYS): string[] {
+    const start = limaDayKey(from);
+    const [y, m, d] = start.split('-').map(Number);
+    return Array.from({ length: Math.max(1, days) }, (_, i) => {
+      const at = new Date(Date.UTC(y, m - 1, d + i, 17, 0, 0));
+      return limaDayKey(at);
+    });
+  }
+
+  /**
+   * Correos marcados no disponibles ese día. Sin fila = disponible.
+   * shortcut: solo ausencias explícitas; si nadie marcó nada, todos cuentan.
+   */
+  async unavailableEmails(dayKey = limaDayKey()): Promise<Set<string>> {
+    const rows = await this.prisma.educacionAdvisorAvailability.findMany({
+      where: { dayKey, available: false },
+      select: { advisorEmail: true },
+    });
+    return new Set(rows.map((r) => r.advisorEmail.toLowerCase()));
+  }
+
+  async isAvailable(advisorEmail: string, dayKey = limaDayKey()): Promise<boolean> {
+    const email = advisorEmail.trim().toLowerCase();
+    if (!email) return false;
+    const row = await this.prisma.educacionAdvisorAvailability.findUnique({
+      where: { advisorEmail_dayKey: { advisorEmail: email, dayKey } },
+      select: { available: true },
+    });
+    return row?.available !== false;
+  }
+
+  /** Filtra candidatos quitando ausencias del día. */
+  async filterAvailable(emails: string[], dayKey = limaDayKey()): Promise<string[]> {
+    if (!emails.length) return [];
+    const off = await this.unavailableEmails(dayKey);
+    if (!off.size) return emails;
+    return emails.filter((e) => !off.has(e.toLowerCase()));
+  }
+
+  async listAvailability(input?: { from?: Date; days?: number; emails?: string[] }) {
+    const dayKeys = this.dayKeysFrom(input?.from, input?.days ?? AVAILABILITY_HORIZON_DAYS);
+    const emails = [...new Set((input?.emails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean))].sort();
+    const rows = await this.prisma.educacionAdvisorAvailability.findMany({
+      where: {
+        dayKey: { in: dayKeys },
+        ...(emails.length ? { advisorEmail: { in: emails } } : {}),
+      },
+    });
+    const byKey = new Map(rows.map((r) => [`${r.advisorEmail.toLowerCase()}|${r.dayKey}`, r.available]));
+    return {
+      day_keys: dayKeys,
+      advisors: emails.map((email) => ({
+        email,
+        days: Object.fromEntries(dayKeys.map((day) => [day, byKey.get(`${email}|${day}`) !== false])),
+      })),
+    };
+  }
+
+  async setAvailability(input: {
+    entries: Array<{ advisorEmail: string; dayKey: string; available: boolean }>;
+    actorEmail: string;
+  }) {
+    const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+    const allowed = new Set(this.dayKeysFrom(new Date(), AVAILABILITY_HORIZON_DAYS));
+    const entries = input.entries.map((e) => ({
+      email: e.advisorEmail.trim().toLowerCase(),
+      dayKey: e.dayKey.trim(),
+      available: e.available !== false,
+    }));
+    for (const e of entries) {
+      if (!e.email.includes('@')) throw new BadRequestException('Correo de asesor inválido');
+      if (!dayRe.test(e.dayKey) || !allowed.has(e.dayKey)) {
+        throw new BadRequestException(`Día fuera de horizonte (${AVAILABILITY_HORIZON_DAYS} días): ${e.dayKey}`);
+      }
+    }
+    for (const e of entries) {
+      await this.prisma.educacionAdvisorAvailability.upsert({
+        where: { advisorEmail_dayKey: { advisorEmail: e.email, dayKey: e.dayKey } },
+        create: { id: randomUUID(), advisorEmail: e.email, dayKey: e.dayKey, available: e.available },
+        update: { available: e.available },
+      });
+    }
+    return { updated: entries.length, actor: input.actorEmail.trim().toLowerCase() };
+  }
+
+  /**
+   * Si el titular no está disponible hoy, cubre con otro disponible (nextActionOwnerEmail) sin cambiar advisorEmail.
+   * Si el titular vuelve a estar disponible, restaura la atención al titular.
+   */
+  async ensureAbsenceCover(opportunityId: string): Promise<{
+    opportunity_id: string;
+    advisor_email: string | null;
+    covered_by: string | null;
+    action: 'covered' | 'restored' | 'kept' | 'skipped';
+  }> {
+    const opp = await this.prisma.educacionOpportunity.findUnique({
+      where: { id: opportunityId },
+      select: {
+        id: true, advisorEmail: true, nextActionOwnerEmail: true, nextActionType: true,
+        category: true, waCycleId: true, closedAt: true,
+      },
+    });
+    if (!opp || opp.closedAt) {
+      return { opportunity_id: opportunityId, advisor_email: null, covered_by: null, action: 'skipped' };
+    }
+    const titular = opp.advisorEmail?.trim().toLowerCase() || null;
+    if (!titular) {
+      return { opportunity_id: opp.id, advisor_email: null, covered_by: null, action: 'skipped' };
+    }
+    const dayKey = limaDayKey();
+    const titularOk = await this.isAvailable(titular, dayKey);
+    const currentCover = opp.nextActionOwnerEmail?.trim().toLowerCase() || null;
+
+    if (titularOk) {
+      if (!currentCover || currentCover === titular) {
+        return { opportunity_id: opp.id, advisor_email: titular, covered_by: null, action: 'kept' };
+      }
+      await this.applyCoverOwner(opp.id, currentCover, titular, 'Fin de cobertura: titular disponible');
+      await this.syncWaAssignee(opp.waCycleId, titular);
+      return { opportunity_id: opp.id, advisor_email: titular, covered_by: null, action: 'restored' };
+    }
+
+    if (currentCover && currentCover !== titular && await this.isAvailable(currentCover, dayKey)) {
+      return { opportunity_id: opp.id, advisor_email: titular, covered_by: currentCover, action: 'kept' };
+    }
+
+    if (!this.waQueue) {
+      return { opportunity_id: opp.id, advisor_email: titular, covered_by: currentCover, action: 'skipped' };
+    }
+    const directory = await this.waQueue.advisorDirectory();
+    const eligible = await this.filterAvailable(advisorsForCategory(directory, opp.category), dayKey);
+    const candidates = eligible.filter((e) => e !== titular);
+    if (!candidates.length) {
+      return { opportunity_id: opp.id, advisor_email: titular, covered_by: currentCover, action: 'skipped' };
+    }
+    const open = await this.prisma.educacionOpportunity.groupBy({
+      by: ['nextActionOwnerEmail'],
+      where: { closedAt: null, nextActionOwnerEmail: { in: candidates } },
+      _count: { _all: true },
+    });
+    const workload = new Map(open.map((row) => [
+      row.nextActionOwnerEmail!.toLowerCase(), row._count._all,
+    ]));
+    const cover = pickLeastLoaded(candidates, workload);
+    if (!cover) {
+      return { opportunity_id: opp.id, advisor_email: titular, covered_by: currentCover, action: 'skipped' };
+    }
+    await this.applyCoverOwner(opp.id, titular, cover, 'Cobertura por ausencia del titular');
+    if (!opp.nextActionType) {
+      await this.prisma.educacionOpportunity.update({
+        where: { id: opp.id },
+        data: { nextActionType: 'otro', nextActionAt: new Date() },
+      });
+    }
+    await this.syncWaAssignee(opp.waCycleId, cover);
+    return { opportunity_id: opp.id, advisor_email: titular, covered_by: cover, action: 'covered' };
+  }
+
+  private async applyCoverOwner(opportunityId: string, fromEmail: string | null, toEmail: string, reason: string) {
+    await this.prisma.educacionOpportunity.update({
+      where: { id: opportunityId },
+      data: { nextActionOwnerEmail: toEmail },
+    });
+    await this.prisma.educacionOwnershipChange.create({
+      data: {
+        id: randomUUID(),
+        opportunityId,
+        fromEmail,
+        toEmail,
+        actorEmail: 'MALI ONE',
+        source: 'cover_absence',
+        reason,
+      },
+    });
+  }
+
+  private async syncWaAssignee(waCycleId: number | null, advisorEmail: string) {
+    if (!waCycleId || !this.wa?.configured) return;
+    try {
+      await this.wa.setEducationCycleAssignee(waCycleId, advisorEmail);
+    } catch (err) {
+      this.logger.warn(`Cobertura WA ${waCycleId}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
 
   async upsertShift(input: {
     advisorEmail: string;

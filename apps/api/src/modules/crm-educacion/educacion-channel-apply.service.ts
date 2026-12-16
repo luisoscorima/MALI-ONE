@@ -409,10 +409,13 @@ export class EducacionChannelApplyService {
       where: { id: opportunityId, closedAt: null },
       data: { cameWithInbound: true },
     });
+    // Titular ausente → cobertura temporal (nextActionOwnerEmail + chat WA); titular se conserva.
+    const cover = await this.shifts.ensureAbsenceCover(opportunityId);
     return {
       linked: true,
       opportunity_id: opportunityId,
       advisor_preserved: before?.advisorEmail ?? null,
+      cover,
     };
   }
 

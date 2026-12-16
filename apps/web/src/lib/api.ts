@@ -404,14 +404,21 @@ export type WaLinkSide = {
   category: string; stage: string; advisor_email: string | null;
 };
 
-/** Medio de pago cuando la operación no está en Treasury (la transferencia exige su N° de operación). */
-export type CrmEducationPaymentMethod = 'transferencia' | 'efectivo' | 'credito' | 'otro';
+/** Medio de pago cuando la operación no está en Treasury. Todos exigen N° de operación. */
+export type CrmEducationPaymentMethod =
+  | 'efectivo' | 'tarjeta' | 'enlace_niubiz' | 'transferencia_ibk' | 'transferencia_bcp_ah'
+  | 'transferencia_bcp_cte' | 'dscto_planilla' | 'beca' | 'yape' | 'plin'
+  | 'plataforma_pago_efectivo' | 'mercado_pago';
 export const CRM_EDUCATION_PAYMENT_METHODS: Array<[CrmEducationPaymentMethod, string]> = [
-  ['transferencia', 'Transferencia'], ['efectivo', 'Efectivo'], ['credito', 'Crédito'], ['otro', 'Otro'],
+  ['efectivo', 'Efectivo'], ['tarjeta', 'Tarjeta'], ['enlace_niubiz', 'Enlace Niubiz'],
+  ['transferencia_ibk', 'Transferencia IBK'], ['transferencia_bcp_ah', 'Transferencia BCP AH'],
+  ['transferencia_bcp_cte', 'Transferencia BCP CTE'], ['dscto_planilla', 'Dscto Planilla'],
+  ['beca', 'Beca'], ['yape', 'Yape'], ['plin', 'Plin'],
+  ['plataforma_pago_efectivo', 'Plataforma Pago Efectivo'], ['mercado_pago', 'Mercado Pago'],
 ];
 
 export type CrmEducationReportedPayment = {
-  sale_id: string; opportunity_id: string; reported_txn_code: string | null; without_treasury: boolean;
+  sale_id: string; report_id?: string; opportunity_id: string; reported_txn_code: string | null; without_treasury: boolean;
 };
 
 type PendingPerson = {
@@ -459,16 +466,21 @@ export type CrmEducationSaleOptions = {
   sedes: Array<{ id: string; nombre: string; slug: string }>;
 };
 
-/** Pago reportado que espera a Caja. */
+/** Un reporte de pago de Caja (varios por ciclo). */
 export type CrmEducationPendingPayment = {
+  report_id: string; report_status?: 'pending' | 'confirmed' | 'observed' | string;
   opportunity_id: string; sale_id: string | null; reported_at: string | null; stage_slug: string; closed: boolean;
   category: string; interest_course: string | null; interest_sede: string | null; advisor_email: string | null;
   person: PendingPerson; beneficiary: PendingPerson | null;
   missing_fields: string[];
   item: CrmEducationSoldItem | null;
   currency: string; amount_agreed: number; amount_applied: number; balance: number;
+  /** Importe de este reporte (no el total de la venta). */
+  report_amount: number;
   family_share?: { amount: number; total: number } | null;
   reported_txn_code: string | null; reported_method: CrmEducationPaymentMethod | null; without_treasury_note: string | null;
+  proof_url?: string | null;
+  observed_note?: string | null;
   candidates: Array<{
     provider: 'niubiz' | 'paycash' | 'mercadopago'; provider_payment_id: string; transaction_code: string;
     amount: number; currency: string; status: string;
@@ -1070,10 +1082,13 @@ export const api = {
   }) => request<CrmEducationReportedPayment>('/api/crm-educacion/payments/associate', {
     method: 'POST', body: JSON.stringify(body),
   }),
-  listCrmEducationPendingPayments: () =>
-    request<{ items: CrmEducationPendingPayment[] }>('/api/crm-educacion/payments/pending'),
+  listCrmEducationPendingPayments: (status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending') =>
+    request<{ items: CrmEducationPendingPayment[] }>(
+      `/api/crm-educacion/payments/pending?status=${encodeURIComponent(status)}`,
+    ),
   confirmCrmEducationPayment: (body: {
-    sale_id: string; provider: CrmEducationPendingPayment['candidates'][number]['provider'] | 'sin_operacion';
+    sale_id: string; report_id?: string;
+    provider: CrmEducationPendingPayment['candidates'][number]['provider'] | 'sin_operacion';
     provider_payment_id?: string; amount_applied: number;
     receipt_number: string; paid_at?: string;
     item: { catalog_ref: string; version?: string; modality?: string; schedule?: string; sede?: string };
@@ -1114,7 +1129,7 @@ export const api = {
   }) => request<{ participant_id: string }>(`/api/crm-educacion/opportunities/${encodeURIComponent(opportunityId)}/participant`, {
     method: 'PUT', body: JSON.stringify(body),
   }),
-  observeCrmEducationPayment: (body: { opportunity_id: string; note: string }) =>
+  observeCrmEducationPayment: (body: { opportunity_id: string; report_id?: string; note: string }) =>
     request<{ observed: boolean }>('/api/crm-educacion/payments/observe', {
       method: 'POST', body: JSON.stringify(body),
     }),
@@ -1247,6 +1262,10 @@ export const api = {
       sale: {
         payment_status: string; balance: number; status?: string; amount_agreed?: number;
         amount_applied?: number; reported_txn_code?: string | null;
+        pending_reports?: Array<{
+          id: string; amount: number; reported_txn_code: string | null;
+          reported_method: string | null; reported_at: string;
+        }>;
       } | null;
       attempts: Array<{ id: string; kind: string; platform: string; created_at: string }>;
       activities: Array<{ id: string; channel: string; direction?: string | null; result: string; system: string | null; occurred_at: string; notes: string | null }>;
@@ -1372,6 +1391,15 @@ export const api = {
   distributeCrmEducation: (params: { categoria: EducationCategoryScope; channel?: string; q?: string; modo?: 'carga' | 'equitativo' }) =>
     request<{ assigned: number; by_area: Array<{ area: string; assigned: number }>; conflicts: number }>(
       '/api/crm-educacion/distribute', { method: 'POST', body: JSON.stringify(params) }),
+  getCrmEducationAvailability: () =>
+    request<{
+      day_keys: string[];
+      advisors: Array<{ email: string; days: Record<string, boolean> }>;
+    }>('/api/crm-educacion/availability'),
+  setCrmEducationAvailability: (entries: Array<{ advisor_email: string; day_key: string; available: boolean }>) =>
+    request<{ updated: number }>('/api/crm-educacion/availability', {
+      method: 'PUT', body: JSON.stringify({ entries }),
+    }),
   reviewCrmEducationLead: (id: number, body: { area: EducationArea;
     action: 'open_new' | 'keep_existing' | 'dismiss' }) =>
     request(`/api/crm-educacion/leads/${id}/review`, {

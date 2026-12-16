@@ -29,7 +29,7 @@ secretos de producción a la máquina local.
 | `educacion-cycle.service.ts` | Cola, ficha, asignación, reparto (`distributeUnassigned`), resumen para mali-whatsapp (`summaryForWaCycle`). Solo lista ciclos de ONE; de mali-whatsapp lee el «no leído» |
 | `educacion-stages.ts` | Catálogo de 10 etapas, normalización de slugs viejos, plazos de inactividad |
 | `educacion-touch.ts` | `recordTouch` / `recordReply`: toques, 8.º intento, reinicio |
-| `educacion-shift.service.ts` | Cierres automáticos (`applyAutoCloses`) cada 10 min; el reparto por turnos está apagado |
+| `educacion-shift.service.ts` | Cierres automáticos; disponibilidad por día (`EducacionAdvisorAvailability`); `ensureAbsenceCover`; turnos weekday apagados para el reparto |
 | `educacion-advisor.ts` | `initialAdvisor`, `programOwner`, `assignGroup` y bloqueo transaccional por persona y programa |
 | `educacion-wa-stage-sync.service.ts` / `educacion-wa-queue.service.ts` | Etapa y asesor de ONE hacia mali-whatsapp; `reconcileAdvisors` solo planifica (ya no escribe) |
 | `educacion-owner-review.service.ts` / `educacion-owner-batch.ts` | Bandeja de titulares inconsistentes + lote 189 (dry-run/apply) |
@@ -45,7 +45,8 @@ secretos de producción a la máquina local.
 | `../widgets/educacion/educacion-leads.service.ts` | Ficha web; crea el ciclo en ONE y no copia a mali-whatsapp |
 
 Web: `apps/web/src/pages/crm-educacion-page.tsx`, `crm-educacion-cola-panel.tsx` (cola y ficha), `crm-educacion-caja-panel.tsx`,
-`crm-educacion-family-panel.tsx`, `crm-educacion-owner-review-panel.tsx` (Coordinador → Titulares). Ruta `/admin/crm-educacion`
+`crm-educacion-family-panel.tsx`, `crm-educacion-owner-review-panel.tsx` (Coordinador → Titulares),
+`crm-educacion-availability-panel.tsx` (Coordinador → Gestión de WhatsApp → disponibilidad). Ruta `/admin/crm-educacion`
 (`?ciclo=<id>` abre una ficha).
 
 **Titulares inconsistentes:** `GET /api/crm-educacion/owner-review`, `POST /api/crm-educacion/owner-review/:id`,
@@ -83,7 +84,7 @@ Permisos: `role-permissions.ts` (supervisor sin `conversations.assign`). Documen
 | `EducacionPersonMatchReview` | Decisiones de «Vínculos por revisar» (retirado el 15/12; se conservan los registros) |
 | `EducacionProspectiaCursor` | Marca de la importación incremental |
 | `EducacionLead` | Fichas web recibidas (widget) |
-| `EducacionAdvisorShift`, `EducacionAdvisorPresence`, `EducacionAttemptLog`, `EducacionOwnershipChange` | Turnos y presencia (reparto apagado), intentos, cambios de dueño |
+| `EducacionAdvisorShift`, `EducacionAdvisorPresence`, `EducacionAdvisorAvailability`, `EducacionAttemptLog`, `EducacionOwnershipChange` | Turnos/presencia (reparto apagado), disponibilidad por día, intentos, cambios de dueño / cobertura |
 
 ## 4. Integraciones
 
@@ -257,19 +258,19 @@ Aplicar 20261215160000_educacion_family_role y regenerar Prisma. El campo family
 
 ## 13. Backlog producto 16/12 (mapa de código)
 
-Estado del flujo: [../crm-educacion.md](../crm-educacion.md#pedidos-de-producto-16122026--plan-sin-implementar). Sin implementar aún.
+Estado del flujo: [../crm-educacion.md](../crm-educacion.md#pedidos-de-producto-16122026--plan-sin-implementar). Oleada A + B (#1) + C (#6–#12) hechos en local.
 
 | # | Dónde tocar |
 | --- | --- |
-| 1 | `educacion-shift.service.ts`, Prisma `EducacionAdvisorShift`/`Presence` (hoy weekday+hora); `distributeUnassigned` en `educacion-cycle.service.ts`; `coverTask`; UI Coordinador en `crm-educacion-cola-panel.tsx` / page; inbound WA → cobertura temporal |
+| 1 | **Hecho local:** `EducacionAdvisorAvailability` + migración `20261216140000`; `GET/PUT availability`; `filterAvailable` en `distributeUnassigned`; `ensureAbsenceCover` en inbound WA; sync WA usa `nextActionOwnerEmail`; UI `crm-educacion-availability-panel.tsx` |
 | 2 | **Hecho local:** `AddLeadDialog` (lead); «Añadir toque» en Resumen/Actividad → `first-contact` del ciclo actual |
 | 3 | **Hecho local:** scroll independiente lista/ficha en `crm-educacion-cola-panel.tsx` |
-| 4 | **Hecho local:** `OneCyclePanel` + `InboxWorkspace` `aside`; sin bloque ONE en header |
+| 4 | **Hecho local:** línea ONE en header WA (`ConversationsInboxPage`); sin 3ª columna |
 | 5 | **Hecho local:** fecha flotante en `InboxMessageScroller` + `data-chat-date` |
-| 6 | Mismos archivos; **todos** los medios nuevos exigen N° de operación (validación en API + UI ONE/WA) |
-| 7 | Modal de pago ONE: elegir mismo contacto u otro + alta inline; WA: editar mismo / link a ONE; `SaleDataForm` / family |
-| 8 | `reportPayment` → cola de reportes pendientes (varios a la vez); Caja valida uno a uno; UI pestaña Pago |
-| 9 | `observeByCaja`; `readPage` pending: primero observados Caja, luego unread, luego resto |
-| 10 | Banner post-observación en ficha; reabrir formulario de datos/pago |
-| 11 | `ChatMessageBubble.tsx`; associate con URL media WA; solo etapas promesa_compra / pago_reportado; Caja muestra URL |
-| 12 | `crm-educacion-caja-panel.tsx` + `listPending` (filtros boleteados/observados; hoy solo `paymentReviewPending`) |
+| 6 | **Hecho local:** `PAYMENT_METHODS_WITHOUT_TREASURY` (12 medios); API exige N° ≥4; UI ONE/WA sin «opcional» |
+| 7 | **Hecho local:** `PaymentParticipantPicker` en pestaña Pago; WA: copy + link Familia ONE |
+| 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id` |
+| 9 | **Hecho local:** `observeByCaja` → `observacion_caja`; `readPage` pending: Caja → unread → reminder → resto |
+| 10 | **Hecho local:** banner `observacion_caja` + auto tab Pago + `showPayment` |
+| 11 | **Hecho local:** `ChatMessageBubble` «Adjuntar comprobante»; `proofUrl` en associate → `EducacionPaymentReport.proofUrl`; Caja enlace |
+| 12 | **Hecho local:** `crm-educacion-caja-panel.tsx` tabs + tabla + copiar; `GET payments/pending?status=` |

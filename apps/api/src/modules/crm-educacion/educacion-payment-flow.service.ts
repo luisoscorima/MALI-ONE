@@ -75,6 +75,8 @@ export class EducacionPaymentFlowService {
     transactionCode?: string | null;
     withoutTreasury?: { method: PaymentMethodWithoutTreasury; note?: string | null };
     itemLabel?: string;
+    /** URL del comprobante (imagen en mali-whatsapp u otra). */
+    proofUrl?: string | null;
     actorEmail: string;
     participantId?: string;
     source?: 'mali_one' | 'mali_whatsapp';
@@ -83,10 +85,9 @@ export class EducacionPaymentFlowService {
     const code = String(input.transactionCode ?? '').trim() || null;
     const without = input.withoutTreasury;
     if (without && !PAYMENT_METHODS_WITHOUT_TREASURY[without.method]) throw new BadRequestException('Medio de pago inválido');
-    // La transferencia llegará a Treasury: con su número Caja la encuentra cuando aparezca.
-    if ((!without || without.method === 'transferencia') && (!code || code.length < 4)) {
+    if (!code || code.length < 4) {
       throw new BadRequestException(without
-        ? 'Indica el N° de operación de la transferencia'
+        ? 'Indica el N° de operación'
         : 'Indica el código de la operación o repórtalo sin operación en Treasury');
     }
     const notes = without
@@ -109,21 +110,39 @@ export class EducacionPaymentFlowService {
     const beneficiary = opp.beneficiary ?? opp.person;
     const amount = new Prisma.Decimal(input.amountAgreed);
     const label = input.itemLabel?.trim() || opp.interestCourse || 'Curso';
+    const proofUrl = input.proofUrl?.trim() || null;
+    if (proofUrl && !/^https?:\/\//i.test(proofUrl)) {
+      throw new BadRequestException('La URL del comprobante debe ser http(s)');
+    }
 
     const save = async (tx: Prisma.TransactionClient) => {
       // La venta puede haber nacido desde mali-whatsapp con solo el ciclo de WA.
       const existing = await tx.educacionSale.findFirst({
         where: { OR: [{ opportunityId: opp.id }, ...(opp.waCycleId ? [{ waCycleId: opp.waCycleId }] : [])] },
-        include: { applications: { where: { reversedAt: null } }, allocations: { include: { pool: true } } },
+        include: {
+          applications: { where: { reversedAt: null } },
+          allocations: { include: { pool: true } },
+          paymentReports: { where: { status: 'pending' } },
+        },
       });
       if (existing?.allocations?.some(a => a.pool.status === 'family' && !a.confirmedByCaja) && opp.paymentReviewPending) {
         throw new ConflictException('Caja ya está revisando este pago familiar');
       }
-      const data = {
+      const applied = existing ? sum(existing.applications) : 0;
+      const pendingSum = existing?.paymentReports.reduce((n, r) => n + Number(r.amount), 0) ?? 0;
+      // Precio de la venta = lo ya cubierto + reportes pendientes + este (no reemplaza reportes previos).
+      const agreed = new Prisma.Decimal(Math.max(
+        existing ? Number(existing.amountAgreed) : 0,
+        applied + pendingSum + Number(amount),
+      ));
+      if (Number(agreed) < applied - 0.009) {
+        throw new BadRequestException(`El importe acordado no puede ser menor a lo ya validado por Caja (S/ ${applied.toFixed(2)})`);
+      }
+      const mirror = {
         opportunityId: opp.id,
         waCycleId: opp.waCycleId ?? existing?.waCycleId ?? null,
         waContactId: opp.waContactId ?? existing?.waContactId ?? null,
-        amountAgreed: amount,
+        amountAgreed: agreed,
         reportedTxnCode: code,
         reportedMethod: without?.method ?? null,
         notes,
@@ -134,35 +153,44 @@ export class EducacionPaymentFlowService {
       if (!existing) {
         saved = await tx.educacionSale.create({
           data: {
-            ...data,
+            ...mirror,
             advisorEmail: opp.advisorEmail ?? input.actorEmail,
             paymentStatus: 'sin_verificar',
-            items: { create: [{ label, amount }] },
+            items: { create: [{ label, amount: agreed }] },
           },
         });
       } else {
-        const applied = sum(existing.applications);
-        if (Number(amount) < applied - 0.009) {
-          throw new BadRequestException(`El importe acordado no puede ser menor a lo ya validado por Caja (S/ ${applied.toFixed(2)})`);
-        }
-        // Conserva lo vendido que registró Caja; solo cambia el importe.
-        const items = await tx.educacionSaleItem.updateMany({ where: { saleId: existing.id }, data: { amount } });
-        if (!items.count) await tx.educacionSaleItem.create({ data: { saleId: existing.id, label, amount } });
+        const items = await tx.educacionSaleItem.updateMany({ where: { saleId: existing.id }, data: { amount: agreed } });
+        if (!items.count) await tx.educacionSaleItem.create({ data: { saleId: existing.id, label, amount: agreed } });
         saved = await tx.educacionSale.update({
           where: { id: existing.id },
           data: {
-            ...data,
-            paymentStatus: applied <= 0.009 ? 'sin_verificar' : applied >= Number(amount) - 0.009 ? 'pagado' : 'parcial',
+            ...mirror,
+            paymentStatus: applied <= 0.009 ? 'sin_verificar' : applied >= Number(agreed) - 0.009 ? 'pagado' : 'parcial',
           },
         });
       }
+      const report = await tx.educacionPaymentReport.create({
+        data: {
+          saleId: saved.id,
+          opportunityId: opp.id,
+          amount,
+          reportedTxnCode: code,
+          reportedMethod: without?.method ?? null,
+          notes,
+          proofUrl,
+          reportedByEmail: input.actorEmail,
+          status: 'pending',
+        },
+      });
       await this.markReported(tx, opp, input);
-      return saved;
+      return { sale: saved, report };
     };
-    const sale = transaction ? await save(transaction) : await this.prisma.$transaction(save);
+    const result = transaction ? await save(transaction) : await this.prisma.$transaction(save);
 
     return {
-      sale_id: sale.id,
+      sale_id: result.sale.id,
+      report_id: result.report.id,
       opportunity_id: opp.id,
       reported_txn_code: code,
       without_treasury: Boolean(without),
@@ -232,6 +260,8 @@ export class EducacionPaymentFlowService {
         paymentReportedAt: new Date(),
         paymentReviewPending: true,
         inactivitySide: 'caja',
+        nextActionType: null,
+        nextActionAt: null,
         ...(opp.closedAt ? {} : {
           stageSlug: 'pago_reportado',
           stageChangeActor: input.actorEmail,
@@ -352,21 +382,34 @@ export class EducacionPaymentFlowService {
     return created.opportunity.id;
   }
 
-  /** Lista de Caja: ciclos con pago reportado por validar, con las operaciones de Treasury del mismo código. */
+  /** Lista de Caja: un ítem por reporte (varios por ciclo). Por defecto solo pending. */
   async listPending() {
-    const rows = await this.prisma.educacionOpportunity.findMany({
-      where: { paymentReviewPending: true },
+    return this.listCaja('pending');
+  }
+
+  async listCaja(status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending') {
+    const reports = await this.prisma.educacionPaymentReport.findMany({
+      where: status === 'all' ? {} : { status },
       include: {
-        person: true,
-        beneficiary: true,
-        sales: { include: { items: true, allocations: { include: { pool: true } }, applications: { where: { reversedAt: null } } } },
+        sale: {
+          include: {
+            items: true,
+            allocations: { include: { pool: true } },
+            applications: { where: { reversedAt: null } },
+            opportunity: { include: { person: true, beneficiary: true } },
+          },
+        },
       },
-      orderBy: { paymentReportedAt: { sort: 'asc', nulls: 'last' } },
+      orderBy: { createdAt: 'desc' },
       take: 200,
     });
+    const pendingOrAll = status === 'pending' || status === 'all';
     const hitsByCode = new Map<string, TreasuryHit[]>();
-    for (const code of new Set(rows.flatMap(row => row.sales[0]?.reportedTxnCode ?? []))) {
-      hitsByCode.set(code, await this.lookupExact(code));
+    if (pendingOrAll) {
+      for (const code of new Set(reports.flatMap(r =>
+        r.status === 'pending' && r.reportedTxnCode ? [r.reportedTxnCode] : []))) {
+        hitsByCode.set(code, await this.lookupExact(code));
+      }
     }
     const allHits = [...hitsByCode.values()].flat();
     const used = allHits.length ? await this.prisma.educacionPaymentApplication.groupBy({
@@ -380,17 +423,22 @@ export class EducacionPaymentFlowService {
       ({ id: p.id, name: p.name, last_name: p.lastName, phone: p.phone, email: p.email, document_id: p.documentId });
 
     return {
-      items: rows.map(row => {
-        const sale = row.sales[0] ?? null;
-        const applied = sale ? sum(sale.applications) : 0;
-        const agreed = sale ? Number(sale.amountAgreed) : 0;
-        const code = sale?.reportedTxnCode ?? null;
-        const share = sale?.allocations.find(a => a.pool.status === 'family' && a.pool.transactionCode === code);
-        const item = sale?.items[0] ?? null;
-        return {
+      items: reports.flatMap(report => {
+        const sale = report.sale;
+        const row = sale.opportunity;
+        if (!row) return [];
+        const applied = sum(sale.applications);
+        const agreed = Number(sale.amountAgreed);
+        const code = report.reportedTxnCode ?? null;
+        const share = sale.allocations.find(a => a.pool.status === 'family' && a.pool.transactionCode === code);
+        const item = sale.items[0] ?? null;
+        const reportAmount = Number(report.amount);
+        return [{
+          report_id: report.id,
+          report_status: report.status,
           opportunity_id: row.id,
-          sale_id: sale?.id ?? null,
-          reported_at: row.paymentReportedAt?.toISOString() ?? null,
+          sale_id: sale.id,
+          reported_at: report.createdAt.toISOString(),
           stage_slug: normalizeEducacionStage(row.stageSlug),
           closed: Boolean(row.closedAt),
           category: row.category,
@@ -404,27 +452,32 @@ export class EducacionPaymentFlowService {
             catalog_ref: item.catalogRef, label: item.label, version: item.version,
             modality: item.modality, schedule: item.schedule, sede: item.sede,
           } : null,
-          currency: sale?.currency ?? 'PEN',
+          currency: sale.currency ?? 'PEN',
           amount_agreed: agreed,
           amount_applied: applied,
           balance: Math.max(0, agreed - applied),
+          report_amount: reportAmount,
           family_share: share ? { amount: Number(share.amount), total: Number(share.pool.amountTotal) } : null,
           reported_txn_code: code,
-          reported_method: sale?.reportedMethod ?? null,
-          without_treasury_note: sale?.notes ?? null,
-          candidates: (code ? hitsByCode.get(code) ?? [] : []).map(hit => ({
-            provider: hit.provider,
-            provider_payment_id: hit.providerPaymentId,
-            transaction_code: hit.transactionCode,
-            amount: hit.amount,
-            currency: hit.currency,
-            status: hit.status,
-            settlement_kind: classifyTreasurySettlementStatus(hit.status),
-            available: Number((hit.amount - usedOf(hit)).toFixed(2)),
-            customer_name: hit.customerName,
-            transacted_at: hit.transactedAt?.toISOString() ?? null,
-          })),
-        };
+          reported_method: report.reportedMethod ?? null,
+          without_treasury_note: report.notes ?? null,
+          proof_url: report.proofUrl ?? null,
+          observed_note: report.observedNote ?? null,
+          candidates: report.status === 'pending'
+            ? (code ? hitsByCode.get(code) ?? [] : []).map(hit => ({
+              provider: hit.provider,
+              provider_payment_id: hit.providerPaymentId,
+              transaction_code: hit.transactionCode,
+              amount: hit.amount,
+              currency: hit.currency,
+              status: hit.status,
+              settlement_kind: classifyTreasurySettlementStatus(hit.status),
+              available: Number((hit.amount - usedOf(hit)).toFixed(2)),
+              customer_name: hit.customerName,
+              transacted_at: hit.transactedAt?.toISOString() ?? null,
+            }))
+            : [],
+        }];
       }),
     };
   }
@@ -576,6 +629,8 @@ export class EducacionPaymentFlowService {
    */
   async confirmByCaja(input: {
     saleId: string;
+    /** Reporte concreto a validar; si falta, toma el pending más antiguo de la venta. */
+    reportId?: string;
     provider: CajaProvider;
     providerPaymentId?: string;
     amountApplied: number;
@@ -627,10 +682,17 @@ export class EducacionPaymentFlowService {
         include: {
           applications: { where: { reversedAt: null } },
           allocations: { include: { pool: true } },
+          paymentReports: { where: { status: 'pending' }, orderBy: { createdAt: 'asc' } },
         },
       });
       if (!sale) throw new NotFoundException('Venta no encontrada');
-      const share = sale.allocations.find(a => a.pool.status === 'family' && a.pool.transactionCode === sale.reportedTxnCode);
+      const report = input.reportId
+        ? sale.paymentReports.find(r => r.id === input.reportId) ?? null
+        : sale.paymentReports[0] ?? null;
+      if (input.reportId && !report) throw new ConflictException('Este reporte ya no está pendiente de Caja');
+      const reportCode = report?.reportedTxnCode ?? sale.reportedTxnCode;
+      const reportMethod = report?.reportedMethod ?? sale.reportedMethod;
+      const share = sale.allocations.find(a => a.pool.status === 'family' && a.pool.transactionCode === reportCode);
       if (!share && treasury && (await tx.educacionPaymentPool.findUnique({
         where: { transactionCode: treasury.transactionCode },
       }))?.status === 'family') throw new BadRequestException('Esta operación está reservada para otro reparto familiar');
@@ -645,7 +707,7 @@ export class EducacionPaymentFlowService {
         await tx.educacionPaymentAllocation.update({ where: { id: share.id },
           data: { confirmedByCaja: true, confirmedAt: new Date(), confirmedByEmail: input.actorEmail } });
       }
-      if (!withTreasury && !sale.reportedMethod) {
+      if (!withTreasury && !reportMethod) {
         throw new BadRequestException('Este pago se reportó con código: elige su operación de Treasury u obsérvalo');
       }
       const opp = sale.opportunityId
@@ -697,8 +759,8 @@ export class EducacionPaymentFlowService {
         throw new BadRequestException('El importe aplicado supera el saldo de la venta');
       }
 
-      const transactionCode = treasury?.transactionCode ?? sale.reportedTxnCode ?? 'SIN-OPERACION';
-      await tx.educacionPaymentApplication.create({
+      const transactionCode = treasury?.transactionCode ?? reportCode ?? 'SIN-OPERACION';
+      const application = await tx.educacionPaymentApplication.create({
         data: {
           saleId: sale.id,
           provider: input.provider,
@@ -709,8 +771,17 @@ export class EducacionPaymentFlowService {
           validatedByEmail: input.actorEmail,
           receiptNumber,
           paidAt: treasury?.transactedAt ?? input.paidAt ?? null,
-          method: withTreasury ? input.provider : sale.reportedMethod,
+          method: withTreasury ? input.provider : reportMethod,
         },
+      });
+      if (report) {
+        await tx.educacionPaymentReport.update({
+          where: { id: report.id },
+          data: { status: 'confirmed', confirmedAt: new Date(), applicationId: application.id },
+        });
+      }
+      const remainingPending = await tx.educacionPaymentReport.count({
+        where: { saleId: sale.id, status: 'pending' },
       });
       const items = await tx.educacionSaleItem.updateMany({ where: { saleId: sale.id }, data: item });
       if (!items.count) await tx.educacionSaleItem.create({ data: { ...item, saleId: sale.id, amount: sale.amountAgreed } });
@@ -726,19 +797,19 @@ export class EducacionPaymentFlowService {
             stageChangeSource: 'mali_one',
             closeReason: 'venta_exitosa',
             closedAt: new Date(),
-            paymentReviewPending: false,
+            paymentReviewPending: remainingPending > 0,
             nextActionType: null,
             nextActionAt: null,
             nextActionOwnerEmail: null,
-            inactivitySide: null,
+            inactivitySide: remainingPending > 0 ? 'caja' : null,
           },
         });
         closedAsWon = true;
       } else if (opp) {
-        // Cuota posterior de una venta ya ganada: solo baja de la lista de Caja.
+        // Cuota posterior: baja de Caja solo si no quedan otros reportes.
         await tx.educacionOpportunity.update({
           where: { id: opp.id },
-          data: { paymentReviewPending: false },
+          data: { paymentReviewPending: remainingPending > 0 },
         });
       }
 
@@ -750,6 +821,7 @@ export class EducacionPaymentFlowService {
 
       return {
         sale: updatedSale,
+        report_id: report?.id ?? null,
         closed_as_venta_exitosa: closedAsWon,
         payment_status: paymentStatus,
         deposit_remaining: depositRemaining == null ? null : Number((depositRemaining - input.amountApplied).toFixed(2)),
@@ -757,23 +829,39 @@ export class EducacionPaymentFlowService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 
-  /** Caja observa el pago: vuelve al asesor en «Pago reportado» con la observación visible. */
-  async observeByCaja(input: { opportunityId: string; note: string; actorEmail: string }) {
+  /** Caja observa un reporte: vuelve al asesor; otros pending del ciclo siguen en Caja. */
+  async observeByCaja(input: { opportunityId: string; note: string; actorEmail: string; reportId?: string }) {
     const note = input.note.trim();
     if (!note) throw new BadRequestException('Escribe la observación');
     const opp = await this.prisma.educacionOpportunity.findUnique({ where: { id: input.opportunityId } });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    const updated = await this.prisma.educacionOpportunity.updateMany({
-      where: { id: opp.id, paymentReviewPending: true },
+    const report = input.reportId
+      ? await this.prisma.educacionPaymentReport.findFirst({
+        where: { id: input.reportId, opportunityId: opp.id, status: 'pending' },
+      })
+      : await this.prisma.educacionPaymentReport.findFirst({
+        where: { opportunityId: opp.id, status: 'pending' }, orderBy: { createdAt: 'asc' },
+      });
+    if (!report && !opp.paymentReviewPending) throw new ConflictException('Este pago ya no está pendiente de Caja');
+    if (report) {
+      await this.prisma.educacionPaymentReport.update({
+        where: { id: report.id },
+        data: { status: 'observed', observedNote: note, observedAt: new Date() },
+      });
+    }
+    const remaining = await this.prisma.educacionPaymentReport.count({
+      where: { opportunityId: opp.id, status: 'pending' },
+    });
+    await this.prisma.educacionOpportunity.update({
+      where: { id: opp.id },
       data: {
-        paymentReviewPending: false,
+        paymentReviewPending: remaining > 0,
         inactivitySide: 'team',
-        nextActionType: 'observacion',
+        nextActionType: 'observacion_caja',
         nextActionAt: new Date(),
         nextActionOwnerEmail: opp.advisorEmail,
       },
     });
-    if (!updated.count) throw new ConflictException('Este pago ya no está pendiente de Caja');
     await this.prisma.educacionCrmActivity.create({
       data: {
         opportunityId: opp.id,
@@ -784,10 +872,10 @@ export class EducacionPaymentFlowService {
         actorEmail: input.actorEmail,
         notes: `Caja: ${note}`,
         externalSystem: 'mali_one',
-        payload: { stage: normalizeEducacionStage(opp.stageSlug), from: 'caja' },
+        payload: { stage: normalizeEducacionStage(opp.stageSlug), from: 'caja', report_id: report?.id ?? null },
       },
     });
-    return { opportunity_id: opp.id, observed: true };
+    return { opportunity_id: opp.id, report_id: report?.id ?? null, observed: true };
   }
 
   /** Lo vendido debe existir en el catálogo: programa para Extensión Profesional, curso para el resto. */

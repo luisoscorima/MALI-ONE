@@ -258,6 +258,8 @@ export class AssociatePaymentBody {
   @IsOptional() @IsIn(Object.keys(PAYMENT_METHODS_WITHOUT_TREASURY)) withoutTreasuryMethod?: PaymentMethodWithoutTreasury;
   @IsOptional() @IsString() @MaxLength(500) note?: string;
   @IsOptional() @IsString() @MaxLength(200) itemLabel?: string;
+  /** URL del comprobante (imagen en mali-whatsapp). */
+  @IsOptional() @IsString() @MaxLength(2000) proofUrl?: string;
 }
 
 class PatchPersonBody {
@@ -343,6 +345,7 @@ class ReportPaymentBody {
   @IsOptional() @IsIn(Object.keys(PAYMENT_METHODS_WITHOUT_TREASURY)) without_treasury_method?: PaymentMethodWithoutTreasury;
   @IsOptional() @IsString() @MaxLength(500) note?: string;
   @IsOptional() @IsString() @MaxLength(200) item_label?: string;
+  @IsOptional() @IsString() @MaxLength(2000) proof_url?: string;
 }
 
 class SharedDepositAllocBody {
@@ -371,6 +374,7 @@ class SoldItemBody {
 
 class ConfirmCajaBody {
   @IsString() @MaxLength(64) sale_id!: string;
+  @IsOptional() @IsString() @MaxLength(64) report_id?: string;
   @IsIn(['niubiz', 'paycash', 'mercadopago', SIN_OPERACION]) provider!: 'niubiz' | 'paycash' | 'mercadopago' | typeof SIN_OPERACION;
   @IsOptional() @IsString() @MaxLength(64) provider_payment_id?: string;
   @IsNumber() @Min(0.01) amount_applied!: number;
@@ -382,6 +386,7 @@ class ConfirmCajaBody {
 
 class ObservePaymentBody {
   @IsString() @MaxLength(64) opportunity_id!: string;
+  @IsOptional() @IsString() @MaxLength(64) report_id?: string;
   @IsString() @MaxLength(1000) note!: string;
 }
 
@@ -444,6 +449,17 @@ class ShiftBody {
   @IsString() start_time!: string;
   @IsString() end_time!: string;
   @IsOptional() @IsBoolean() active?: boolean;
+}
+
+class AvailabilityEntryBody {
+  @IsEmail() advisor_email!: string;
+  @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/) day_key!: string;
+  @IsBoolean() available!: boolean;
+}
+
+class AvailabilityBody {
+  @IsArray() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => AvailabilityEntryBody)
+  entries!: AvailabilityEntryBody[];
 }
 
 @Controller('crm-educacion')
@@ -790,6 +806,7 @@ export class CrmEducacionController {
       amountAgreed: body.amountAgreed,
       withoutTreasury: body.withoutTreasuryMethod ? { method: body.withoutTreasuryMethod, note: body.note } : undefined,
       itemLabel: body.itemLabel,
+      proofUrl: body.proofUrl,
       actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
       source: 'mali_one',
     });
@@ -1091,14 +1108,19 @@ export class CrmEducacionController {
       amountAgreed: body.amount_agreed,
       withoutTreasury: body.without_treasury_method ? { method: body.without_treasury_method, note: body.note } : undefined,
       itemLabel: body.item_label,
+      proofUrl: body.proof_url,
       actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
     });
   }
 
-  /** Lista de Caja: pagos reportados por validar. Por ahora la ve todo el CRM; validar pide Treasury. */
+  /** Lista de Caja: por defecto pendientes; `status` = pending|confirmed|observed|all. */
   @Get('payments/pending')
-  pendingPayments() {
-    return this.paymentFlow.listPending();
+  pendingPayments(@Query('status') status?: string) {
+    const allowed = ['pending', 'confirmed', 'observed', 'all'] as const;
+    const selected = allowed.includes(status as typeof allowed[number])
+      ? (status as typeof allowed[number])
+      : 'pending';
+    return this.paymentFlow.listCaja(selected);
   }
 
   @Post('payments/shared-deposit')
@@ -1122,6 +1144,7 @@ export class CrmEducacionController {
   confirmCaja(@Body() body: ConfirmCajaBody, @Req() req: Request) {
     return this.paymentFlow.confirmByCaja({
       saleId: body.sale_id,
+      reportId: body.report_id,
       provider: body.provider,
       providerPaymentId: body.provider_payment_id,
       amountApplied: body.amount_applied,
@@ -1143,6 +1166,7 @@ export class CrmEducacionController {
   observePayment(@Body() body: ObservePaymentBody, @Req() req: Request) {
     return this.paymentFlow.observeByCaja({
       opportunityId: body.opportunity_id,
+      reportId: body.report_id,
       note: body.note,
       actorEmail: this.cajaEmail(req),
     });
@@ -1221,6 +1245,33 @@ export class CrmEducacionController {
   @Post('shifts/heartbeat')
   shiftHeartbeat(@Req() req: Request) {
     return this.shifts.heartbeat((req.user as User).email);
+  }
+
+  /** Disponibilidad de asesores (próximos días Lima). Coordinador. */
+  @Get('availability')
+  async listAvailability(@Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!isEducacionCoordinator(user)) {
+      throw new ForbiddenException('Solo el coordinador programa la disponibilidad');
+    }
+    const advisors = await this.cycleService.listQueueAdvisors();
+    return this.shifts.listAvailability({ emails: advisors.map((a) => a.email) });
+  }
+
+  @Put('availability')
+  setAvailability(@Body() body: AvailabilityBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!isEducacionCoordinator(user)) {
+      throw new ForbiddenException('Solo el coordinador programa la disponibilidad');
+    }
+    return this.shifts.setAvailability({
+      entries: (body.entries ?? []).map((e) => ({
+        advisorEmail: e.advisor_email,
+        dayKey: e.day_key,
+        available: e.available,
+      })),
+      actorEmail: educacionActorEmail(user) || user.email,
+    });
   }
 
   @Post('channel-events/apply')
