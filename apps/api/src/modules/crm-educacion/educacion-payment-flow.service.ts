@@ -387,7 +387,106 @@ export class EducacionPaymentFlowService {
     return this.listCaja('pending');
   }
 
+  /**
+   * Compatibilidad post-migración: Caja lista solo `EducacionPaymentReport`.
+   * Si quedó un ciclo en revisión (`paymentReviewPending`) sin fila de reporte
+   * (backfill de migración falló / venta solo por waCycleId), materializa el pendiente.
+   */
+  async ensureLegacyPendingReports() {
+    const orphans = await this.prisma.educacionOpportunity.findMany({
+      where: { paymentReviewPending: true },
+      select: {
+        id: true,
+        waCycleId: true,
+        advisorEmail: true,
+        paymentReportedAt: true,
+        sales: {
+          select: {
+            id: true,
+            opportunityId: true,
+            amountAgreed: true,
+            reportedTxnCode: true,
+            reportedMethod: true,
+            notes: true,
+            advisorEmail: true,
+            createdAt: true,
+            updatedAt: true,
+            applications: { where: { reversedAt: null }, select: { amountApplied: true } },
+          },
+        },
+      },
+      take: 200,
+    });
+    if (!orphans.length) return { created: 0 };
+
+    const existing = await this.prisma.educacionPaymentReport.findMany({
+      where: { opportunityId: { in: orphans.map(o => o.id) }, status: 'pending' },
+      select: { opportunityId: true },
+    });
+    const hasPending = new Set(existing.map(r => r.opportunityId));
+    let created = 0;
+
+    for (const opp of orphans) {
+      if (hasPending.has(opp.id)) continue;
+      let sale = opp.sales[0] ?? null;
+      if (!sale && opp.waCycleId != null) {
+        sale = await this.prisma.educacionSale.findFirst({
+          where: { waCycleId: opp.waCycleId },
+          select: {
+            id: true,
+            opportunityId: true,
+            amountAgreed: true,
+            reportedTxnCode: true,
+            reportedMethod: true,
+            notes: true,
+            advisorEmail: true,
+            createdAt: true,
+            updatedAt: true,
+            applications: { where: { reversedAt: null }, select: { amountApplied: true } },
+          },
+        });
+      }
+      if (!sale) continue;
+      if (!sale.opportunityId) {
+        try {
+          await this.prisma.educacionSale.update({
+            where: { id: sale.id },
+            data: { opportunityId: opp.id },
+          });
+        } catch {
+          // @@unique(opportunityId): otra venta ya enlaza este ciclo; el reporte igual usa opportunityId.
+        }
+      }
+      const applied = sum(sale.applications);
+      const agreed = Number(sale.amountAgreed);
+      const amount = Math.max(0.01, Number((agreed - applied).toFixed(2)));
+      try {
+        await this.prisma.educacionPaymentReport.create({
+          data: {
+            id: `rpt_${sale.id}`,
+            createdAt: opp.paymentReportedAt ?? sale.updatedAt ?? sale.createdAt,
+            saleId: sale.id,
+            opportunityId: opp.id,
+            amount,
+            reportedTxnCode: sale.reportedTxnCode,
+            reportedMethod: sale.reportedMethod,
+            notes: sale.notes,
+            reportedByEmail: sale.advisorEmail ?? opp.advisorEmail ?? 'migracion@mali.pe',
+            status: 'pending',
+          },
+        });
+        created += 1;
+      } catch {
+        // id rpt_<saleId> ya existe (migración previa) u otra carrera; no bloquea el listado.
+      }
+    }
+    return { created };
+  }
+
   async listCaja(status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending') {
+    if (status === 'pending' || status === 'all') {
+      await this.ensureLegacyPendingReports();
+    }
     const reports = await this.prisma.educacionPaymentReport.findMany({
       where: status === 'all' ? {} : { status },
       include: {
@@ -403,6 +502,18 @@ export class EducacionPaymentFlowService {
       orderBy: { createdAt: 'desc' },
       take: 200,
     });
+    // Reportes cuya venta no tiene opportunityId (espejo WA): cargar por report.opportunityId.
+    const missingOppIds = [...new Set(
+      reports.filter(r => !r.sale.opportunity).map(r => r.opportunityId),
+    )];
+    const orphanOpps = missingOppIds.length
+      ? await this.prisma.educacionOpportunity.findMany({
+        where: { id: { in: missingOppIds } },
+        include: { person: true, beneficiary: true },
+      })
+      : [];
+    const oppById = new Map(orphanOpps.map(o => [o.id, o]));
+
     const pendingOrAll = status === 'pending' || status === 'all';
     const hitsByCode = new Map<string, TreasuryHit[]>();
     if (pendingOrAll) {
@@ -425,7 +536,7 @@ export class EducacionPaymentFlowService {
     return {
       items: reports.flatMap(report => {
         const sale = report.sale;
-        const row = sale.opportunity;
+        const row = sale.opportunity ?? oppById.get(report.opportunityId) ?? null;
         if (!row) return [];
         const applied = sum(sale.applications);
         const agreed = Number(sale.amountAgreed);
@@ -835,13 +946,23 @@ export class EducacionPaymentFlowService {
     if (!note) throw new BadRequestException('Escribe la observación');
     const opp = await this.prisma.educacionOpportunity.findUnique({ where: { id: input.opportunityId } });
     if (!opp) throw new NotFoundException('Oportunidad no encontrada');
-    const report = input.reportId
+    let report = input.reportId
       ? await this.prisma.educacionPaymentReport.findFirst({
         where: { id: input.reportId, opportunityId: opp.id, status: 'pending' },
       })
       : await this.prisma.educacionPaymentReport.findFirst({
         where: { opportunityId: opp.id, status: 'pending' }, orderBy: { createdAt: 'asc' },
       });
+    if (!report && opp.paymentReviewPending) {
+      await this.ensureLegacyPendingReports();
+      report = input.reportId
+        ? await this.prisma.educacionPaymentReport.findFirst({
+          where: { id: input.reportId, opportunityId: opp.id, status: 'pending' },
+        })
+        : await this.prisma.educacionPaymentReport.findFirst({
+          where: { opportunityId: opp.id, status: 'pending' }, orderBy: { createdAt: 'asc' },
+        });
+    }
     if (!report && !opp.paymentReviewPending) throw new ConflictException('Este pago ya no está pendiente de Caja');
     if (report) {
       await this.prisma.educacionPaymentReport.update({

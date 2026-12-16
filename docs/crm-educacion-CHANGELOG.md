@@ -2,6 +2,11 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-16] — Caja vacía post-`EducacionPaymentReport` (local, sin commit)
+
+- Causa: `listCaja` solo leía `EducacionPaymentReport`; pendientes legacy (`paymentReviewPending` sin fila de reporte, p. ej. venta solo por `waCycleId`) no aparecían en ningún tab.
+- Fix: `ensureLegacyPendingReports()` en lectura (pending/all) + resolución de oportunidad huérfana; tests en `educacion-payment-flow.caja.test.ts`.
+
 ## [2026-12-16] — #1 disponibilidad asesores (local, sin commit)
 
 - Calendario por día Lima (`EducacionAdvisorAvailability`); sin fila = disponible; desmarcar = ausente.

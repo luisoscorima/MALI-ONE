@@ -269,7 +269,7 @@ Estado del flujo: [../crm-educacion.md](../crm-educacion.md#pedidos-de-producto-
 | 5 | **Hecho local:** fecha flotante en `InboxMessageScroller` + `data-chat-date` |
 | 6 | **Hecho local:** `PAYMENT_METHODS_WITHOUT_TREASURY` (12 medios); API exige N° ≥4; UI ONE/WA sin «opcional» |
 | 7 | **Hecho local:** `PaymentParticipantPicker` en pestaña Pago; WA: copy + link Familia ONE |
-| 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id` |
+| 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id`; `ensureLegacyPendingReports` si Caja quedó vacía post-migrate |
 | 9 | **Hecho local:** `observeByCaja` → `observacion_caja`; `readPage` pending: Caja → unread → reminder → resto |
 | 10 | **Hecho local:** banner `observacion_caja` + auto tab Pago + `showPayment` |
 | 11 | **Hecho local:** `ChatMessageBubble` «Adjuntar comprobante»; `proofUrl` en associate → `EducacionPaymentReport.proofUrl`; Caja enlace |
