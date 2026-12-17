@@ -230,12 +230,14 @@ volúmenes. No revertir migraciones aplicadas.
   Redis `one-e2e-redis` (6380).
 - API de ONE: `cd apps/api && npx nest build && node --env-file=../../.env dist/main.js` con `DATABASE_URL` a 5433,
   `REDIS_URL` a 6380 y `PROCESS_ROLE=all`. Web: `cd apps/web && npx vite --port 5174` (5173 es de mali-whatsapp).
-- **Copia de producción para probar en local** (hecha el 15/12): `pg_dump -Fc` en el servidor (solo lectura), sin los datos de
+- **Copia de producción para probar en local** (hecha el 15/12 y el 16/12): `pg_dump -Fc` en el servidor (solo lectura), sin los datos de
   `SesEventRecord` en ONE (643 MB de correo) ni de `meta_credentials` en mali-whatsapp, para que la copia local no pueda enviar
   mensajes reales. Se descarga con `scp`, se borra del servidor y se restaura con `pg_restore --no-owner --no-privileges` en
   `mali-one-postgres-1` (`mali_one`) y `mali-whatsapp-postgres` (`mali_whatsapp`), con las API detenidas. Los 2 errores de
   claves foráneas hacia `meta_credentials` son esperados. Antes de restaurar, revisar que el `.env` local no tenga token de
-  Prospectia ni `WA_STAGE_SYNC_ENABLED`, y que `AWS_SES_ENABLED=false`.
+  Prospectia ni `WA_STAGE_SYNC_ENABLED`, y que `AWS_SES_ENABLED=false`. Después, reemplazar `users.password_hash` en
+  mali-whatsapp y, si la copia ya trae la migración `20261217200000_disable_jit`, ejecutar `ALTER DATABASE mali_one SET jit = off`
+  (la copia no incluye ese ajuste).
 - Login local: con `LOCAL_DEV_AUTH=1`, `/api/auth/dev-login?email=<correo>` (lista en `/api/auth/dev-users`). Con datos de
   producción, usar un usuario con el módulo de CRM Educación (por ejemplo, del equipo de coordinación). El de Google no funciona; hay login de desarrollo (`isLocalDevAuth`) o se firma un JWT con `JWT_SECRET` como cookie
   `mali_one_token`.

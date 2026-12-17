@@ -235,17 +235,15 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
 
   useEffect(() => {
     let cancelled = false;
+    // La lista y los contadores no esperan a la lista de asesores.
+    restoreViewAs();
     void api.listCrmEducationAdvisors().then(data => {
       if (!cancelled) {
         setAdvisors(data);
-        restoreViewAs();
         setAdvisorError(false);
       }
     }).catch(() => {
-      if (!cancelled) {
-        setAdvisorError(true);
-        restoreViewAs();
-      }
+      if (!cancelled) setAdvisorError(true);
     });
     return () => { cancelled = true; };
   }, [email, refreshDirectory]);
@@ -312,7 +310,7 @@ export function CrmEducacionColaPanel({ categoria, teamWorkContent, onTeamWorkCh
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
             view={view} advisors={advisors ?? []} actor={email}
             advisor={view === 'queue' ? 'all' : advisor}
-            ready={view === 'queue' || Boolean(advisors) || advisorError}
+            ready={view === 'queue' || Boolean(advisor)}
             onOwnersChanged={() => setRefreshDirectory(value => value + 1)} />
         </TabsContent>}
     </Tabs>

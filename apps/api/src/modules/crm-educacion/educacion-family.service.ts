@@ -186,7 +186,7 @@ export class EducacionFamilyService {
     const contactIds = new Set(cycles.map((row) => row.personId));
     const titular = members.find((row) => contactIds.has(row.id)) ?? members[0];
     const chats = cycles.some((row) => row.waCycleId)
-      ? new Map(((await this.waQueue?.read())?.rows ?? []).map((row) => [row.id, row.conversation_id]))
+      ? new Map(((await this.waQueue?.readLast())?.rows ?? []).map((row) => [row.id, row.conversation_id]))
       : new Map<number, number | null | undefined>();
     return {
       family_id: person.familyId,

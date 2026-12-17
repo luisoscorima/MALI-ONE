@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Subject } from 'rxjs';
 
 /**
  * Cliente HTTP de Prospectia = Chatwoot (https://www.chatwoot.com/).
@@ -243,14 +244,19 @@ export class ProspectiaClientService {
   }
 
   private unread?: { at: number; ids: Set<number> };
-  private unreadLoading?: Promise<Set<number>>;
+  private unreadLoading?: Promise<void>;
+  /** La lectura de fondo trajo otros no leídos: las pantallas abiertas deben recargar. */
+  readonly unreadChanged = new Subject<void>();
 
-  /** Conversaciones abiertas o pendientes con mensajes sin leer en Prospectia (se guardan 90 s). */
-  unreadConversationIds(): Promise<Set<number>> {
-    if (!this.enabled) return Promise.resolve(new Set());
-    if (this.unread && Date.now() - this.unread.at < 90_000) return Promise.resolve(this.unread.ids);
-    this.unreadLoading ??= this.loadUnread().finally(() => { this.unreadLoading = undefined; });
-    return this.unreadLoading;
+  /**
+   * Conversaciones abiertas o pendientes con mensajes sin leer en Prospectia.
+   * Responde con la última lectura sin esperar a Prospectia (tarda segundos); pasados 90 s la renueva de fondo.
+   */
+  unreadConversationIds(): Set<number> {
+    if (this.enabled && Date.now() - (this.unread?.at ?? 0) >= 90_000) {
+      this.unreadLoading ??= this.loadUnread().finally(() => { this.unreadLoading = undefined; });
+    }
+    return this.unread?.ids ?? new Set();
   }
 
   private async loadUnread() {
@@ -268,11 +274,12 @@ export class ProspectiaClientService {
           if (list.length < 25) break;
         }
       }
+      const previous = this.unread?.ids ?? new Set<number>();
       this.unread = { at: Date.now(), ids };
-      return ids;
+      if (ids.size !== previous.size || [...ids].some(id => !previous.has(id))) this.unreadChanged.next();
     } catch (cause) {
       this.logger.warn(`No leídos de Prospectia no disponibles: ${cause instanceof Error ? cause.message : String(cause)}`);
-      return this.unread?.ids ?? new Set<number>();
+      this.unread = { at: Date.now(), ids: this.unread?.ids ?? new Set() };
     }
   }
 

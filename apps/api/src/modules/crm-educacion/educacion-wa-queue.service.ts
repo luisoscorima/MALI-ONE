@@ -64,6 +64,12 @@ export class EducacionWaQueueService {
     return this.loading;
   }
 
+  /** Enlaces al chat, que casi no cambian: responde con la última copia y la renueva de fondo. */
+  readLast(): Promise<Snapshot> {
+    const next = this.read();
+    return this.last ? Promise.resolve(this.fallback()) : next;
+  }
+
   /** Pendientes / badge: solo ids con inbox_unread (caché 20 s). */
   readUnread(): Promise<UnreadSnapshot> {
     if (this.lastUnread && Date.now() < this.unreadExpiresAt) {

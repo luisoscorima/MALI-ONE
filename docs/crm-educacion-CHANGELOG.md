@@ -2,6 +2,14 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-17] — Bandeja rápida (local, sin commit)
+
+- **PostgreSQL:** se desactiva JIT en la base de ONE (migración `20261217200000_disable_jit`). Compilaba ~1 s por consulta de la bandeja; sin JIT salen en ~30 ms.
+- **Prospectia:** la bandeja ya no espera sus no leídos (hasta 28 s en producción). Usa la última lectura, la renueva de fondo cada 90 s y las pantallas recargan solas si cambió. Tras reiniciar la API, esos no leídos aparecen unos segundos después.
+- **Pantalla:** la lista y los contadores no esperan a la lista de asesores.
+- **Ficha:** el enlace al chat sale de la última copia de la cola de mali-whatsapp, que se lee al arrancar la API y se renueva de fondo.
+- mali-whatsapp reescribe la consulta de `unread-cycles` (ver su `LEADS-CHANGELOG.md`).
+
 ## [2026-12-17] — Correcciones de la revisión de punta a punta (local, sin commit)
 
 - **Respuestas del cliente:** quitan los toques anteriores a la respuesta y conservan los posteriores, aunque lleguen tarde. Un mensaje sin cita se aplica si el chat tiene un solo ciclo abierto. Un evento con error ya no frena a los demás.

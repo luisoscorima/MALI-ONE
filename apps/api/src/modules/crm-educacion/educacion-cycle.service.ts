@@ -639,7 +639,7 @@ export class EducacionCycleService {
 
     const savedChat = row.conversations?.filter(c => c.system === 'mali_whatsapp').at(-1);
     const linkedChat = savedChat ? Number(savedChat.externalId) : row.waCycleId
-      ? (await this.waQueue?.read())?.rows.find(item => item.id === row.waCycleId)?.conversation_id
+      ? (await this.waQueue?.readLast())?.rows.find(item => item.id === row.waCycleId)?.conversation_id
       : null;
     const waHistory = row.waCycleId ? await this.waQueue?.history(row.waCycleId) : null;
     const prospectiaUrl = prospectiaConversationUrl(row.prospectiaConversationId);
@@ -933,9 +933,8 @@ export class EducacionCycleService {
       || params.interaction === 'whatsapp'
       || params.interaction === 'none';
     const loadExternalUnread = async () => {
-      const [waUnreadSnap, prospectiaUnread] = await Promise.all([
-        this.waQueue?.readUnread(), this.prospectia?.unreadConversationIds() ?? new Set<number>(),
-      ]);
+      const prospectiaUnread = this.prospectia?.unreadConversationIds() ?? new Set<number>();
+      const waUnreadSnap = await this.waQueue?.readUnread();
       const unreadWa = waUnreadSnap?.rows ?? [];
       const waUnread = new Set(unreadWa.map(cycle => cycle.id));
       // Un ciclo de mali-whatsapp sin ciclo en ONE: su chat sin leer se marca por contacto.
