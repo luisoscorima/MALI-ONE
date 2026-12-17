@@ -790,7 +790,10 @@ model EducacionPerson {
   /// Documento de identidad (cuando se conozca)
   documentId                 String?
   birthDate                  DateTime?                    @db.Date
+  /// Distrito de Lima Metropolitana (lista cerrada); vacío fuera de Lima.
   district                   String?
+  /// Departamento (lista cerrada). Con distrito de Lima es «Lima».
+  department                 String?
   waContactId                Int?
   /// Contact id Prospectia/Chatwoot (si aplica)
   prospectiaContactId        String?

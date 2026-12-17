@@ -92,11 +92,12 @@ export function captacionDto(c: Pick<Captacion, 'source' | 'medium' | 'campaign'
 /** Ficha de la persona con los datos que Caja necesita para boletear. */
 function saleFicha(person: {
   id: string; name: string | null; lastName: string | null; phone: string | null; email: string | null;
-  documentId: string | null; birthDate: Date | null; district: string | null;
+  documentId: string | null; birthDate: Date | null; district: string | null; department: string | null;
 }) {
   return {
     id: person.id, name: person.name, last_name: person.lastName, phone: person.phone, email: person.email,
     document_id: person.documentId, birth_date: person.birthDate?.toISOString().slice(0, 10) ?? null, district: person.district,
+    department: person.department,
   };
 }
 
@@ -704,7 +705,8 @@ export class EducacionCycleService {
       next_action_owner_email: row.nextActionOwnerEmail,
       payment_reported_at: row.paymentReportedAt?.toISOString() ?? null,
       payment_review_pending: row.paymentReviewPending,
-      payment_incomplete: row.paymentReviewPending && !sale && !row.closedAt,
+      // Prospectia trae ciclos en Pago reportado sin venta en ONE: también falta reportar el pago.
+      payment_incomplete: (row.paymentReviewPending || row.stageSlug === 'pago_reportado') && !sale && !row.closedAt,
       payment_modality: row.paymentModality,
       first_installment_amount: row.firstInstallmentAmount
         ? Number(row.firstInstallmentAmount)
@@ -1109,7 +1111,7 @@ export class EducacionCycleService {
           detail: row.captureDetail, system: row.captureSystem as Captacion['system'],
         } : null, row.captureAt),
         payment_review_pending: row.paymentReviewPending,
-        payment_incomplete: row.paymentReviewPending && !row.closedAt && row._count.sales === 0,
+        payment_incomplete: (row.paymentReviewPending || row.stageSlug === 'pago_reportado') && !row.closedAt && row._count.sales === 0,
         requires_review: row.requiresReview,
         total_attempts: row.totalCallAttempts + row.totalMessageAttempts,
         created_at: row.createdAt.toISOString(),

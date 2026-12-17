@@ -23,6 +23,7 @@ import { EducacionLeadEntryService } from './educacion-lead-entry.service';
 import {
   ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested,
 } from 'class-validator';
+import { LIMA_DISTRICTS, PERU_DEPARTMENTS } from '@mali-one/shared';
 import { Type } from 'class-transformer';
 import { RequireModule } from '../../core/guards/module.decorator';
 import { CrmEducacionService } from './crm-educacion.service';
@@ -270,7 +271,8 @@ class PatchPersonBody {
   @IsOptional() @IsEmail() email?: string;
   @IsOptional() @Matches(DOCUMENT_PATTERN, { message: 'Documento: 8 a 12 letras o números' }) document_id?: string;
   @IsOptional() @IsDateString() birth_date?: string | null;
-  @IsOptional() @IsString() @MaxLength(80) district?: string | null;
+  @IsOptional() @IsIn([...LIMA_DISTRICTS], { message: 'Elige un distrito de Lima Metropolitana de la lista' }) district?: string | null;
+  @IsOptional() @IsIn([...PERU_DEPARTMENTS], { message: 'Elige un departamento de la lista' }) department?: string | null;
 }
 
 class NewParticipantBody {
@@ -363,6 +365,8 @@ class ReportPaymentBody {
   @IsOptional() @IsString() @MaxLength(500) note?: string;
   @IsOptional() @IsString() @MaxLength(200) item_label?: string;
   @IsOptional() @IsString() @MaxLength(2000) proof_url?: string;
+  /** Imagen del comprobante en base64 (jpeg/png/webp, hasta 8 MB). */
+  @IsOptional() @IsString() @MaxLength(11200000) proof_image?: string;
 }
 
 class SharedDepositAllocBody {
@@ -843,6 +847,7 @@ export class CrmEducacionController {
       documentId: body.document_id,
       birthDate: body.birth_date,
       district: body.district,
+      department: body.department,
     });
   }
 
@@ -1126,6 +1131,7 @@ export class CrmEducacionController {
       item: body.item && { ...body.item, catalogRef: body.item.catalog_ref },
       itemLabel: body.item_label,
       proofUrl: body.proof_url,
+      proofImage: body.proof_image,
       actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
     });
   }

@@ -1063,6 +1063,9 @@ export { APP_PERMISSION_MODULES };
 export {
   EDUCACION_LEAD_FUENTE,
   EDUCACION_LEAD_SOURCE,
+  LIMA_DISTRICTS,
+  PERU_DEPARTMENTS,
+  MIN_PARTICIPANT_AGE_YEARS,
   normalizePersonName,
 } from './educacion-leads';
 

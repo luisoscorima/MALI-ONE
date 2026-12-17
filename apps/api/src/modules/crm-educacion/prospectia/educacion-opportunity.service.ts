@@ -10,7 +10,9 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
-import { EDUCACION_CLOSE_REASONS, isOpenEducacionStage, normalizeEducacionStage } from '../educacion-stages';
+import { EDUCACION_CLOSE_REASONS, isOpenEducacionStage, limaDayKey, normalizeEducacionStage } from '../educacion-stages';
+import { MIN_PARTICIPANT_AGE_YEARS } from '@mali-one/shared';
+import { personPlace } from '../educacion-sale-data';
 import { matchPersonBySignals, resolvePersonBySignals } from '../educacion-person-identity';
 import { EducacionCaptacionService } from '../educacion-captacion.service';
 
@@ -360,17 +362,28 @@ export class EducacionOpportunityService {
   async patchPerson(id: string, input: {
     phone?: string;
     name?: string; lastName?: string; email?: string | null; documentId?: string | null;
-    birthDate?: string | null; district?: string | null;
+    birthDate?: string | null; district?: string | null; department?: string | null;
   }) {
     const person = await this.prisma.educacionPerson.findUnique({ where: { id }, select: { id: true } });
     if (!person) throw new NotFoundException('Persona no encontrada');
     const text = (value?: string | null) => (value === undefined ? undefined : value?.trim() || null);
+    let place: ReturnType<typeof personPlace>;
+    try {
+      place = personPlace(text(input.district), text(input.department));
+    } catch (error) {
+      throw new BadRequestException((error as Error).message);
+    }
     let birthDate: Date | null | undefined;
     if (input.birthDate !== undefined) {
       birthDate = input.birthDate ? new Date(`${input.birthDate.slice(0, 10)}T00:00:00Z`) : null;
       const year = birthDate?.getUTCFullYear();
       if (birthDate && (Number.isNaN(year) || year! < 1900 || birthDate > new Date())) {
         throw new BadRequestException('Fecha de nacimiento inválida');
+      }
+      const today = limaDayKey();
+      const youngest = `${Number(today.slice(0, 4)) - MIN_PARTICIPANT_AGE_YEARS}${today.slice(4)}`;
+      if (birthDate && input.birthDate!.slice(0, 10) > youngest) {
+        throw new BadRequestException(`El participante debe tener al menos ${MIN_PARTICIPANT_AGE_YEARS} años`);
       }
     }
     const updated = await this.prisma.educacionPerson.update({
@@ -382,13 +395,15 @@ export class EducacionOpportunityService {
         email: text(input.email)?.toLowerCase() ?? (input.email === undefined ? undefined : null),
         documentId: text(input.documentId)?.toUpperCase() ?? (input.documentId === undefined ? undefined : null),
         birthDate,
-        district: text(input.district),
+        district: place.district,
+        department: place.department,
       },
     });
     return {
       id: updated.id, name: updated.name, last_name: updated.lastName, email: updated.email, phone: updated.phone,
       document_id: updated.documentId, birth_date: updated.birthDate?.toISOString().slice(0, 10) ?? null,
       district: updated.district,
+      department: updated.department,
     };
   }
 

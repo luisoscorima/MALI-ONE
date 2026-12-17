@@ -89,6 +89,16 @@ describe('toques: un intento por canal y por día', () => {
     assert.equal(logs.length, 1);
   });
 
+  it('un toque saca de Pendientes el recordatorio vencido o de hoy, no uno futuro', async () => {
+    const { opp, touch } = fakeTx('evaluando');
+    Object.assign(opp, { nextActionType: 'observacion', nextActionAt: new Date('2026-12-20T17:00:00Z') });
+    await touch('llamada', '2026-12-18T15:00:00Z');
+    assert.equal(opp.nextActionType, 'observacion');
+    await touch('llamada', '2026-12-22T15:00:00Z');
+    assert.equal(opp.nextActionType, null);
+    assert.equal(opp.nextActionAt, null);
+  });
+
   it('un ciclo cerrado no suma toques', async () => {
     const { opp, logs, touch } = fakeTx();
     opp.closedAt = new Date();

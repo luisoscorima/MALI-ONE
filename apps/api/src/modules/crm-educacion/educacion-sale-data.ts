@@ -40,3 +40,16 @@ export const PAYMENT_METHODS_WITHOUT_TREASURY = {
   mercado_pago: 'Mercado Pago',
 } as const;
 export type PaymentMethodWithoutTreasury = keyof typeof PAYMENT_METHODS_WITHOUT_TREASURY;
+
+/**
+ * Lugar de la persona: un distrito de Lima Metropolitana implica el departamento Lima; otro departamento borra el distrito.
+ * undefined = no cambia. Los valores ya vienen validados contra las listas cerradas.
+ */
+export function personPlace(district: string | null | undefined, department: string | null | undefined) {
+  if (district) {
+    if (department && department !== 'Lima') throw new Error('Un distrito de Lima Metropolitana va con el departamento Lima');
+    return { district, department: 'Lima' };
+  }
+  // Sin distrito nuevo: un departamento distinto de Lima (o vacío) no puede conservar un distrito de Lima.
+  return { district: district === undefined && department !== undefined && department !== 'Lima' ? null : district, department };
+}

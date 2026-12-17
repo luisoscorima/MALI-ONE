@@ -57,6 +57,7 @@ export async function recordTouch(tx: Tx, input: {
       advisorEmail: true, nextActionOwnerEmail: true,
       id: true, closedAt: true, stageSlug: true, lastInteractionAt: true,
       totalCallAttempts: true, totalMessageAttempts: true, eighthAttemptAt: true,
+      nextActionType: true, nextActionAt: true,
     },
   });
   if (!opp || opp.closedAt) {
@@ -102,6 +103,9 @@ export async function recordTouch(tx: Tx, input: {
         ...(total >= MAX_TOUCHES && !opp.eighthAttemptAt ? { eighthAttemptAt: at } : {}),
       } : {}),
       ...(!opp.lastInteractionAt || opp.lastInteractionAt < at ? { lastInteractionAt: at, inactivitySide: 'lead' } : {}),
+      // El toque atiende el recordatorio de la observación que ya tocaba (sale de Pendientes); uno futuro se queda.
+      ...(opp.nextActionType === 'observacion' && opp.nextActionAt && limaDayKey(opp.nextActionAt) <= dayKey
+        ? { nextActionType: null, nextActionAt: null } : {}),
       ...(firstContact ? {
         stageSlug: 'contactado',
         stageChangeActor: input.actorEmail || STAGE_SOURCE[input.channel],

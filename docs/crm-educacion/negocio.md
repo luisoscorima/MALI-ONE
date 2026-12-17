@@ -169,6 +169,8 @@ Reglas automáticas:
 Completar ficha para facturación, Otro.
 
 **Pendientes** = Observados de Caja (siempre arriba), no leídos, por contactar y observaciones para hoy de cualquier etapa.
+Una observación vencida sigue en Pendientes hasta que se registra un toque; un recordatorio futuro se mantiene. En la ficha,
+«Toques sin respuesta» vuelve a 0 cuando el cliente responde.
 
 ## 6. Asignación y permisos
 
@@ -265,9 +267,12 @@ otro curso, nace otro ciclo del mismo lead.
 - **Varios pagos por ciclo:** cada reporte se acumula; uno no reemplaza al anterior (con o sin Treasury). Pueden existir
   **varios reportes pendientes a la vez** en Caja para el mismo ciclo; Caja valida cada uno.
 - **Participante al asociar pago.** Tanto en ONE como en WhatsApp se puede elegir al contacto, seleccionar a otro miembro de la familia o crear al participante en el formulario de pago. ONE impide cambiarlo si hay pagos en revisión o validados.
-- **Comprobante desde WA.** En Promesa de compra, Pago reportado o Venta exitosa se puede adjuntar una imagen del chat. ONE conserva la copia por reporte y Caja puede ampliarla y descargarla. Los comprobantes antiguos conservan su enlace.
+- **Comprobante desde WA.** En Promesa de compra, Pago reportado o Venta exitosa cada imagen del chat (y su visor) ofrece «Reportar pago», con la imagen al lado del formulario. Desde el estado se puede subir una imagen opcional. ONE conserva la copia por reporte y Caja puede ampliarla y descargarla. Los comprobantes antiguos conservan su enlace.
+- **Comprobante desde ONE.** «Reportar pago» en la ficha admite una imagen opcional (jpeg, png o webp, hasta 8 MB).
+- **Ventas de Prospectia.** Un ciclo en Pago reportado sin venta en ONE (llegó así de Prospectia) se marca «Completar pago» y la ficha abre el formulario de pago.
 - **Observaciones.** Cada reporte observado vuelve a Pendientes antes de los no leídos, incluso tras cerrar la venta. Reenviarlo conserva el original y su observación. Los demás pagos mantienen su estado.
 - **Matrícula.** El asesor selecciona al participante y registra curso, horario y sede o programa, versión y modalidad. Caja revisa estos datos al validar.
+- **Datos de la persona.** El distrito se elige de la lista cerrada de los 43 distritos de Lima Metropolitana (no son sedes). «Otro (fuera de Lima Metropolitana)» pide solo el departamento, de una lista cerrada de 25 (con Callao; Lima sirve para sus provincias). Se guardan en columnas propias: `district` (solo Lima Metropolitana) y `department` (un distrito de Lima implica Lima). Un distrito antiguo fuera de la lista se conserva hasta que lo cambien; la migración marcó como Lima los que coinciden sin importar tildes. La fecha de nacimiento exige al menos 3 años de edad.
 
 ### Toques y pago por participante (2026-12-15)
 

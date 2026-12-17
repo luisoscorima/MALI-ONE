@@ -426,7 +426,7 @@ type PendingPerson = {
 };
 
 /** Ficha de persona con los datos que Caja necesita para boletear. */
-export type CrmEducationSalePerson = PendingPerson & { birth_date: string | null; district: string | null };
+export type CrmEducationSalePerson = PendingPerson & { birth_date: string | null; district: string | null; department: string | null };
 
 /** Familia: miembros y todos sus ciclos, para seguir a cada participante. */
 export type CrmEducationFamilyMember = {
@@ -1110,7 +1110,7 @@ export const api = {
   patchCrmEducationPerson: (id: string, body: {
     phone?: string;
     name?: string; last_name?: string; email?: string; document_id?: string;
-    birth_date?: string | null; district?: string | null;
+    birth_date?: string | null; district?: string | null; department?: string | null;
   }) => request<CrmEducationSalePerson>(`/api/crm-educacion/persons/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
@@ -1360,6 +1360,8 @@ export const api = {
     without_treasury_method?: CrmEducationPaymentMethod;
     note?: string;
     item_label?: string;
+    /** Comprobante opcional en base64 (jpeg/png/webp). */
+    proof_image?: string;
   }) => request<CrmEducationReportedPayment>(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/report-payment`, {
     method: 'POST', body: JSON.stringify(body),
   }),

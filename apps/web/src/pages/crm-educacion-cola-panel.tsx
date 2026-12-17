@@ -1160,6 +1160,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const [priceTotal, setPriceTotal] = useState('');
   const [withoutMethod, setWithoutMethod] = useState<CrmEducationPaymentMethod | ''>('');
   const [paymentNote, setPaymentNote] = useState('');
+  /** Comprobante opcional como data URL: sirve de vista previa y se envía sin el prefijo. */
+  const [proof, setProof] = useState('');
   const [provider, setProvider] = useState('all');
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [hits, setHits] = useState<Array<{
@@ -1219,6 +1221,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
     setAmount(selectedReport ? String(selectedReport.amount) : '');
     setWithoutMethod(selectedReport?.method ?? '');
     setPaymentNote('');
+    setProof('');
     setSelectedCode(null);
     setHits([]);
     setProvider('all');
@@ -1444,7 +1447,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-muted-foreground">Toques</dt>
+                <dt className="text-xs text-muted-foreground">Toques sin respuesta</dt>
                 <dd className="font-medium">{detail.touch_count ?? 0} / {detail.touch_limit ?? 8}</dd>
               </div>
               <div className="col-span-2 sm:col-span-1">
@@ -1550,7 +1553,8 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
           {canManage && showPayment && detail && <PaymentParticipantPicker
             opportunityId={row.id} contactId={detail.person.id} participantId={detail.beneficiary?.id ?? null}
             disabled={busy || Boolean(detail.sale?.pending_reports?.length)} onChanged={() => setRevision(value => value + 1)} />}
-          {canPay && showPayment && detail && <SaleDataForm key={`${revision}`}
+          {/* Se rearma cuando llegan los datos guardados (la ficha se recarga después de guardar). */}
+          {canPay && showPayment && detail && <SaleDataForm key={JSON.stringify(detail.beneficiary ?? detail.person)}
             participant={detail.beneficiary ?? detail.person} isContact={!detail.beneficiary}
             missing={detail.missing_fields ?? []} disabled={busy} onSaved={() => setRevision(value => value + 1)} />}
           {canPay && showPayment && catalog && <form className="grid gap-3 rounded-lg border p-3" onSubmit={event => {
@@ -1567,7 +1571,9 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                 price_total: Number(priceTotal) > 0 ? Number(priceTotal) : undefined,
                 transaction_code: paymentTxn || undefined,
                 ...(withoutMethod ? { without_treasury_method: withoutMethod, note: paymentNote.trim() || undefined } : {}),
+                proof_image: proof ? proof.slice(proof.indexOf(',') + 1) : undefined,
               });
+              setProof('');
               setCode('');
               setAmount('');
               setPriceTotal('');
@@ -1586,6 +1592,23 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
               <Label className="grid gap-1">Precio total (opcional, si paga en partes)
                 <Input type="number" min={amount || '0.01'} step="0.01" value={priceTotal} onChange={event => setPriceTotal(event.target.value)} />
               </Label>
+            </div>
+            <div className="flex flex-wrap items-start gap-3">
+              <Label className="grid gap-1">Comprobante (opcional)
+                <Input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => {
+                  const file = event.target.files?.[0];
+                  if (!file) return setProof('');
+                  if (file.size > 8 * 1024 * 1024) {
+                    event.target.value = '';
+                    toast.error('La imagen supera 8 MB.');
+                    return setProof('');
+                  }
+                  const reader = new FileReader();
+                  reader.onload = () => setProof(String(reader.result));
+                  reader.readAsDataURL(file);
+                }} />
+              </Label>
+              {proof && <img src={proof} alt="Comprobante adjunto" className="max-h-64 max-w-full rounded-md border object-contain" />}
             </div>
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={Boolean(withoutMethod)}
