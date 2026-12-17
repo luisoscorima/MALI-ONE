@@ -67,6 +67,7 @@ function makeService(opts: {
   };
   const tx = {
     $queryRaw: async () => [],
+    $executeRaw: async () => 1,
     educacionPaymentPool: { findUnique: async () => null, update: async () => ({}) },
     educacionPaymentAllocation: { update: async () => ({}) },
     educacionPaymentReport: {
@@ -93,6 +94,7 @@ function makeService(opts: {
     },
     educacionPaymentApplication: {
       aggregate: async () => ({ _sum: { amountApplied: depositSum } }),
+      findFirst: async ({ where }: { where: { receiptNumber: string } }) => where.receiptNumber === 'B001-USADO' ? { id: 'otra' } : null,
       create: async (q: { data: Record<string, unknown> }) => {
         apps.push(q);
         return { id: 'app-1', ...q.data };
@@ -173,6 +175,16 @@ describe('confirmByCaja · Treasury y Venta exitosa', () => {
     assert.equal(apps.length, 0);
     await confirm(service);
     assert.equal(apps.length, 1);
+  });
+
+  it('rechaza una operación distinta de la reportada y un comprobante ya usado', async () => {
+    const { service, apps } = makeService({ sale: { ...baseSale, reportedTxnCode: 'TX-2' }, opp: baseOpp });
+    await assert.rejects(confirm(service), /no es la reportada/);
+    const used = makeService({ sale: { ...baseSale, reportedTxnCode: 'tx-1' }, opp: baseOpp });
+    await assert.rejects(confirm(used.service, { receiptNumber: 'b001-usado' }), /ya está registrado/);
+    assert.equal(apps.length + used.apps.length, 0);
+    await confirm(used.service);
+    assert.equal(used.apps.length, 1);
   });
 
   it('rechaza depósito inexistente', async () => {

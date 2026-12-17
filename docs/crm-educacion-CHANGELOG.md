@@ -2,6 +2,25 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-17] — Correcciones de la revisión de punta a punta (local, sin commit)
+
+- **Respuestas del cliente:** quitan los toques anteriores a la respuesta y conservan los posteriores, aunque lleguen tarde. Un mensaje sin cita se aplica si el chat tiene un solo ciclo abierto. Un evento con error ya no frena a los demás.
+- **Ciclos duplicados:** dos avisos a la vez del mismo teléfono crean una persona y un ciclo. El curso se compara sin mayúsculas ni tildes. Un contacto de Prospectia con ciclo abierto del mismo programa se une a él; su etapa se sigue sincronizando (migración `20261217100000_educacion_prospectia_joined_cycle`).
+- **Asignación:** si el titular está ausente, repartir o asignar crea la cobertura del día. Una llamada no contestada no crea ciclo. Importar rechaza un programa desconocido.
+- **Pagos:** la misma operación no se reporta para otra persona (salvo familia). Caja no valida una operación distinta de la reportada ni repite un comprobante. El asesor puede indicar el precio total si se paga en partes.
+- **Anular validación:** Caja puede anular desde Boleteados, con motivo. El reporte vuelve a Por boletear y, si era el único pago, la venta y el ciclo se reabren. No anula la boleta emitida.
+- **Pago observado:** impide el cierre automático. Si el asesor cierra el ciclo, el pago queda Descartado y la venta, anulada.
+- **Posible duplicado:** aviso en la lista y en la ficha; Coordinación lo cierra con «Ya lo revisé».
+- **Captación:** cuenta como venta solo la validada por Caja.
+- Se retira `closeCycle` (sin uso) y los índices `LOWER` que las consultas no usaban.
+- Datos de producción: `prisma/scripts/crm-educacion-correccion-2026-12.sql` (ensayo por defecto; `-v aplicar=1` guarda). Sin ejecutar.
+
+## [2026-12-16] — Pendientes: no leídos sin snapshot pesado (local, sin commit)
+
+- Pendientes y el badge de no leído usan `GET /api/crm/education/unread-cycles` (solo ids abiertos con inbox_unread), no el `queue-snapshot` completo.
+- Caché de no leídos ~20 s; cada `NOTIFY` de WA invalida esa caché, no el snapshot de 90 s.
+- El filtro «interacción WhatsApp / sin chat» se resuelve con datos locales (`waCycleId` / conversaciones), sin bajar la cola entera.
+
 ## [2026-12-16] — Conciliación histórica de Caja (local, sin commit)
 
 - Migración `20261216183000_educacion_caja_reconciliation`, repetible. Recupera en Por boletear las ventas abiertas con código cuyo ciclo está abierto y en revisión o en Pago reportado; si la venta no tenía vínculo, exige además un único ciclo WA con el mismo contacto y la vincula. Recupera en Boleteados las ventas ganadas ya vinculadas, con su comprobante. No crea ventas, aplicaciones ni comprobantes.
@@ -27,6 +46,7 @@ Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del m�
 
 - `POST /api/crm-educacion/internal/cycles/by-wa/:waCycleId/assign`: mali-whatsapp escribe titular en ONE (`assignGroup` persona+programa).
 - `claim_only` rechaza si ONE ya tiene asesor (claim del asesor comercial).
+- Elegibilidad relajada en el puente: basta con que el correo esté en el directorio de Educación (no exige programa/rol estricto como la cola).
 - El trigger de `advisorEmail` sigue encolando sync ONE→WA.
 
 ## [2026-12-16] — Correcciones por pago, datos de boleta y comprobantes

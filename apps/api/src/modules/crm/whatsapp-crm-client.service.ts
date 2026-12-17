@@ -703,6 +703,13 @@ export class WhatsappCrmClientService {
     );
   }
 
+  /** Solo ciclos abiertos con inbox no leído (Pendientes). */
+  fetchEducationUnreadCycles() {
+    return this.request<{ items: Array<{ id: number; contact_id: number }> }>(
+      'GET', '/api/crm/education/unread-cycles',
+    );
+  }
+
   fetchEducationSla(params: { area?: string; from?: string; to?: string }) {
     const qs = new URLSearchParams({ area: params.area ?? 'all' });
     if (params.from) qs.set('from', params.from);

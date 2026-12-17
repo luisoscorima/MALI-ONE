@@ -469,6 +469,8 @@ export type CrmEducationSaleOptions = {
 /** Un reporte de pago de Caja (varios por ciclo). */
 export type CrmEducationPendingPayment = {
   receipt_number?: string | null;
+  /** Validación de Caja de este reporte (para anularla). */
+  application_id?: string | null;
   report_id: string; report_status?: 'pending' | 'confirmed' | 'observed' | string;
   opportunity_id: string; sale_id: string | null; reported_at: string | null; stage_slug: string; closed: boolean;
   category: string; interest_course: string | null; interest_sede: string | null; advisor_email: string | null;
@@ -1139,6 +1141,10 @@ export const api = {
   }) => request<{ participant_id: string }>(`/api/crm-educacion/opportunities/${encodeURIComponent(opportunityId)}/participant`, {
     method: 'PUT', body: JSON.stringify(body),
   }),
+  reverseCrmEducationPayment: (applicationId: string, reason: string) =>
+    request(`/api/crm-educacion/payments/applications/${encodeURIComponent(applicationId)}/reverse`, {
+      method: 'POST', body: JSON.stringify({ reason }),
+    }),
   observeCrmEducationPayment: (body: { opportunity_id: string; report_id?: string; note: string }) =>
     request<{ observed: boolean }>('/api/crm-educacion/payments/observe', {
       method: 'POST', body: JSON.stringify(body),
@@ -1155,6 +1161,8 @@ export const api = {
     interest_course?: string | null; close?: boolean; observation?: string;
     /** Fecha opcional de la observación: ese día el ciclo aparece en Pendientes. */
     observation_at?: string;
+    /** Coordinación cierra la alerta de posible duplicado. */
+    reviewed?: boolean;
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
@@ -1176,6 +1184,8 @@ export const api = {
     source?: string; medium?: string; campaign?: string;
     /** Un ciclo por id (enlace «Abrir ficha en ONE»). */
     ciclo?: string;
+    /** Solo el total (tarjetas KPI); sin filas. */
+    totalsOnly?: boolean;
   }) => {
     const qs = new URLSearchParams();
     if (params?.categoria) qs.set('categoria', params.categoria);
@@ -1192,6 +1202,7 @@ export const api = {
     if (params?.system) qs.set('system', params.system);
     if (params?.origin) qs.set('origin', params.origin);
     if (params?.interaction) qs.set('interaction', params.interaction);
+    if (params?.totalsOnly) qs.set('totals_only', '1');
     for (const key of ['bucket', 'stage', 'course', 'sede', 'sort', 'order', 'from', 'to', 'source', 'medium', 'campaign'] as const) {
       if (params?.[key]) qs.set(key, params[key]!);
     }
@@ -1209,6 +1220,7 @@ export const api = {
         last_contact_at?: string | null;
         /** El chat de mali-whatsapp tiene mensajes sin leer. */
         unread?: boolean;
+        requires_review?: boolean;
         captacion?: CrmCaptacion | null;
         person: {
           id: string; name: string | null; last_name: string | null;
@@ -1238,7 +1250,7 @@ export const api = {
     phone: string; name?: string; last_name?: string; email?: string; category: 'ca' | 'ep' | 'general';
     course?: string; sede?: string; channel: 'llamada' | 'manual' | 'whatsapp_corporativo' | 'presencial' | 'correo';
     source?: string;
-  }) => request<{ action: 'touch' | 'new_cycle' | 'new_lead'; opportunity_id: string }>('/api/crm-educacion/leads/add', {
+  }) => request<{ action: 'touch' | 'new_cycle' | 'new_lead'; opportunity_id: string; advisor_email?: string | null }>('/api/crm-educacion/leads/add', {
     method: 'POST', body: JSON.stringify(body),
   }),
   importCrmEducationLeads: (rows: Array<Record<string, string | undefined>>) =>
@@ -1294,6 +1306,7 @@ export const api = {
           reported_method: string | null; reported_at: string;
         }>;
       } | null;
+      requires_review?: boolean;
       attempts: Array<{ id: string; kind: string; platform: string; created_at: string }>;
       activities: Array<{ id: string; channel: string; direction?: string | null; result: string; system: string | null; occurred_at: string; notes: string | null }>;
       captures?: Array<{ id: string; created_at: string; source: string; platform?: string }>;
@@ -1340,7 +1353,10 @@ export const api = {
     correctedFromId?: string; participantId?: string;
     item?: { catalog_ref: string; schedule?: string; sede?: string; modality?: string; version?: string };
     transaction_code?: string;
+    /** Importe de este pago. */
     amount_agreed: number;
+    /** Precio total acordado, si paga en partes. */
+    price_total?: number;
     without_treasury_method?: CrmEducationPaymentMethod;
     note?: string;
     item_label?: string;

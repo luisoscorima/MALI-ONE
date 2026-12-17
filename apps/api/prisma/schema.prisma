@@ -995,6 +995,12 @@ model EducacionOpportunity {
   @@index([cameWithInbound, closedAt])
   @@index([category, createdAt])
   @@index([advisorEmail])
+  @@index([advisorEmail, closedAt])
+  @@index([nextActionOwnerEmail])
+  @@index([nextActionType, nextActionAt])
+  @@index([paymentReviewPending, closedAt])
+  @@index([lastInteractionAt])
+  @@index([closedAt, stageSlug])
   @@index([channel, createdAt])
   @@index([prospectiaStatus])
   @@index([prospectiaConversationId])
@@ -1260,7 +1266,7 @@ model EducacionPaymentReport {
   /// Enlace de comprobantes antiguos.
   proofUrl        String?
   reportedByEmail String
-  /// pending | confirmed | observed | corrected
+  /// pending | confirmed | observed | corrected | discarded (el asesor cerró el ciclo con el pago observado)
   status          String        @default("pending")
   observedNote    String?
   observedAt      DateTime?

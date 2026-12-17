@@ -5,7 +5,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
-import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, normalizeEducacionStage } from './educacion-stages';
+import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, limaDayKey, normalizeEducacionStage } from './educacion-stages';
 import { validEmail } from './educacion-advisor';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import { historicalClose, waReportedSale } from './educacion-captacion';
@@ -53,16 +53,20 @@ export class EducacionChannelApplyService {
 
   async applyPending(limit = 50) {
     const rows = await this.prisma.educacionChannelEvent.findMany({
-      // Los ambiguos esperan al asesor (linkMessage): no deben ocupar la cabeza de la cola.
-      where: { processedAt: null, eventType: { notIn: ['wa.message.ambiguous', 'message.ambiguous'] } },
-      orderBy: [{ occurredAt: 'asc' }],
+      where: { processedAt: null },
+      // Cada intento renueva updatedAt: lo que falla o espera pasa al final y no bloquea a los eventos nuevos.
+      orderBy: [{ updatedAt: 'asc' }, { occurredAt: 'asc' }],
       take: Math.min(100, Math.max(1, limit)),
     });
+    rows.sort((a, b) => +a.occurredAt - +b.occurredAt);
     const results = [];
     for (const row of rows) {
       try {
         const outcome = await this.applyOne(row);
         if (outcome && typeof outcome === 'object' && 'deferred' in outcome && outcome.deferred) {
+          await this.prisma.educacionChannelEvent.updateMany({
+            where: { id: row.id, processedAt: null }, data: { updatedAt: new Date() },
+          });
           results.push({ event_id: row.eventId, ok: true, outcome, deferred: true });
           continue;
         }
@@ -101,7 +105,7 @@ export class EducacionChannelApplyService {
       case 'web.lead':
         return this.applyLeadgen(row.eventType, payload);
       case 'wa.message.inbound':
-        return this.applyInboundMessage(payload);
+        return this.applyInboundMessage(payload, row.occurredAt);
       case 'wa.template.followup':
       case 'wa.message.outbound':
         return this.applyMessagingAttempt(payload, payload.massive === true ? 'masivo' : 'mali_whatsapp', row.occurredAt);
@@ -113,9 +117,19 @@ export class EducacionChannelApplyService {
       case 'education.lead.arrival':
         return this.applyWaArrival(payload, row.occurredAt ?? new Date());
       case 'wa.message.ambiguous':
-      case 'message.ambiguous':
-        // Queda sin processedAt hasta que el asesor decida (linkMessage).
+      case 'message.ambiguous': {
+        // Un solo ciclo abierto posible: es su respuesta. Ninguno: no hay nada que reiniciar.
+        const candidates = Array.isArray(payload.opportunityCandidates) ? payload.opportunityCandidates : [];
+        if (!candidates.length) return { skipped: true, reason: 'sin_ciclo_abierto' };
+        if (candidates.length === 1) {
+          const [only] = candidates;
+          return this.applyInboundMessage({
+            ...payload, clearCycleLink: true, ...(typeof only === 'string' ? { opportunityId: only } : { waCycleId: only }),
+          }, row.occurredAt);
+        }
+        // Varios: queda sin processedAt hasta que el asesor decida (linkMessage).
         return { deferred: true, reason: 'ambiguous_awaits_advisor' };
+      }
       default:
         return { skipped: true, reason: `tipo_no_comercial:${row.eventType}` };
     }
@@ -167,6 +181,7 @@ export class EducacionChannelApplyService {
       orderBy: { createdAt: 'desc' },
       select: {
         id: true, stageSlug: true, closedAt: true, closeReason: true, paymentReviewPending: true,
+        sales: { where: { paymentReports: { some: { status: 'observed' } } }, select: { id: true }, take: 1 },
         activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { occurredAt: true } },
       },
     });
@@ -180,7 +195,7 @@ export class EducacionChannelApplyService {
 
   private async applyWaStage(opp: {
     id: string; stageSlug: string; closedAt: Date | null; closeReason: string | null;
-    paymentReviewPending: boolean; activities: Array<{ occurredAt: Date }>;
+    paymentReviewPending: boolean; activities: Array<{ occurredAt: Date }>; sales?: unknown[];
   }, stage: string, payload: Record<string, unknown>, occurredAt: Date, advisorEmail: string | null) {
     if (opp.closedAt && opp.closeReason === 'venta_exitosa') return { skipped: true, reason: 'venta_confirmada' };
     // Venta exitosa solo la fija Caja al confirmar el pago (después de Pago reportado), nunca una herramienta.
@@ -190,6 +205,7 @@ export class EducacionChannelApplyService {
     const lastChange = opp.activities[0]?.occurredAt;
     if (lastChange && lastChange > occurredAt) return { skipped: true, reason: 'cambio_posterior_en_one' };
     const closes = (EDUCACION_CLOSE_REASONS as readonly string[]).includes(stage);
+    if (closes && opp.sales?.length) return { skipped: true, reason: 'pago_observado' };
     // shortcut: no reabre en ONE un ciclo cerrado; WA abre un ciclo nuevo en vez de reabrir.
     if (opp.closedAt && !closes) return { skipped: true, reason: 'cerrado_en_one' };
     const closedAt = typeof payload.closed_at === 'string' ? new Date(payload.closed_at) : occurredAt;
@@ -362,17 +378,24 @@ export class EducacionChannelApplyService {
 
   private async resolveOpportunityId(payload: Record<string, unknown>): Promise<string | null> {
     if (payload.opportunityId) return String(payload.opportunityId);
-    const waCycleId = Number(payload.waCycleId ?? 0);
-    if (!Number.isInteger(waCycleId) || waCycleId < 1) return null;
-    const row = await this.prisma.educacionOpportunity.findFirst({
+    const waCycleId = positiveInt(payload.waCycleId);
+    const row = waCycleId ? await this.prisma.educacionOpportunity.findFirst({
       where: { waCycleId, closedAt: null },
       select: { id: true },
       orderBy: { updatedAt: 'desc' },
+    }) : null;
+    if (row) return row.id;
+    // Ciclo de mali-whatsapp unido a otro de ONE: se reconoce por su chat si solo tiene un ciclo abierto.
+    const chat = positiveInt(payload.conversationId);
+    if (!chat) return null;
+    const open = await this.prisma.educacionOpportunity.findMany({
+      where: { closedAt: null, conversations: { some: { system: 'mali_whatsapp', externalId: String(chat) } } },
+      select: { id: true }, take: 2,
     });
-    return row?.id ?? null;
+    return open.length === 1 ? open[0].id : null;
   }
 
-  private async applyInboundMessage(payload: Record<string, unknown>) {
+  private async applyInboundMessage(payload: Record<string, unknown>, occurredAt = new Date()) {
     const opportunityId = await this.resolveOpportunityId(payload);
     const clearLink = payload.clearCycleLink === true
       || payload.attribution === 'clear';
@@ -388,7 +411,7 @@ export class EducacionChannelApplyService {
         data: {
           eventId: `ambiguous:${payload.messageId ?? randomFallback()}`,
           eventType: 'wa.message.ambiguous',
-          occurredAt: new Date(),
+          occurredAt,
           payload: {
             ...payload,
             opportunityCandidates: payload.opportunityCandidates ?? [opportunityId],
@@ -404,13 +427,13 @@ export class EducacionChannelApplyService {
       select: { advisorEmail: true, stageSlug: true },
     });
     // El cliente escribió: reinicia toques. La etapa no cambia (Por contactar sigue hasta que le escribamos).
-    await this.shifts.registerAttempt({ opportunityId, channel: 'mali_whatsapp', resetOnReply: true });
+    await this.shifts.registerAttempt({ opportunityId, channel: 'mali_whatsapp', resetOnReply: true, at: occurredAt });
     await this.prisma.educacionOpportunity.updateMany({
       where: { id: opportunityId, closedAt: null },
       data: { cameWithInbound: true },
     });
     // Titular ausente → cobertura temporal (nextActionOwnerEmail + chat WA); titular se conserva.
-    const cover = await this.shifts.ensureAbsenceCover(opportunityId);
+    const cover = limaDayKey(occurredAt) === limaDayKey() ? await this.shifts.ensureAbsenceCover(opportunityId) : null;
     return {
       linked: true,
       opportunity_id: opportunityId,

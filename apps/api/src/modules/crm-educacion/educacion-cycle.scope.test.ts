@@ -11,13 +11,15 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     paymentReviewPending: false, totalCallAttempts: 0, totalMessageAttempts: 0, closeReason: null,
     createdAt: new Date('2026-01-01T12:00:00Z'), updatedAt: new Date('2026-01-01T12:00:00Z'),
     lastInteractionAt: null, inactivitySide: null as string | null,
+    captureSourceSlug: null, captureMedium: null, captureCampaign: null, captureDetail: null, captureSystem: null, captureAt: null,
     person: { id: `p-${id}`, name: id, lastName: null, phone: null, email: null, waContactId: null }, beneficiary: null,
+    _count: { sales: 0 },
     ...patch,
   });
-  const waCycle = (id: number, contact_id: number, unread: boolean) => ({
-    id, contact_id, unread, category: 'ca', advisor_email: 'asesor@mali.pe', stage_slug: 'por_contactar',
-    started_at: '2026-02-01T12:00:00Z', updated_at: '2026-02-01T12:00:00Z', closed_at: null,
-  });
+  const waCycle = (id: number, contact_id: number) => ({ id, contact_id });
+  /** Select de filas de cola (tiene stageSlug); el de waCycleId/beneficiarios no. */
+  const isQueueSelect = (select: unknown): select is Record<string, unknown> =>
+    Boolean(select && typeof select === 'object' && 'stageSlug' in select);
 
   it('Pendientes prioriza observados de Caja, luego no leídos y recordatorios antes de paginar', async () => {
     const caja = oneRow('caja', { nextActionType: 'observacion_caja', nextActionAt: new Date() });
@@ -27,7 +29,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const prisma = { educacionOpportunity: {
       count: async () => 4,
       findMany: async (q: { select?: unknown; where: any; take: number }) => {
-        if (q.select) return [];
+        if (!isQueueSelect(q.select)) return [];
         const group = q.where.AND[1];
         let rows: ReturnType<typeof oneRow>[];
         if (group.OR?.[0]?.nextActionType === 'observacion_caja') rows = [caja];
@@ -39,7 +41,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
         return rows.filter(row => !q.where.id?.notIn?.includes(row.id)).slice(0, q.take);
       },
     } };
-    const wa = { read: async () => ({ status: 'ok', rows: [waCycle(80, 5, true)] }) };
+    const wa = { readUnread: async () => ({ status: 'ok', rows: [waCycle(80, 5)] }) };
     const service = new EducacionCycleService(prisma as never, wa as never);
     const ids = [];
     for (const page of [1, 2, 3, 4]) {
@@ -55,17 +57,18 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       count: async () => 2,
       findMany: async (q: { where?: unknown; select?: unknown }) => {
         queries.push(q);
-        return q.select ? [{ waCycleId: 80 }] : (q.where as { id?: unknown }).id ? [] : [oneRow('one-80', { waCycleId: 80 }), oneRow('one-7', { waContactId: 7 })];
+        if (!isQueueSelect(q.select)) return [{ waCycleId: 80 }];
+        return (q.where as { id?: unknown }).id ? [] : [oneRow('one-80', { waCycleId: 80 }), oneRow('one-7', { waContactId: 7 })];
       },
     } };
-    const whatsapp = { read: async () => ({ status: 'ok', rows: [waCycle(80, 5, true), waCycle(81, 7, true)] }) };
+    const whatsapp = { readUnread: async () => ({ status: 'ok', rows: [waCycle(80, 5), waCycle(81, 7)] }) };
     const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
     const queue = await service.listQueue({ view: 'all_cycles', actorEmail: 'asesor@mali.pe', bucket: 'pending', limit: 5 });
     assert.equal(queue.total, 2);
     assert.deepEqual(queue.items.map(item => [item.id, item.unread]), [['one-80', true], ['one-7', true]]);
     assert.equal(queue.whatsapp_status, 'ok');
     // Pendientes: el chat sin leer del ciclo 81 (sin ciclo en ONE) entra por el contacto; el 80, por su ciclo.
-    const where = JSON.stringify(queries.find(q => !q.select)?.where);
+    const where = JSON.stringify(queries.find(q => isQueueSelect(q.select))?.where);
     assert.match(where, /"waContactId":\{"in":\[7\]\}/);
     assert.match(where, /"waCycleId":\{"in":\[80,81\]\}/);
     const page2 = await service.listQueue({ view: 'all_cycles', actorEmail: 'asesor@mali.pe', page: 2, limit: 1 });
@@ -75,9 +78,10 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
   it('un ciclo cerrado no se marca no leído por el contacto', async () => {
     const prisma = { educacionOpportunity: {
       count: async () => 1,
-      findMany: async (q: { select?: unknown }) => q.select ? [] : [oneRow('cerrado', { waContactId: 7, closedAt: new Date() })],
+      findMany: async (q: { select?: unknown }) => isQueueSelect(q.select)
+        ? [oneRow('cerrado', { waContactId: 7, closedAt: new Date() })] : [],
     } };
-    const whatsapp = { read: async () => ({ status: 'ok', rows: [waCycle(81, 7, true)] }) };
+    const whatsapp = { readUnread: async () => ({ status: 'ok', rows: [waCycle(81, 7)] }) };
     const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
     const queue = await service.listQueue({ view: 'all_cycles', actorEmail: 'asesor@mali.pe' });
     assert.equal(queue.items[0].unread, false);
@@ -138,7 +142,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       count: async ({ where }: { where: unknown }) => { wheres.push(where); return 0; },
       findMany: async () => [],
     } };
-    const whatsapp = { read: async () => ({ status: 'ok', rows: [] }) };
+    const whatsapp = { readUnread: async () => ({ status: 'ok', rows: [] }) };
     const service = new EducacionCycleService(prisma as never, whatsapp as unknown as EducacionWaQueueService);
     await service.listQueue({
       view: 'portfolio', actorEmail: 'bgalarza@mali.pe', advisorEmail: 'darias@mali.pe', isCoordinator: false,
@@ -149,19 +153,39 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
   });
 
   it('agrupa beneficiarios por contacto aunque sus ciclos estén fuera de la página', async () => {
-    const date = new Date('2026-01-01T12:00:00Z');
     const relation = (personId: string, id: string) => ({
       personId, person: { waContactId: null }, beneficiary: { id, name: id, lastName: null },
     });
     const prisma = { educacionOpportunity: {
       count: async () => 3,
-      findMany: async ({ select }: { select?: unknown }) => select
-        ? [relation('contacto', 'Ana'), relation('contacto', 'Ana'), relation('contacto', 'Luis'), relation('otro', 'Rosa')]
-        : [{ id: 'ciclo', person: { id: 'contacto' }, createdAt: date, updatedAt: date, stageSlug: 'por_contactar' }],
+      findMany: async ({ select }: { select?: unknown }) => isQueueSelect(select)
+        ? [oneRow('ciclo', { person: { id: 'contacto', name: 'ciclo', lastName: null, phone: null, email: null, waContactId: null } })]
+        : [relation('contacto', 'Ana'), relation('contacto', 'Ana'), relation('contacto', 'Luis'), relation('otro', 'Rosa')],
     } };
     const service = new EducacionCycleService(prisma as never);
     const queue = await service.listQueue({ view: 'all_cycles', system: 'one', limit: 1, isCoordinator: true });
     assert.deepEqual(queue.items[0].contact_beneficiaries.map(person => person.name), ['Ana', 'Luis']);
+  });
+
+  it('totalsOnly solo cuenta: sin filas ni lectura de página', async () => {
+    let reads = 0;
+    const prisma = { educacionOpportunity: {
+      count: async () => 599,
+      findMany: async () => { reads += 1; return []; },
+    } };
+    const wa = { readUnread: async () => ({ status: 'ok', rows: [] }) };
+    const service = new EducacionCycleService(prisma as never, wa as never);
+    const pending = await service.listQueue({
+      view: 'portfolio', actorEmail: 'khuerta@mali.pe', bucket: 'pending', totalsOnly: true, limit: 1,
+    });
+    assert.equal(pending.total, 599);
+    assert.deepEqual(pending.items, []);
+    assert.equal(reads, 0);
+    const active = await service.listQueue({
+      view: 'portfolio', actorEmail: 'khuerta@mali.pe', bucket: 'active', totalsOnly: true, limit: 1,
+    });
+    assert.equal(active.total, 599);
+    assert.equal(reads, 0);
   });
 
   it('Pendientes usa el asesor seleccionado y conserva por separado los ciclos por revisar', async () => {

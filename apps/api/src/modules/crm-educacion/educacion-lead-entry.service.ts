@@ -70,11 +70,11 @@ export class EducacionLeadEntryService {
         }));
         return { action: 'touch' as const, opportunity_id: same.id, touch };
       }
-      const created = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, actorEmail, true);
-      return { action: 'new_cycle' as const, opportunity_id: created.opportunity.id };
+      const { opportunity } = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, actorEmail, true);
+      return { action: 'new_cycle' as const, opportunity_id: opportunity.id, advisor_email: opportunity.advisor_email };
     }
-    const created = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, actorEmail, false);
-    return { action: 'new_lead' as const, opportunity_id: created.opportunity.id };
+    const { opportunity } = await this.create({ ...input, course, source: await this.sourceSlug(input.source) }, actorEmail, false);
+    return { action: 'new_lead' as const, opportunity_id: opportunity.id, advisor_email: opportunity.advisor_email };
   }
 
   /** Coordinador: importa filas. Un número que ya existe en ONE se ignora; los nuevos quedan sin asesor (para repartir). */
@@ -87,6 +87,10 @@ export class EducacionLeadEntryService {
       const key = phoneKey(row.phone);
       if (!key) { result.invalid.push({ row: line, reason: 'Teléfono inválido' }); continue; }
       if (!row.name?.trim()) { result.invalid.push({ row: line, reason: 'Falta el nombre' }); continue; }
+      if (!['', 'ca', 'ep', 'general'].includes(row.category?.trim().toLowerCase() ?? '')) {
+        result.invalid.push({ row: line, reason: `Programa desconocido: «${row.category!.trim()}». Usa ca, ep o general` });
+        continue;
+      }
       if (seen.has(key) || await this.findPerson(key)) { result.skipped_existing += 1; seen.add(key); continue; }
       seen.add(key);
       await this.intake.ingestCapture({

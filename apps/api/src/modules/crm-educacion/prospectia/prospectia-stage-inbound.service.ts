@@ -7,6 +7,7 @@ import { EducacionOpportunityService } from './educacion-opportunity.service';
 import { validEmail } from '../educacion-advisor';
 import { recordReply, recordTouch } from '../educacion-touch';
 import { PROSPECTIA_STAGE_ATTRIBUTE, ProspectiaClientService, prospectiaOnlyConversationIds } from './prospectia-client.service';
+import { prospectiaArrival, prospectiaContactOf } from './prospectia-ingest.service';
 
 /**
  * Prospectia → ONE: «Estados CRM» (mali_one_stage) de la conversación.
@@ -58,7 +59,7 @@ export class ProspectiaStageInboundService {
     const bound = await this.prisma.educacionOpportunity.findMany({
       where: { prospectiaConversationId: conversationId },
       select: {
-        id: true, externalId: true, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true,
+        id: true, channel: true, externalId: true, captures: prospectiaArrival, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true,
         prospectiaStageSync: { select: { opportunityId: true } },
       },
       take: 2,
@@ -69,7 +70,7 @@ export class ProspectiaStageInboundService {
     if (opp.prospectiaStageSync) return { skipped: true, reason: 'envio_pendiente' };
     // Se lee la conversación en la API: el webhook solo avisa, no se confía en su contenido.
     const conversation = await this.prospectia.getConversation(conversationId);
-    if (conversation.meta?.sender?.id !== Number(opp.externalId)) return { skipped: true, reason: 'contacto_distinto' };
+    if (conversation.meta?.sender?.id !== prospectiaContactOf(opp)) return { skipped: true, reason: 'contacto_distinto' };
     const assigneeEmail = validEmail(conversation.meta?.assignee?.email);
     const stage = await this.applyStage(opp, conversation, assigneeEmail, opts);
     return stage;

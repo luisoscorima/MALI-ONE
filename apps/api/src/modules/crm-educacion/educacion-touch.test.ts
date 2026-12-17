@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 
-type Log = { opportunityId: string; kind: string; platform: string; dayKey: string; countsTowardLimit: boolean };
+type Log = { opportunityId: string; kind: string; platform: string; dayKey: string; countsTowardLimit: boolean; createdAt: Date; externalRef: string | null };
 
 /** Transacción en memoria con lo que usan recordTouch y recordReply. */
 function fakeTx(stageSlug = 'por_contactar') {
@@ -21,11 +21,12 @@ function fakeTx(stageSlug = 'por_contactar') {
       count: async ({ where }: { where: Partial<Log> }) => logs.filter(log =>
         Object.entries(where).every(([key, value]) => log[key as keyof Log] === value)).length,
       create: async ({ data }: { data: Log }) => logs.push(data),
-      updateMany: async ({ data }: { data: Partial<Log> }) => logs.forEach(log => Object.assign(log, data)),
+      updateMany: async ({ where, data }: { where: { createdAt: { lte: Date } }; data: Partial<Log> }) =>
+        logs.filter(log => log.createdAt <= where.createdAt.lte).forEach(log => Object.assign(log, data)),
     },
   };
-  const touch = (channel: TouchChannel, at: string) =>
-    recordTouch(tx as never, { opportunityId: 'opp', channel, platform: channel === 'llamada' ? 'anura' : undefined, at: new Date(at) });
+  const touch = (channel: TouchChannel, at: string, externalRef?: string) =>
+    recordTouch(tx as never, { opportunityId: 'opp', channel, platform: channel === 'llamada' ? 'anura' : undefined, at: new Date(at), externalRef });
   return { opp, logs, tx, touch };
 }
 
@@ -69,6 +70,23 @@ describe('toques: un intento por canal y por día', () => {
     // Tras la respuesta, el mismo día vuelve a contar como toque nuevo.
     await touch('mali_whatsapp', '2026-12-04T18:00:00Z');
     assert.equal(opp.totalMessageAttempts, 1);
+  });
+
+  it('una respuesta que llega tarde solo borra los toques anteriores a ella', async () => {
+    const { opp, tx, touch } = fakeTx('evaluando');
+    await touch('mali_whatsapp', '2026-12-01T15:00:00Z');
+    await touch('llamada', '2026-12-03T15:00:00Z');
+    await recordReply(tx as never, 'opp', new Date('2026-12-02T15:00:00Z'));
+    assert.deepEqual([opp.totalMessageAttempts, opp.totalCallAttempts], [0, 1]);
+    assert.deepEqual(opp.lastInteractionAt, new Date('2026-12-03T15:00:00Z'));
+    assert.equal(opp.inactivitySide, 'lead');
+  });
+
+  it('el mismo mensaje aplicado dos veces cuenta una', async () => {
+    const { logs, touch } = fakeTx();
+    await touch('mali_whatsapp', '2026-12-01T15:00:00Z', 'wamid.1');
+    assert.equal((await touch('mali_whatsapp', '2026-12-01T15:00:00Z', 'wamid.1')).recorded, false);
+    assert.equal(logs.length, 1);
   });
 
   it('un ciclo cerrado no suma toques', async () => {

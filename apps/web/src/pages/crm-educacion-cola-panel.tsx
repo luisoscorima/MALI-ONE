@@ -519,7 +519,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     if (!ready) return;
     let cancelled = false;
     void Promise.all(tabs.filter(item => item.kpi).map(item => api.listCrmEducationQueue({
-      ...item.params, categoria: filters.category !== 'all' ? filters.category : categoria, limit: 1, advisor: owner,
+      ...item.params, categoria: filters.category !== 'all' ? filters.category : categoria, limit: 1, advisor: owner, totalsOnly: true,
     }).then(result => [item.id, result.total] as const).catch(() => null))).then(results => {
       if (!cancelled) setCounts(Object.fromEntries(results.filter(Boolean) as [string, number][]));
     });
@@ -743,6 +743,7 @@ function CycleSummary({ item, advisors }: { item: QueueItem; advisors?: Advisor[
     <span className="block truncate text-sm text-muted-foreground">{item.interest_course || 'Curso por definir'}</span>
     {item.beneficiary && <span className="block truncate text-xs">Participante: {personName(item.beneficiary)}</span>}
     {advisors && <span className="block truncate text-xs text-muted-foreground">{advisorName(advisors, item.advisor_email)}</span>}
+    {item.requires_review && <span className="block truncate text-xs font-medium text-primary">Posible duplicado: revisar</span>}
     {item.payment_incomplete && <span className="block truncate text-xs font-medium text-primary">Completar pago</span>}
     {item.next_action_type === 'observacion_caja' && <span className="block truncate text-xs text-primary">
       Observación de Caja</span>}
@@ -910,7 +911,8 @@ function AddLeadDialog({ onDone, showSource, advisors }: { showSource: boolean; 
         source: found?.person || !showSource ? undefined : form.source,
       });
       toast.success(result.action === 'touch' ? 'El lead ya existía: se registró el toque.'
-        : result.action === 'new_cycle' ? 'Se abrió otro ciclo en el mismo lead.' : 'Lead creado a tu nombre.');
+        : (result.action === 'new_cycle' ? 'Se abrió otro ciclo en el mismo lead' : 'Lead creado')
+          + (result.advisor_email ? `, a cargo de ${advisorName(advisors, result.advisor_email)}.` : '. Quedó sin asesor: Coordinación debe repartirlo.'));
       setOpen(false);
       reset();
       onDone();
@@ -924,7 +926,7 @@ function AddLeadDialog({ onDone, showSource, advisors }: { showSource: boolean; 
     <DialogContent>
       <DialogHeader>
         <DialogTitle>Añadir lead</DialogTitle>
-        <DialogDescription>Busca el teléfono. Si ya existe, muestra la ficha y puede registrar un toque; si no, se crea a tu nombre.</DialogDescription>
+        <DialogDescription>Busca el teléfono. Si ya existe, muestra la ficha y puede registrar un toque; si no, se crea uno nuevo. Queda a tu nombre si atiendes ese programa.</DialogDescription>
       </DialogHeader>
       <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void (found ? submit() : lookup()); }}>
         <div className="flex items-end gap-2">
@@ -943,7 +945,7 @@ function AddLeadDialog({ onDone, showSource, advisors }: { showSource: boolean; 
           </li>)}</ul>
             : <p className="mt-1 text-muted-foreground">Sin ciclos abiertos.</p>}
           <p className="mt-2 text-xs text-muted-foreground">Mismo curso: se registra el toque. Otro curso: se abre otro ciclo del mismo lead.</p>
-        </div> : <p role="status" className="rounded-lg border bg-muted/40 p-3 text-sm">No existe en ONE. Se creará un lead nuevo a tu nombre.</p>)}
+        </div> : <p role="status" className="rounded-lg border bg-muted/40 p-3 text-sm">No existe en ONE. Se creará un lead nuevo.</p>)}
         {found && <>
           {!found.person && <div className="grid gap-3 sm:grid-cols-2">
             <Label className="grid gap-1.5">Nombre<Input required value={form.name} onChange={event => update({ name: event.target.value })} /></Label>
@@ -1157,6 +1159,7 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
   const [showPayment, setShowPayment] = useState(false);
   const [code, setCode] = useState('');
   const [amount, setAmount] = useState('');
+  const [priceTotal, setPriceTotal] = useState('');
   const [withoutMethod, setWithoutMethod] = useState<CrmEducationPaymentMethod | ''>('');
   const [paymentNote, setPaymentNote] = useState('');
   const [provider, setProvider] = useState('all');
@@ -1267,16 +1270,17 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
       title: `${callStatuses[entry.result] || entry.result || 'Llamada'}${entry.direction ? ` · ${entry.direction === 'inbound' ? 'Entrante' : 'Saliente'}` : ''}`,
       detail: entry.notes, author: 'Anura',
     })),
-    ...(detail?.activities.some(entry => entry.system !== 'anura')
-      ? detail.activities.filter(entry => entry.system !== 'anura').map(entry => ({
-        id: entry.id, date: entry.occurred_at, kind: 'gestiones' as const,
-        title: activityLabels[entry.channel] || 'Gestión',
-        detail: entry.notes || activityResults[entry.result] || 'Actividad registrada',
-      }))
-      : (detail?.attempts ?? []).map(entry => ({
-        id: entry.id, date: entry.created_at, kind: 'gestiones' as const,
-        title: entry.kind === 'call' ? 'Intento de llamada' : 'Intento de mensajería', detail: activityLabels[entry.platform] || entry.platform,
-      }))),
+    ...(detail?.activities ?? []).filter(entry => entry.system !== 'anura').map(entry => ({
+      id: entry.id, date: entry.occurred_at, kind: 'gestiones' as const,
+      title: activityLabels[entry.channel] || 'Gestión',
+      detail: entry.notes || activityResults[entry.result] || 'Actividad registrada',
+    })),
+    // El toque de una llamada o gestión ya está en la línea con su actividad: se repite solo el automático.
+    ...(detail?.attempts ?? []).filter(entry => !detail!.activities.some(activity =>
+      Math.abs(Date.parse(activity.occurred_at) - Date.parse(entry.created_at)) < 60_000)).map(entry => ({
+      id: entry.id, date: entry.created_at, kind: 'gestiones' as const,
+      title: entry.kind === 'call' ? 'Intento de llamada' : 'Intento de mensajería', detail: activityLabels[entry.platform] || entry.platform,
+    })),
     ...(detail?.ownership ?? []).map((entry, index) => ({
       id: `owner-${index}`, date: entry.created_at, kind: 'asesor' as const,
       title: 'Cambio de asesor', detail: advisorName(advisors, entry.to_email),
@@ -1321,6 +1325,12 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                 <p>Titular {advisorName(advisors, detail.advisor_email)} · Atiende {advisorName(advisors, detail.next_action_owner_email)}</p>
                 <p className="text-muted-foreground">Titular no disponible</p>
               </div>}
+            {detail?.requires_review && <div className="my-2 flex flex-wrap items-center gap-2 text-sm">
+              <Badge variant="secondary">Posible duplicado</Badge>
+              <span className="text-muted-foreground">Sus datos coinciden con más de una persona o ciclo.</span>
+              {canAssign && <Button type="button" size="sm" variant="outline" disabled={busy}
+                onClick={() => void save(() => api.patchCrmEducationOpportunity(row.id, { reviewed: true }), 'Revisión cerrada.')}>Ya lo revisé</Button>}
+            </div>}
             <h3 className="text-xl font-semibold tracking-tight">
               <button type="button" className="text-left underline-offset-4 hover:underline" onClick={() => setContactOpen(true)}
                 title="Ver todos los ciclos del lead">{personName(cycle.person) || 'Contacto sin nombre'}</button>
@@ -1556,11 +1566,13 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
                 item: { catalog_ref: sold.catalogRef, ...(ep ? { version: sold.version, modality: sold.modality }
                   : { schedule: sold.schedule, sede: sold.sede }) },
                 amount_agreed: Number(amount),
+                price_total: Number(priceTotal) > 0 ? Number(priceTotal) : undefined,
                 transaction_code: paymentTxn || undefined,
                 ...(withoutMethod ? { without_treasury_method: withoutMethod, note: paymentNote.trim() || undefined } : {}),
               });
               setCode('');
               setAmount('');
+              setPriceTotal('');
               setWithoutMethod('');
               setPaymentNote('');
               setSelectedCode(null);
@@ -1572,6 +1584,9 @@ function CycleDetail({ live, onBack, onRelated, portfolioAdvisor, row, advisors,
               <SoldFields {...{ sold, setSold, options: catalog, ep, busy }} />
               <Label className="grid gap-1">Importe de este pago
                 <Input type="number" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} required />
+              </Label>
+              <Label className="grid gap-1">Precio total (opcional, si paga en partes)
+                <Input type="number" min={amount || '0.01'} step="0.01" value={priceTotal} onChange={event => setPriceTotal(event.target.value)} />
               </Label>
             </div>
             <label className="flex items-center gap-2 text-sm">

@@ -99,7 +99,7 @@ aviso inmediato). Tipos que aplica `applyOne`:
 | --- | --- |
 | `education.lead.arrival` | Crea o une el ciclo con su captación (`sourceChannel: 'wa_mirror'`, `externalId: area:event_key`); guarda `waCycleId`, conversación y reconoce enlaces en `first_message_text` (con curso, programa y sede del enlace); la continuidad se resuelve en ONE por persona y programa |
 | `education.cycle.insert/update` | Etapa de mali-whatsapp (`applyWaCycleStage`). El correo identifica al autor y no cambia al titular. Un ciclo abierto sin llegada en ONE (botón «Iniciar ciclo») entra como llegada de «Registro del asesor» (`applyWaCycleEvent`) |
-| `wa.message.inbound` / `wa.message.ambiguous` | Respuesta del cliente (reinicia toques) o mensaje por atribuir |
+| `wa.message.inbound` / `wa.message.ambiguous` | Respuesta del cliente: quita los toques anteriores a ella. `ambiguous` (sin cita) se aplica igual si hay un solo ciclo candidato; con varios queda pendiente |
 | `wa.message.outbound`, `wa.template.followup`, `wa.campaign.send` | Toques |
 | `meta.leadgen`, `tiktok.leadgen`, `widget.lead`, `web.lead` | Formularios; se omiten si la llegada del mismo origen ya está en la cola |
 
@@ -124,8 +124,8 @@ Actualizar primero la API de WhatsApp para que acepte ese contrato. Antes de con
 ### Anura
 
 Webhook `POST /api/crm-educacion/webhooks/anura` (Bearer `ANURA_WEBHOOK_SECRET`) e importación de CDR. Una llamada nuestra es un
-toque y pasa «Por contactar» → «Contactado». El agente («Karol-108») se empareja con el catálogo de asesores. Una llamada de alguien
-nuevo todavía no crea llegada. Contrato: [../anura-contract.md](../anura-contract.md).
+toque y pasa «Por contactar» → «Contactado». El agente («Karol-108») se empareja con el catálogo de asesores. Una entrante de alguien
+sin ciclo abierto, contestada por un asesor de Educación, crea la llegada. Contrato: [../anura-contract.md](../anura-contract.md).
 
 ### Vínculo ONE ↔ mali-whatsapp
 

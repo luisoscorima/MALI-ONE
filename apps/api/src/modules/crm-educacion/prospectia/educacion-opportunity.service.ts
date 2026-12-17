@@ -265,6 +265,8 @@ export class EducacionOpportunityService {
     observation?: string;
     /** Fecha opcional: ese día el ciclo aparece en Pendientes (sin etiqueta «Vencida»). */
     observationAt?: Date;
+    /** Coordinación ya revisó la alerta de posible duplicado. */
+    reviewed?: boolean;
   }, access: { actorEmail: string; isCoordinator: boolean; source?: 'prospectia' }) {
     const row = await this.prisma.educacionOpportunity.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Oportunidad no encontrada');
@@ -274,6 +276,10 @@ export class EducacionOpportunityService {
       throw new ForbiddenException('No tienes permiso para cambiar esta oportunidad');
     }
     const data: Prisma.EducacionOpportunityUpdateInput = {};
+    if (input.reviewed) {
+      if (!access.isCoordinator) throw new ForbiddenException('Solo Coordinación puede cerrar esta revisión');
+      data.requiresReview = false;
+    }
     const currentStage = normalizeEducacionStage(row.stageSlug);
     const stage = input.stageSlug?.trim() ? normalizeEducacionStage(input.stageSlug) : currentStage;
     if (input.close || stage !== currentStage) {
@@ -295,6 +301,20 @@ export class EducacionOpportunityService {
         closedAt: new Date(), closeReason: stage, nextActionType: null, nextActionAt: null,
         nextActionOwnerEmail: null, deadlineStartedAt: null,
       });
+      // Cerrar descarta el pago que Caja observó; queda en el historial. Solo se decide desde ONE.
+      const observed = terminal ? await this.prisma.educacionSale.findFirst({
+        where: { opportunityId: id, paymentReports: { some: { status: 'observed' } } },
+        select: { id: true, paymentReports: { where: { status: 'observed' }, select: { amount: true, reportedTxnCode: true } } },
+      }) : null;
+      if (observed) {
+        if (access.source) throw new ConflictException('El ciclo tiene un pago observado por Caja');
+        data.sales = { update: { where: { id: observed.id }, data: {
+          status: 'cancelled',
+          paymentReports: { updateMany: { where: { status: 'observed' }, data: { status: 'discarded' } } },
+        } } };
+        data.stageChangeNote = [input.note?.trim(), `Pago observado descartado: ${observed.paymentReports
+          .map(report => `${report.reportedTxnCode ?? 'sin código'} (S/ ${report.amount})`).join(', ')}`].filter(Boolean).join(' · ');
+      }
     }
     if (input.advisorEmail !== undefined && (input.advisorEmail?.trim().toLowerCase() || null) !== (row.advisorEmail?.toLowerCase() ?? null)) {
       throw new BadRequestException('Reasigna desde la cola para actualizar todo el programa');
@@ -311,7 +331,8 @@ export class EducacionOpportunityService {
       } };
       // La observación nueva reemplaza el recordatorio de la anterior; no toca otras tareas internas.
       if (input.observationAt) Object.assign(data, { nextActionType: 'observacion', nextActionAt: input.observationAt });
-      else if (row.nextActionType === 'observacion' || row.nextActionType === 'observacion_caja') {
+      else if (row.nextActionType === 'observacion' || (row.nextActionType === 'observacion_caja'
+        && !await this.prisma.educacionPaymentReport.count({ where: { opportunityId: id, status: 'observed' } }))) {
         Object.assign(data, { nextActionType: null, nextActionAt: null });
       }
     }

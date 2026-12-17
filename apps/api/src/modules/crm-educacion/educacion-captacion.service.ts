@@ -110,7 +110,7 @@ export class EducacionCaptacionService {
 
   /**
    * Leads, ventas y monto por Fuente y Campaña, de los ciclos cuya captación cae entre `from` y `to` (días de Lima, inclusive).
-   * Venta = ciclo con al menos una venta no anulada; monto = lo acordado en esas ventas.
+   * Venta = ciclo con un pago validado por Caja; monto = lo acordado en esas ventas.
    */
   async report(input: { from: string; to: string; category?: string }) {
     const day = /^\d{4}-\d{2}-\d{2}$/;
@@ -124,7 +124,7 @@ export class EducacionCaptacionService {
       from "EducacionOpportunity" o
       left join "EducacionLeadSource" ls on ls.slug = o."captureSourceSlug"
       -- Las ventas antiguas solo guardan el ciclo de mali-whatsapp.
-      left join "EducacionSale" s on s.status <> 'cancelled'
+      left join "EducacionSale" s on s.status = 'won'
         and (s."opportunityId" = o.id or (s."opportunityId" is null and s."waCycleId" = o."waCycleId"))
       where o."captureAt" >= ${from} and o."captureAt" < ${to} ${category}
       group by 1, 2, 3

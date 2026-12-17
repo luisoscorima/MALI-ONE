@@ -26,8 +26,8 @@ export class EducacionLiveService implements OnModuleInit, OnModuleDestroy {
   }
 
   onChange(source: string) {
-    // Un ciclo de WA cambió: la copia en memoria de su cola ya no sirve.
-    if (source === 'wa') this.waQueue.invalidate();
+    // Evento de canal: refrescar no leídos; el snapshot pesado solo se invalida si algo lo pide.
+    if (source === 'wa') this.waQueue.invalidateUnread();
     this.changes.next(source);
   }
 }

@@ -131,6 +131,7 @@ aparece allí cuando la persona escribe.
 - Persona con un ciclo **abierto** de la misma línea (y el mismo curso, si viene): la llegada se une a ese ciclo.
 - Otro curso u otro participante a la vez: otro ciclo del mismo lead, con el mismo asesor.
 - Ciclo **cerrado** y la persona vuelve: ciclo nuevo, con la llegada y la Fuente de ese momento. Vale también para Prospectia.
+- Un contacto de Prospectia con un ciclo abierto del mismo programa por otro canal se une a ese ciclo.
 - En Prospectia, si cambia el curso con el ciclo abierto, es el mismo ciclo: se actualiza el curso y queda registrado.
 - Una consulta sobre una compra existente (voucher, comprobante, matrícula) es postventa: no abre ciclo.
 - El tiempo solo no crea un ciclo vacío.
@@ -204,7 +205,7 @@ nuevo, origen y motivo.
 
 1. **Promesa de compra.** El asesor registra el acuerdo, el curso y la fecha.
 2. **Reportar pago.** Un solo flujo en la ficha (con o sin WhatsApp): el asesor busca la operación en Tesorería o marca
-   «No encuentro…» con medio + N°. Indica el importe acordado. Si el pago no pasará por Tesorería (efectivo, crédito, otro),
+   «No encuentro…» con medio + N°. Indica el importe de este pago y, si paga en partes, el precio total. Si el pago no pasará por Tesorería (efectivo, crédito, otro),
    lo reporta «sin operación» con el medio; una transferencia siempre lleva su número. Exige los datos del participante:
    nombre, apellido, documento, celular y correo (los dos últimos pueden ser del contacto). El ciclo pasa a
    **Pago reportado** y entra en la lista de Caja. No cambia el precio, el dueño ni declara el saldo pagado.
@@ -216,6 +217,8 @@ nuevo, origen y motivo.
    «parcial» o «pagado» según el saldo. Los pagos siguientes (cuotas) se reportan sobre el mismo ciclo ganado y solo actualizan
    el saldo.
 5. **Observación de Caja.** Si algo no cuadra, Caja observa el pago: vuelve al asesor en «Pago reportado» con la nota visible.
+   Mientras esté observado, el ciclo no se cierra solo. Si el asesor lo cierra, el pago queda «Descartado».
+   Caja también puede **anular una validación** con motivo: el pago vuelve a «Por boletear» y, si era el único, el ciclo se reabre.
 6. **Depósito para varias matrículas.** El asesor registra una vez la operación y reparte el importe; la suma no puede superar lo
    recibido. Sin instrucción de reparto, el depósito queda «pendiente de distribución» y no asegura vacante ni cierra ciclos.
 

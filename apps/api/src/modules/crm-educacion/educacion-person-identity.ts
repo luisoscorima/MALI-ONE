@@ -129,6 +129,9 @@ export async function resolvePersonBySignals(
   signals: PersonSignals,
   context: { channel: string; externalId: string; notSameAs?: string },
 ): Promise<{ personId: string; ambiguous: boolean; created: boolean }> {
+  // Dos llegadas a la vez de la misma persona: la segunda espera y encuentra la ficha de la primera.
+  const key = phoneKey(signals.phone) ?? signals.email?.trim().toLowerCase();
+  if (key) await db.$executeRaw`SELECT pg_advisory_xact_lock(20261217::integer, hashtext(${key}))`;
   const match = await matchPersonBySignals(db, signals);
   const sharedPhone = Boolean(context.notSameAs) && match.matchedBy === 'telefono' && match.personId === context.notSameAs;
   if (match.ambiguous || sharedPhone) {

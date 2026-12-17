@@ -172,7 +172,8 @@ export class EducacionWaStageSyncService {
         if (!cycle.closedAt) {
           const assignee = (cycle.nextActionOwnerEmail || cycle.advisorEmail || '').trim().toLowerCase() || null;
           const result = await this.wa.setEducationCycleAssignee(cycle.waCycleId, assignee);
-          if (!result.changed && result.reason !== 'sin_cambio') {
+          // Una venta anulada por Caja se reabre solo en ONE: mali-whatsapp no reabre ciclos.
+          if (!result.changed && !['sin_cambio', 'ciclo_cerrado'].includes(result.reason ?? '')) {
             throw new Error(`Asignación WA pendiente: ${result.reason ?? 'respuesta inválida'}`);
           }
         }

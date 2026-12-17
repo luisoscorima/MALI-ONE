@@ -39,6 +39,14 @@ type TreasuryHit = {
 const sum = (rows: Array<{ amountApplied: Prisma.Decimal | number }>) =>
   rows.reduce((total, row) => total + Number(row.amountApplied), 0);
 
+/** Dos personas guardando lo mismo a la vez: se pide reintentar en lugar de un error interno. */
+function raceToConflict(error: unknown): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2002'].includes(error.code)) {
+    throw new ConflictException('Otra persona guardó este pago a la vez. Actualiza y revisa antes de reintentar.');
+  }
+  throw error;
+}
+
 /** Lo vendido: programa (Extensión Profesional) o curso del catálogo. */
 export type SoldItem = {
   catalogRef: string;
@@ -71,7 +79,10 @@ export class EducacionPaymentFlowService {
    */
   async reportPayment(input: {
     opportunityId: string;
+    /** Importe de este pago. */
     amountAgreed: number;
+    /** Precio total acordado, si se paga en partes. Sin él, el precio es la suma de los pagos. */
+    priceTotal?: number;
     transactionCode?: string | null;
     withoutTreasury?: { method: PaymentMethodWithoutTreasury; note?: string | null };
     itemLabel?: string;
@@ -84,7 +95,10 @@ export class EducacionPaymentFlowService {
     participantId?: string;
     source?: 'mali_one' | 'mali_whatsapp';
   }, transaction?: Prisma.TransactionClient) {
-    if (!(Number(input.amountAgreed) > 0)) throw new BadRequestException('Indica el importe acordado');
+    if (!(Number(input.amountAgreed) > 0)) throw new BadRequestException('Indica el importe del pago');
+    if (input.priceTotal != null && Number(input.priceTotal) < Number(input.amountAgreed)) {
+      throw new BadRequestException('El precio total no puede ser menor que este pago');
+    }
     const code = String(input.transactionCode ?? '').trim() || null;
     const without = input.withoutTreasury;
     if (without && !PAYMENT_METHODS_WITHOUT_TREASURY[without.method]) throw new BadRequestException('Medio de pago inválido');
@@ -131,6 +145,21 @@ export class EducacionPaymentFlowService {
       : image && image.toString('ascii', 0, 4) === 'RIFF' && image.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : null;
     if (image && (!mime || image.length > 8 * 1024 * 1024)) throw new BadRequestException('Imagen inválida o mayor a 8 MB');
     const save = async (tx: Prisma.TransactionClient) => {
+      // Dos reportes a la vez del mismo ciclo o de la misma operación: el segundo espera y ve el primero.
+      for (const key of [`operacion:${code.toLowerCase()}`, `pago:${opp.id}`]) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261219::integer, hashtext(${key}))`;
+      }
+      // shortcut: con menos de 6 caracteres (vouchers) el número se repite entre personas y no prueba nada.
+      const taken = code.length < 6 ? null : await tx.educacionPaymentReport.findFirst({
+        where: {
+          reportedTxnCode: { equals: code, mode: 'insensitive' }, reportedMethod: without?.method ?? null,
+          status: { in: ['pending', 'confirmed'] }, opportunityId: { not: opp.id },
+          sale: { opportunity: { personId: { not: opp.personId }, ...(opp.person.familyId
+            ? { person: { OR: [{ familyId: null }, { familyId: { not: opp.person.familyId } }] } } : {}) } },
+        },
+        select: { id: true },
+      });
+      if (taken) throw new ConflictException('Esta operación ya fue reportada para otra persona. Revisa el número o consulta a Caja.');
       await tx.$queryRaw`SELECT id FROM "EducacionSale" WHERE "opportunityId" = ${opp.id} FOR UPDATE`;
       const original = input.correctedFromId ? await tx.educacionPaymentReport.findFirst({
         where: { id: input.correctedFromId, opportunityId: opp.id, status: 'observed' }, include: { proof: true },
@@ -165,10 +194,12 @@ export class EducacionPaymentFlowService {
       const applied = existing ? sum(existing.applications) : 0;
       const outstanding = existing?.paymentReports.reduce((n, r) => n + Number(r.amount), 0) ?? 0;
       // Precio de la venta = lo ya cubierto + reportes pendientes + este (no reemplaza reportes previos).
-      const agreed = new Prisma.Decimal(Math.max(
-        existing ? Number(existing.amountAgreed) - Number(original?.amount ?? 0) : 0,
-        applied + outstanding + Number(amount),
-      ));
+      const before = existing ? Number(existing.amountAgreed) : 0;
+      // Si el precio era solo la suma de los pagos, se recalcula (el corregido sale de ella); si se acordó uno mayor, se conserva.
+      const kept = before > applied + outstanding + Number(original?.amount ?? 0) + 0.009 ? before : 0;
+      // Con pagos ya validados por Caja el precio acordado no baja.
+      const price = input.priceTotal && applied <= 0.009 ? input.priceTotal : Math.max(kept, input.priceTotal ?? 0);
+      const agreed = new Prisma.Decimal(Math.max(price, applied + outstanding + Number(amount)));
       if (Number(agreed) < applied - 0.009) {
         throw new BadRequestException(`El importe acordado no puede ser menor a lo ya validado por Caja (S/ ${applied.toFixed(2)})`);
       }
@@ -277,14 +308,14 @@ export class EducacionPaymentFlowService {
           throw new BadRequestException('El importe debe cubrir el saldo acordado de ' + student.name);
         }
         const result = await this.reportPayment({ actorEmail, opportunityId: opp.id, participantId: share.participantId,
-          transactionCode: code, amountAgreed: sale ? Number(sale.amountAgreed) : share.amount }, tx);
+          transactionCode: code, amountAgreed: share.amount }, tx);
         allocations.push({ saleId: result.sale_id, amount: share.amount });
       }
       return tx.educacionPaymentPool.create({ data: {
         transactionCode: code, status: 'family', amountTotal: input.total, reportedByEmail: actorEmail,
         allocations: { create: allocations },
       }, select: { id: true } });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(raceToConflict);
   }
 
   private async markReported(
@@ -586,6 +617,7 @@ export class EducacionPaymentFlowService {
         const reportAmount = Number(report.amount);
         return [{
           report_id: report.id,
+          application_id: report.applicationId,
           report_status: report.status,
           receipt_number: sale.applications.find(a => a.id === report.applicationId)?.receiptNumber ?? null,
           opportunity_id: row.id,
@@ -863,6 +895,13 @@ export class EducacionPaymentFlowService {
         await tx.educacionPaymentAllocation.update({ where: { id: share.id },
           data: { confirmedByCaja: true, confirmedAt: new Date(), confirmedByEmail: input.actorEmail } });
       }
+      if (treasury && reportCode && !treasury.codes.some(code => code?.trim().toLowerCase() === reportCode.trim().toLowerCase())) {
+        throw new BadRequestException(`La operación elegida no es la reportada (${reportCode}). Obsérvalo para que el asesor la corrija`);
+      }
+      // Un comprobante puede cubrir varias matrículas del mismo depósito; fuera de eso no se repite.
+      if (await tx.educacionPaymentApplication.findFirst({
+        where: { receiptNumber, reversedAt: null, NOT: { provider: input.provider, providerPaymentId } }, select: { id: true },
+      })) throw new ConflictException(`El comprobante ${receiptNumber} ya está registrado en otro pago`);
       if (!withTreasury && !reportMethod) {
         throw new BadRequestException('Este pago se reportó con código: elige su operación de Treasury u obsérvalo');
       }
@@ -1036,7 +1075,7 @@ export class EducacionPaymentFlowService {
           inactivitySide: 'team',
           nextActionType: 'observacion_caja',
           nextActionAt: new Date(),
-          nextActionOwnerEmail: opp.advisorEmail,
+          nextActionOwnerEmail: opp.nextActionOwnerEmail ?? opp.advisorEmail,
         },
       });
       await tx.educacionCrmActivity.create({
@@ -1084,6 +1123,8 @@ export class EducacionPaymentFlowService {
     currency: string;
     status: string;
     transactionCode: string;
+    /** Códigos con los que se puede reportar (los mismos que busca lookupExact). */
+    codes: Array<string | null>;
     transactedAt: Date | null;
   } | null> {
     if (provider === 'niubiz') {
@@ -1096,6 +1137,7 @@ export class EducacionPaymentFlowService {
         currency: String(row.currency),
         status: row.status,
         transactionCode: row.transactionCode,
+        codes: [row.transactionCode],
         transactedAt: row.transactedAt,
       };
     }
@@ -1109,6 +1151,7 @@ export class EducacionPaymentFlowService {
         currency: String(row.currency),
         status: row.status,
         transactionCode: row.cip,
+        codes: [row.cip],
         transactedAt: row.paidAt ?? row.purchasedAt,
       };
     }
@@ -1121,6 +1164,7 @@ export class EducacionPaymentFlowService {
       currency: String(row.currency || 'PEN'),
       status: row.status,
       transactionCode: row.externalReference || row.paymentId,
+      codes: [row.externalReference, row.paymentId],
       transactedAt: row.createdAtMp,
     };
   }

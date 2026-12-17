@@ -149,4 +149,21 @@ describe('assignByWaCycleId · puente chat WA', () => {
       /no encontrado/i,
     );
   });
+
+  it('puente: permite claim aunque no pase advisorsForCategory (otro programa / rol)', async () => {
+    const { service, ownershipCreates } = makeService(
+      { id: 'opp-ca', advisorEmail: null, closedAt: null, category: 'ca', waCycleId: 11 },
+      [],
+      // En directorio, pero solo EP → la cola estricta lo rechazaría.
+      [{ email: 'yo@mali.pe', role: 'asesor_comercial', programs: ['ep'] }],
+    );
+    const row = await service.assignByWaCycleId({
+      waCycleId: 11,
+      advisorEmail: 'yo@mali.pe',
+      actorEmail: 'yo@mali.pe',
+      claimOnly: true,
+    });
+    assert.equal((row as { advisorEmail?: string }).advisorEmail, 'yo@mali.pe');
+    assert.equal(ownershipCreates.length, 1);
+  });
 });

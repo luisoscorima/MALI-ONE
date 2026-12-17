@@ -1,4 +1,5 @@
-import { initialAdvisor } from '../educacion-advisor';
+import { initialAdvisor, lockProgram } from '../educacion-advisor';
+import { matchOpenCycle } from '../educacion-intake.service';
 import { EducacionWaQueueService } from '../educacion-wa-queue.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -29,6 +30,22 @@ const MAX_PAGES_PER_RUN = 20;
 /** Primera pasada incremental sin marca previa: 14 días hacia atrás. */
 const FIRST_PASS_MS = 14 * 24 * 60 * 60_000;
 const WATERMARK_MARGIN_MS = 10 * 60_000;
+
+/** Fallos seguidos que ya no son de un contacto, sino de la API o de la base. */
+const MAX_CONSECUTIVE_FAILURES = 5;
+
+/** Ciclos de un contacto de Prospectia: el que abrió y los de otro canal a los que se unió (llegada «contacto:ciclo»). */
+const contactCyclesWhere = (externalId: string): Prisma.EducacionOpportunityWhereInput => ({ OR: [
+  { channel: CHANNEL, externalId },
+  { captures: { some: { sourceChannel: CHANNEL, externalId: { startsWith: `${externalId}:` } } } },
+] });
+
+/** Contacto de Prospectia del ciclo; si el ciclo nació en otro canal, el de la llegada que se unió. */
+export const prospectiaContactOf = (cycle: { channel: string; externalId: string; captures: Array<{ externalId: string }> }) =>
+  Number(cycle.channel === CHANNEL ? cycle.externalId : cycle.captures[0]?.externalId.split(':')[0]);
+export const prospectiaArrival = {
+  where: { sourceChannel: CHANNEL }, orderBy: { createdAt: 'asc' as const }, take: 1, select: { externalId: true },
+};
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -138,6 +155,9 @@ export class ProspectiaIngestService {
       let pagesDone = 0;
       let lastSeen: string | null = cursor.lastSeenExternalId;
       let passDone = false;
+      let consecutive = 0;
+      let retryFrom: number | null = null;
+      const failures: string[] = [];
 
       while (pagesDone < opts.maxPages) {
         const listed = await this.prospectia.listContactsPage(page, incremental ? '-last_activity_at' : undefined);
@@ -148,10 +168,22 @@ export class ProspectiaIngestService {
             passDone = true;
             break;
           }
-          const result = await this.upsertFromProspectiaContact(contact);
-          if (result === 'created') created += 1;
-          else if (result === 'updated') updated += 1;
-          else skipped += 1;
+          try {
+            const result = await this.upsertFromProspectiaContact(contact);
+            if (result === 'created') created += 1;
+            else if (result === 'updated') updated += 1;
+            else skipped += 1;
+            consecutive = 0;
+          } catch (error) {
+            // Un contacto con un dato roto no detiene a los demás.
+            consecutive += 1;
+            if (consecutive >= MAX_CONSECUTIVE_FAILURES) throw error;
+            const message = error instanceof Error ? error.message : String(error);
+            this.logger.warn(`Prospectia contacto ${contact.id}: ${message}`);
+            failures.push(`${contact.id}: ${message.slice(0, 120)}`);
+            const seen = (contact.last_activity_at ?? contact.created_at ?? 0) * 1000;
+            retryFrom = Math.min(retryFrom ?? seen, seen);
+          }
           if (contact.id) lastSeen = String(contact.id);
           await sleep(PAGE_DELAY_MS);
         }
@@ -177,9 +209,12 @@ export class ProspectiaIngestService {
         page = nextPage;
       }
       if (incremental && passDone) {
+        // Lo que falló se vuelve a leer en las pasadas siguientes, hasta 24 h después de su última actividad.
+        const next = retryFrom === null ? passStart.getTime()
+          : Math.min(passStart.getTime(), Math.max(retryFrom, passStart.getTime() - 24 * 60 * 60_000));
         await this.prisma.educacionProspectiaCursor.update({
           where: { id: CURSOR_ID },
-          data: { watermarkAt: passStart, passStartedAt: null, lastPage: 1 },
+          data: { watermarkAt: new Date(next), passStartedAt: null, lastPage: 1 },
         });
       }
 
@@ -188,7 +223,7 @@ export class ProspectiaIngestService {
         data: {
           lastRunStatus: 'ok',
           lastRunAt: new Date(),
-          lastError: null,
+          lastError: failures.length ? `${failures.length} contacto(s) sin guardar. ${failures.join(' · ')}`.slice(0, 500) : null,
           lastRunCreated: created,
           lastRunUpdated: updated,
           lastRunSkipped: skipped,
@@ -275,7 +310,7 @@ export class ProspectiaIngestService {
     } as unknown as Prisma.InputJsonValue;
 
     const latest = await this.prisma.educacionOpportunity.findFirst({
-      where: { channel: CHANNEL, externalId },
+      where: contactCyclesWhere(externalId),
       orderBy: { createdAt: 'desc' },
       include: { person: true },
     });
@@ -305,14 +340,19 @@ export class ProspectiaIngestService {
     };
 
     if (existing) {
-      const course = courseChange(existing, enrichment.interestCourse);
+      const native = existing.channel === CHANNEL;
+      const course = native ? courseChange(existing, enrichment.interestCourse) : {};
       await rememberSignals(this.prisma, existing.personId, {
         phone, email, name, lastName, waUserId, prospectiaContactId: externalId,
       });
       await this.prisma.$transaction([
         this.prisma.educacionOpportunity.update({
           where: { id: existing.id },
-          data: { ...channelData, ...course, ...(hasProspectiaChat ? { cameWithInbound: true } : {}) },
+          // El ciclo de otro canal conserva los datos de su propia llegada.
+          data: {
+            ...(native ? channelData : { prospectiaStatus: enrichment.prospectiaStatus, leadScore: enrichment.leadScore }),
+            ...course, ...(hasProspectiaChat ? { cameWithInbound: true } : {}),
+          },
         }),
         this.prisma.educacionOpportunity.updateMany({
           where: { id: existing.id, OR: [{ lastInteractionAt: null }, { lastInteractionAt: { lt: lastInteractionAt } }] },
@@ -326,21 +366,48 @@ export class ProspectiaIngestService {
       return 'updated';
     }
 
-    const person = latest ? { personId: latest.personId } : await resolvePersonBySignals(this.prisma, {
-      phone, email, name, lastName, waUserId, prospectiaContactId: externalId,
-    }, { channel: CHANNEL, externalId });
-    // La conversación pasa al ciclo nuevo: la etapa se sincroniza con un solo ciclo por conversación.
-    if (latest && linkedConversation && latest.prospectiaConversationId === linkedConversation) {
-      await this.prisma.educacionOpportunity.update({ where: { id: latest.id }, data: { prospectiaConversationId: null } });
-    }
     const link = linkedConversation ? await this.oneLink(linkedConversation, returned ? latest?.closedAt : null) : null;
     const directory = await this.waQueue?.advisorDirectory().catch(() => []) ?? [];
-    const created = await this.prisma.$transaction(async tx => {
-      const advisorEmail = await initialAdvisor(tx, person.personId, enrichment.category, directory);
-      return tx.educacionOpportunity.create({
+    const saved = await this.prisma.$transaction(async tx => {
+      const personId = latest?.personId ?? (await resolvePersonBySignals(tx, {
+        phone, email, name, lastName, waUserId, prospectiaContactId: externalId,
+      }, { channel: CHANNEL, externalId })).personId;
+      // La conversación pasa al ciclo nuevo: la etapa se sincroniza con un solo ciclo por conversación.
+      if (latest && linkedConversation && latest.prospectiaConversationId === linkedConversation) {
+        await tx.educacionOpportunity.update({ where: { id: latest.id }, data: { prospectiaConversationId: null } });
+      }
+      await lockProgram(tx, personId, enrichment.category);
+      const course = enrichment.interestCourse ?? link?.curso ?? null;
+      const open = matchOpenCycle(await tx.educacionOpportunity.findMany({
+        where: { personId, category: enrichment.category, closedAt: null }, orderBy: { createdAt: 'desc' },
+      }), course);
+      if (open) {
+        // Ya tiene un ciclo abierto por otro canal: es otra llegada de ese ciclo.
+        await tx.educacionCapture.upsert({
+          where: { sourceChannel_externalId: { sourceChannel: CHANNEL, externalId: `${externalId}:${open.id}` } },
+          create: {
+            sourceChannel: CHANNEL, externalId: `${externalId}:${open.id}`, personId, opportunityId: open.id,
+            sourceLabel: channelData.sourceLabel, payload,
+          },
+          update: {},
+        });
+        await tx.educacionOpportunity.update({ where: { id: open.id }, data: {
+          prospectiaStatus: enrichment.prospectiaStatus, leadScore: enrichment.leadScore,
+          prospectiaConversationId: open.prospectiaConversationId ?? linkedConversation,
+          interestCourse: open.interestCourse?.trim() || course,
+          ...(hasProspectiaChat ? { cameWithInbound: true } : {}),
+          ...(!open.lastInteractionAt || open.lastInteractionAt < lastInteractionAt ? { lastInteractionAt } : {}),
+        } });
+        return { id: open.id, result: 'updated' as const };
+      }
+      const advisorEmail = await initialAdvisor(tx, personId, enrichment.category, directory);
+      const now = new Date();
+      const created = await tx.educacionOpportunity.create({
         data: {
           advisorEmail, nextActionOwnerEmail: advisorEmail,
-          personId: person.personId,
+          ...(enrichment.stageSlug === 'por_contactar'
+            ? { nextActionType: 'primer_contacto', nextActionAt: now, deadlineStartedAt: now, inactivitySide: 'team' } : {}),
+          personId,
           channel: CHANNEL,
           externalId,
           ...channelData,
@@ -353,9 +420,10 @@ export class ProspectiaIngestService {
           lastInteractionAt,
         },
       });
+      return { id: created.id, result: 'created' as const };
     });
-    await this.captacion?.fillOne(created.id).catch(error => this.logger.warn(`Captación: ${error}`));
-    return 'created';
+    await this.captacion?.fillOne(saved.id).catch(error => this.logger.warn(`Captación: ${error}`));
+    return saved.result;
   }
 
   /** Enlace de ONE con el que la persona escribió a Prospectia (primer mensaje del ciclo). Sin API o sin enlace: null. */
@@ -411,7 +479,7 @@ export class ProspectiaIngestService {
       category: input.category ?? 'general',
     });
     const opportunity = await this.prisma.educacionOpportunity.findFirst({
-      where: { channel: CHANNEL, externalId: String(result.contact.id) },
+      where: contactCyclesWhere(String(result.contact.id)),
       orderBy: { createdAt: 'desc' },
       include: { person: true },
     });

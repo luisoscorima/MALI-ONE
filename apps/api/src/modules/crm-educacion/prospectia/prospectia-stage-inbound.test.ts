@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { BadRequestException } from '@nestjs/common';
 import { ProspectiaStageInboundService } from './prospectia-stage-inbound.service';
 
-type Opp = { id: string; externalId: string; stageSlug: string; closedAt: Date | null; closeReason: string | null;
+type Opp = { id: string; channel: string; captures: Array<{ externalId: string }>; externalId: string; stageSlug: string; closedAt: Date | null; closeReason: string | null;
   prospectiaStageSync: { opportunityId: string } | null; advisorEmail?: string | null };
 
 function setup(opps: Opp[], label: string | undefined, patch: () => Promise<unknown> = async () => null) {
@@ -26,7 +26,7 @@ function setup(opps: Opp[], label: string | undefined, patch: () => Promise<unkn
 }
 
 const opp = (over: Partial<Opp> = {}): Opp => ({
-  id: 'opp-1', externalId: '99', stageSlug: 'contactado', closedAt: null, closeReason: null, prospectiaStageSync: null, ...over,
+  id: 'opp-1', channel: 'prospectia', captures: [], externalId: '99', stageSlug: 'contactado', closedAt: null, closeReason: null, prospectiaStageSync: null, ...over,
 });
 
 describe('etapa Prospectia → ONE', () => {
@@ -34,6 +34,14 @@ describe('etapa Prospectia → ONE', () => {
     const { service, patches } = setup([opp()], 'Interesado');
     assert.deepEqual(await service.applyConversation(5), { applied: true, stage: 'interesado' });
     assert.deepEqual(patches, [['opp-1', { stageSlug: 'interesado' }, { actorEmail: 'asesor@mali.pe', isCoordinator: true, source: 'prospectia' }]]);
+  });
+
+  it('ciclo nacido en la web y unido a un contacto de Prospectia: vale el contacto de esa llegada', async () => {
+    const web = { channel: 'widget', externalId: 'widget:abc' };
+    const joined = setup([opp({ ...web, captures: [{ externalId: '99:opp-1' }] })], 'Interesado');
+    assert.equal((await joined.service.applyConversation(5)).applied, true);
+    const other = setup([opp({ ...web, captures: [{ externalId: '12:opp-1' }] })], 'Interesado');
+    assert.equal((await other.service.applyConversation(5)).reason, 'contacto_distinto');
   });
 
   it('un cambio de asesor en Prospectia no transfiere la oportunidad', async () => {

@@ -73,6 +73,10 @@ export async function recordTouch(tx: Tx, input: {
       throw new ForbiddenException('Solo el titular o su cobertura vigente puede registrar este toque.');
     }
   }
+  // La api y el worker pueden aplicar el mismo mensaje o llamada a la vez.
+  if (input.externalRef && await tx.educacionAttemptLog.count({
+    where: { opportunityId: opp.id, externalRef: input.externalRef },
+  })) return { recorded: false as const, reason: 'duplicado' };
   const kind = input.channel === 'llamada' ? 'call' : 'messaging';
   const platform = kind === 'call' ? input.platform ?? 'manual' : input.channel;
   // countsTowardLimit = cuenta en la racha actual; una respuesta del cliente lo apaga (recordReply).
@@ -82,7 +86,7 @@ export async function recordTouch(tx: Tx, input: {
   const counts = already === 0;
   await tx.educacionAttemptLog.create({
     data: {
-      id: randomUUID(), opportunityId: opp.id, kind, platform, dayKey, countsTowardLimit: counts,
+      id: randomUUID(), createdAt: at, opportunityId: opp.id, kind, platform, dayKey, countsTowardLimit: counts,
       actorEmail: input.actorEmail ?? null, externalRef: input.externalRef ?? null, notes: input.notes ?? null,
     },
   });
@@ -109,20 +113,26 @@ export async function recordTouch(tx: Tx, input: {
   return { recorded: true as const, counted: counts, total_attempts: total, contacted: firstContact };
 }
 
-/** El cliente respondió: reinicia los toques. No cambia la etapa (pasar a Evaluando es manual). */
+/** El cliente respondió en `at`: reinicia los toques hasta ese momento. No cambia la etapa (pasar a Evaluando es manual). */
 export async function recordReply(tx: Tx, opportunityId: string, at = new Date()) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261211::integer, hashtext(${opportunityId}))`;
   const opp = await tx.educacionOpportunity.findUnique({
-    where: { id: opportunityId }, select: { id: true, closedAt: true, lastInteractionAt: true },
+    where: { id: opportunityId }, select: { id: true, closedAt: true, lastInteractionAt: true, eighthAttemptAt: true },
   });
   if (!opp || opp.closedAt) return { reset: false };
-  await tx.educacionAttemptLog.updateMany({ where: { opportunityId, countsTowardLimit: true }, data: { countsTowardLimit: false } });
+  await tx.educacionAttemptLog.updateMany({
+    where: { opportunityId, countsTowardLimit: true, createdAt: { lte: at } }, data: { countsTowardLimit: false },
+  });
+  // Una respuesta que llega tarde no borra los toques posteriores a ella.
+  // shortcut: un segundo toque del mismo canal y día, posterior a la respuesta, no vuelve a contar (cuenta de menos).
+  const later = (kind: string) => tx.educacionAttemptLog.count({ where: { opportunityId, countsTowardLimit: true, kind } });
+  const [totalCallAttempts, totalMessageAttempts] = [await later('call'), await later('messaging')];
   await tx.educacionOpportunity.update({
     where: { id: opportunityId },
     data: {
-      totalCallAttempts: 0, totalMessageAttempts: 0, callAttemptsOnDay: 0, messageAttemptsOnDay: 0, eighthAttemptAt: null,
-      inactivitySide: 'team',
-      ...(!opp.lastInteractionAt || opp.lastInteractionAt < at ? { lastInteractionAt: at } : {}),
+      totalCallAttempts, totalMessageAttempts, callAttemptsOnDay: 0, messageAttemptsOnDay: 0,
+      eighthAttemptAt: totalCallAttempts + totalMessageAttempts >= MAX_TOUCHES ? opp.eighthAttemptAt : null,
+      ...(!opp.lastInteractionAt || opp.lastInteractionAt <= at ? { lastInteractionAt: at, inactivitySide: 'team' } : {}),
     },
   });
   return { reset: true };

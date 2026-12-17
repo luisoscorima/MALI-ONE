@@ -1,4 +1,4 @@
-import { initialAdvisor } from './educacion-advisor';
+import { initialAdvisor, lockProgram } from './educacion-advisor';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import {
   BadRequestException,
@@ -50,6 +50,21 @@ export type IntakeCaptureInput = {
   waUsername?: string;
   prospectiaContactId?: string;
 };
+
+/** «Pintura», «PINTURA » y «pintúra» son el mismo curso. */
+const foldCourse = (value?: string | null) =>
+  (value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+/**
+ * Ciclo abierto al que se une una llegada de la misma persona y línea: el del mismo curso o, si alguno de los dos
+ * no tiene curso, el que falta definir. Otro curso = otro ciclo (null).
+ */
+export function matchOpenCycle<T extends { interestCourse: string | null }>(open: T[], course?: string | null): T | null {
+  const wanted = foldCourse(course);
+  if (!wanted) return open[0] ?? null;
+  return open.find(cycle => foldCourse(cycle.interestCourse) === wanted)
+    ?? open.find(cycle => !foldCourse(cycle.interestCourse)) ?? null;
+}
 
 @Injectable()
 export class EducacionIntakeService {
@@ -171,15 +186,13 @@ export class EducacionIntakeService {
       const category = input.category ?? 'general';
       const redirected = waArrival && input.payload?.channel === 'mali_one_link'
         && input.sourceLabel?.toLowerCase() === 'redireccionamiento';
+      await lockProgram(tx, person.id, category);
       let openSameDecision = !input.forceNewCycle
-        ? await tx.educacionOpportunity.findFirst({
+        ? matchOpenCycle(await tx.educacionOpportunity.findMany({
             where: {
               personId: person.id,
               closedAt: null,
               category,
-              ...(input.interestCourse && !redirected
-                ? { interestCourse: input.interestCourse.trim() }
-                : {}),
               // Otro participante para el mismo curso = otro ciclo del mismo lead.
               ...(beneficiaryPersonId
                 ? { OR: [{ beneficiaryPersonId }, { beneficiaryPersonId: null }] }
@@ -187,7 +200,7 @@ export class EducacionIntakeService {
             },
             orderBy: { createdAt: 'desc' },
             include: { person: true, beneficiary: true },
-          })
+          }), redirected ? null : input.interestCourse)
         : null;
 
       // Un cambio de número puede llegar por otra línea. Solo unir sin categoría
@@ -214,7 +227,7 @@ export class EducacionIntakeService {
             ...(waArrival && input.waCycleId && !openSameDecision.waCycleId
               ? { waCycleId: input.waCycleId, waContactId: input.waContactId ?? openSameDecision.waContactId }
               : {}),
-            interestCourse: input.interestCourse?.trim() || openSameDecision.interestCourse,
+            interestCourse: openSameDecision.interestCourse?.trim() || input.interestCourse?.trim() || null,
             interestSede: input.interestSede?.trim() || openSameDecision.interestSede,
             interestOptions: options as Prisma.InputJsonValue,
             beneficiaryPersonId: beneficiaryPersonId ?? openSameDecision.beneficiaryPersonId,
@@ -402,7 +415,7 @@ export class EducacionIntakeService {
       const c = courseVal?.trim() || undefined;
       const s = sedeVal?.trim() || undefined;
       if (!c && !s) return;
-      const exists = list.some((item) => item.course === c && item.sede === s);
+      const exists = list.some((item) => foldCourse(item.course) === foldCourse(c) && item.sede === s);
       if (!exists) list.push({ course: c, sede: s });
     };
     push(course, sede);

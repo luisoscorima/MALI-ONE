@@ -2,6 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { WhatsappCrmClientService, type WaEducationQueueCycle } from '../crm/whatsapp-crm-client.service';
 
 type Snapshot = { rows: WaEducationQueueCycle[]; status: 'ok' | 'stale' | 'unavailable' };
+type UnreadSnapshot = {
+  rows: Array<{ id: number; contact_id: number }>;
+  status: 'ok' | 'stale' | 'unavailable';
+};
 
 @Injectable()
 export class EducacionWaQueueService {
@@ -10,6 +14,10 @@ export class EducacionWaQueueService {
   private expiresAt = 0;
   private retryAt = 0;
   private loading?: Promise<Snapshot>;
+  private lastUnread: Array<{ id: number; contact_id: number }> | undefined;
+  private unreadExpiresAt = 0;
+  private unreadRetryAt = 0;
+  private unreadLoading?: Promise<UnreadSnapshot>;
 
   constructor(private readonly client: WhatsappCrmClientService) {}
 
@@ -40,6 +48,13 @@ export class EducacionWaQueueService {
   invalidate() {
     this.expiresAt = 0;
     this.retryAt = 0;
+    this.invalidateUnread();
+  }
+
+  /** Solo no leídos: invalidar en cada evento de canal sin tirar el snapshot pesado. */
+  invalidateUnread() {
+    this.unreadExpiresAt = 0;
+    this.unreadRetryAt = 0;
   }
 
   read(): Promise<Snapshot> {
@@ -49,8 +64,26 @@ export class EducacionWaQueueService {
     return this.loading;
   }
 
+  /** Pendientes / badge: solo ids con inbox_unread (caché 20 s). */
+  readUnread(): Promise<UnreadSnapshot> {
+    if (this.lastUnread && Date.now() < this.unreadExpiresAt) {
+      return Promise.resolve({ rows: this.lastUnread, status: 'ok' });
+    }
+    if (!this.client.configured || Date.now() < this.unreadRetryAt) {
+      return Promise.resolve(this.unreadFallback());
+    }
+    this.unreadLoading ??= this.refreshUnread().finally(() => { this.unreadLoading = undefined; });
+    return this.unreadLoading;
+  }
+
   private fallback(): Snapshot {
     return this.last ? { rows: this.last, status: 'stale' } : { rows: [], status: 'unavailable' };
+  }
+
+  private unreadFallback(): UnreadSnapshot {
+    return this.lastUnread
+      ? { rows: this.lastUnread, status: 'stale' }
+      : { rows: [], status: 'unavailable' };
   }
 
   private async refresh(): Promise<Snapshot> {
@@ -73,6 +106,19 @@ export class EducacionWaQueueService {
       this.logger.warn(`Cola de WhatsApp no disponible: ${cause instanceof Error ? cause.message : String(cause)}`);
       this.retryAt = Date.now() + 15_000;
       return this.fallback();
+    }
+  }
+
+  private async refreshUnread(): Promise<UnreadSnapshot> {
+    try {
+      const page = await this.client.fetchEducationUnreadCycles();
+      this.lastUnread = page.items;
+      this.unreadExpiresAt = Date.now() + 20_000;
+      return { rows: page.items, status: 'ok' };
+    } catch (cause) {
+      this.logger.warn(`No leídos WA no disponibles: ${cause instanceof Error ? cause.message : String(cause)}`);
+      this.unreadRetryAt = Date.now() + 10_000;
+      return this.unreadFallback();
     }
   }
 }

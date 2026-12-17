@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionCycleService } from './educacion-cycle.service';
+import { EducacionSaleService } from './educacion-sale.service';
+import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 
 test('Caja conserva dos observaciones antes y después del cierre y permite corregir cada pago una vez', async t => {
   const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
@@ -166,4 +168,62 @@ test('La conciliación histórica recupera solo pagos comprobables, no duplica y
     assert.match(issues.get('sin_venta')!, /Sin venta/);
     throw rollback;
   }, { timeout: 60_000 }), rollback);
+});
+
+test('Operación de otra persona, precio en cuotas, anulación de Caja y cierre con pago observado', async t => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  const flow = new EducacionPaymentFlowService(db as never);
+  const sales = new EducacionSaleService(db as never);
+  const opportunities = new EducacionOpportunityService(db as never);
+  const key = String(randomInt(10000000, 90000000));
+  const actorEmail = `asesor-${key}@example.test`;
+  const course = await db.educacionCatalogCurso.create({ data: { nombre: 'Pintura local' } });
+  const cycle = (n: number) => db.educacionOpportunity.create({ data: {
+    advisorEmail: actorEmail, channel: 'manual', category: 'ca', externalId: `${key}-${n}`,
+    person: { create: { name: 'Prueba', lastName: 'Local', documentId: `${key}${n}`, email: `${n}${actorEmail}`, phone: '+51912345678' } },
+  } });
+  const [a, b] = [await cycle(1), await cycle(2)];
+  const ids = [a.id, b.id];
+  t.after(async () => {
+    await db.educacionPaymentApplication.deleteMany({ where: { sale: { opportunityId: { in: ids } } } });
+    await db.educacionSale.deleteMany({ where: { opportunityId: { in: ids } } });
+    await db.educacionOpportunity.deleteMany({ where: { id: { in: ids } } });
+    await db.educacionPerson.deleteMany({ where: { id: { in: [a.personId, b.personId] } } });
+    await db.educacionCatalogCurso.delete({ where: { id: course.id } });
+    await db.$disconnect();
+  });
+  const item = { catalogRef: 'curso:' + course.id, schedule: '10 am', sede: 'Lima' };
+  const report = (opportunityId: string, code: string, amountAgreed: number, extra = {}) => flow.reportPayment({
+    opportunityId, transactionCode: key + code, amountAgreed, actorEmail, item, withoutTreasury: { method: 'yape' }, ...extra });
+  const read = (id: string) => db.educacionOpportunity.findUniqueOrThrow({ where: { id }, include: { sales: { include: { paymentReports: true } } } });
+
+  const first = await report(a.id, 'A', 100, { priceTotal: 300 });
+  await assert.rejects(report(b.id, 'A', 100), /otra persona/);
+  assert.equal(Number((await read(a.id)).sales[0].amountAgreed), 300);
+  const confirm = (receiptNumber: string) => flow.confirmByCaja({ actorEmail, item, reportId: first.report_id, saleId: first.sale_id,
+    receiptNumber, paidAt: new Date(), provider: 'sin_operacion', amountApplied: 100 });
+  await confirm('B' + key);
+  assert.equal((await read(a.id)).stageSlug, 'venta_exitosa');
+
+  const application = await db.educacionPaymentApplication.findFirstOrThrow({ where: { saleId: first.sale_id } });
+  await sales.reverseApplication(application.id, { actorEmail, reason: 'Boleta equivocada' });
+  await assert.rejects(sales.reverseApplication(application.id, { actorEmail }));
+  const reopened = await read(a.id);
+  assert.deepEqual([reopened.stageSlug, reopened.closedAt, reopened.paymentReviewPending, reopened.sales[0].status,
+    reopened.sales[0].billingStatus, reopened.sales[0].paymentReports[0].status],
+  ['pago_reportado', null, true, 'open', 'pending', 'pending']);
+  await confirm('C' + key);
+  assert.equal((await read(a.id)).sales[0].status, 'won');
+
+  const observed = await report(b.id, 'B', 50);
+  await flow.observeByCaja({ actorEmail, opportunityId: b.id, reportId: observed.report_id, note: 'No coincide' });
+  await opportunities.patchCommercial(b.id, { observation: 'Ya hablé' }, { actorEmail, isCoordinator: false });
+  assert.equal((await read(b.id)).nextActionType, 'observacion_caja');
+  await opportunities.patchCommercial(b.id, { stageSlug: 'no_interesado' }, { actorEmail, isCoordinator: false });
+  const closed = await read(b.id);
+  assert.deepEqual([closed.closeReason, closed.sales[0].status, closed.sales[0].paymentReports[0].status],
+    ['no_interesado', 'cancelled', 'discarded']);
 });

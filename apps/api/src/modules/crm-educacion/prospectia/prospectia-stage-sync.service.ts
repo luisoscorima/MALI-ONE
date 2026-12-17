@@ -4,6 +4,7 @@ import { isBackgroundProcess } from '../../../core/process-role';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { commercialStagesCatalog, normalizeEducacionStage } from '../educacion-stages';
 import { ProspectiaClientService, prospectiaOnlyConversationIds } from './prospectia-client.service';
+import { prospectiaArrival, prospectiaContactOf } from './prospectia-ingest.service';
 
 const stageNames = new Map(commercialStagesCatalog().stages.map(stage => [stage.slug, stage.label]));
 
@@ -28,7 +29,6 @@ export class ProspectiaStageSyncService {
         where: {
           nextAttemptAt: { lte: new Date() },
           opportunity: {
-            channel: 'prospectia',
             prospectiaConversationId: prospectiaOnlyConversationIds() ? { in: prospectiaOnlyConversationIds()! } : { not: null },
             requiresReview: false,
           },
@@ -61,19 +61,18 @@ export class ProspectiaStageSyncService {
       const task = await tx.educacionProspectiaStageSync.findUnique({
         where: { opportunityId },
         include: { opportunity: { select: {
-          channel: true, stageSlug: true, closeReason: true,
+          channel: true, captures: prospectiaArrival, stageSlug: true, closeReason: true,
           closedAt: true, prospectiaConversationId: true, externalId: true, requiresReview: true, advisorEmail: true,
         } } },
       });
       if (!task || task.nextAttemptAt > new Date()) return;
       const cycle = task.opportunity;
-      if (cycle.channel !== 'prospectia'
-        || !cycle.prospectiaConversationId || cycle.requiresReview) return;
+      if (!cycle.prospectiaConversationId || cycle.requiresReview) return;
 
       const current = { opportunityId, revision: task.revision };
       try {
         const conversationId = cycle.prospectiaConversationId;
-        const contactId = Number(cycle.externalId);
+        const contactId = prospectiaContactOf(cycle);
         const stage = stageNames.get(normalizeEducacionStage(
           (cycle.closedAt && cycle.closeReason) || cycle.stageSlug,
         ));

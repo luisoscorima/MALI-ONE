@@ -224,7 +224,7 @@ describe('Anura · llamada de alguien nuevo', () => {
     return { id, inputs };
   }
   const kelly = { id: 7, label: 'Kelly Huerta', email: 'khuerta@mali.pe' };
-  const atendida = { direction: 'IN', called: '012040000', calling: '916327806', account: { name: 'Kelly-104' }, dialTime: 1796680670541 };
+  const atendida = { direction: 'IN', status: 'ANSWER', called: '012040000', calling: '916327806', account: { name: 'Kelly-104' }, dialTime: 1796680670541 };
 
   it('entrante atendida por un asesor de Educación → llegada con ese asesor', async () => {
     const { id, inputs } = await call(atendida, [kelly]);
@@ -235,6 +235,7 @@ describe('Anura · llamada de alguien nuevo', () => {
   });
 
   it('saliente, o entrante que no atendió un asesor de Educación → no crea nada', async () => {
+    assert.equal((await call({ ...atendida, status: 'NOANSWER' }, [kelly])).id, null);
     assert.equal((await call({ ...atendida, direction: 'OUT' }, [kelly])).id, null);
     assert.equal((await call({ ...atendida, account: { name: 'Cola Espera' } }, [kelly])).id, null);
     assert.equal((await call(atendida, [])).inputs.length, 0);

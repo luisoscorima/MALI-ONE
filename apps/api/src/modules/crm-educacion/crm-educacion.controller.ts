@@ -143,6 +143,7 @@ class PatchOpportunityBody {
   @IsOptional() @IsBoolean() close?: boolean;
   @IsOptional() @IsString() @MaxLength(500) observation?: string;
   @IsOptional() @IsDateString() observation_at?: string;
+  @IsOptional() @IsBoolean() reviewed?: boolean;
 }
 
 class CreateOneOpportunityBody {
@@ -354,7 +355,10 @@ class ReportPaymentBody {
   @IsOptional() @IsString() @MaxLength(120) participantId?: string;
   @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
   @IsOptional() @IsString() @MaxLength(120) transaction_code?: string;
+  /** Importe de este pago. */
   @IsNumber() @Min(0.01) amount_agreed!: number;
+  /** Precio total acordado, si paga en partes. */
+  @IsOptional() @IsNumber() @Min(0.01) price_total?: number;
   @IsOptional() @IsIn(Object.keys(PAYMENT_METHODS_WITHOUT_TREASURY)) without_treasury_method?: PaymentMethodWithoutTreasury;
   @IsOptional() @IsString() @MaxLength(500) note?: string;
   @IsOptional() @IsString() @MaxLength(200) item_label?: string;
@@ -636,6 +640,7 @@ export class CrmEducacionController {
       close: body.close,
       observation: body.observation,
       observationAt: body.observation_at ? new Date(body.observation_at) : undefined,
+      reviewed: body.reviewed,
     }, {
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
@@ -920,6 +925,7 @@ export class CrmEducacionController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('ciclo') opportunityId?: string,
+    @Query('totals_only') totalsOnly?: string,
     @Req() req?: Request,
   ) {
     const date = (value?: string) => {
@@ -960,6 +966,7 @@ export class CrmEducacionController {
       order: order === 'asc' ? 'asc' : 'desc',
       from: date(from),
       to: date(to),
+      totalsOnly: totalsOnly === '1' || totalsOnly === 'true',
     });
   }
 
@@ -1112,6 +1119,7 @@ export class CrmEducacionController {
       opportunityId: id,
       transactionCode: body.transaction_code,
       amountAgreed: body.amount_agreed,
+      priceTotal: body.price_total,
       withoutTreasury: body.without_treasury_method ? { method: body.without_treasury_method, note: body.note } : undefined,
       correctedFromId: body.correctedFromId,
       participantId: body.participantId,

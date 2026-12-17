@@ -481,8 +481,12 @@ export class AnuraIngestService {
     if (!match && requireMatch) return { stored: false, reason: 'unmatched', externalRef };
 
     const result = mapResult(cdr.status);
-    const created = await this.prisma.educacionCrmActivity.create({
-      data: {
+    const actorEmail = match?.opportunityId ? await this.agentEmail(cdr) : null;
+    // La api y el worker leen las mismas llamadas: actividad y toque se guardan juntos y una sola vez.
+    const created = await this.prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261218::integer, hashtext(${externalRef}))`;
+      if (await tx.educacionCrmActivity.findFirst({ where: { externalSystem: 'anura', externalRef }, select: { id: true } })) return null;
+      const activity = await tx.educacionCrmActivity.create({ data: {
         waCycleId: match?.waCycleId ?? null,
         waContactId: match?.waContactId ?? null,
         opportunityId: match?.opportunityId ?? null,
@@ -494,24 +498,23 @@ export class AnuraIngestService {
         payload: payload as object,
         externalRef,
         externalSystem: 'anura',
-      },
-    });
-    // Llamada nuestra = toque (contestada o no) y Por contactar → Contactado. Si el cliente llama o contesta,
-    // también es su respuesta: se reinician los toques.
-    if (match?.opportunityId) {
-      const opportunityId = match.opportunityId;
-      const inbound = created.direction === 'inbound';
-      const actorEmail = await this.agentEmail(cdr);
-      await this.prisma.$transaction(async tx => {
+      } });
+      // Llamada nuestra = toque (contestada o no) y Por contactar → Contactado. Si el cliente llama o contesta,
+      // también es su respuesta: se reinician los toques.
+      if (match?.opportunityId) {
+        const opportunityId = match.opportunityId;
+        const inbound = activity.direction === 'inbound';
         if (!inbound || result === 'reached') {
           await recordTouch(tx, {
-            opportunityId, channel: 'llamada', platform: 'anura', at: created.occurredAt,
+            opportunityId, channel: 'llamada', platform: 'anura', at: activity.occurredAt,
             actorEmail, externalRef, notes: result === 'reached' ? 'Llamada contestada' : 'Llamada sin contestar',
           });
         }
-        if (inbound || result === 'reached') await recordReply(tx, opportunityId, created.occurredAt);
-      });
-    }
+        if (inbound || result === 'reached') await recordReply(tx, opportunityId, activity.occurredAt);
+      }
+      return activity;
+    });
+    if (!created) return { stored: false, reason: 'duplicate', externalRef };
     return {
       stored: true,
       id: created.id,
@@ -526,7 +529,7 @@ export class AnuraIngestService {
    * Educación: el número central del museo recibe llamadas de todas las áreas. El ciclo queda con ese asesor.
    */
   private async newCallerArrival(cdr: AnuraCdr, phone: string, externalRef: string): Promise<string | null> {
-    if (!this.intake || String(cdr.direction ?? '').toUpperCase() !== 'IN') return null;
+    if (!this.intake || String(cdr.direction ?? '').toUpperCase() !== 'IN' || mapResult(cdr.status) !== 'reached') return null;
     const advisorEmail = await this.agentEmail(cdr);
     if (!advisorEmail) return null;
     const result = await this.intake.ingestCapture({

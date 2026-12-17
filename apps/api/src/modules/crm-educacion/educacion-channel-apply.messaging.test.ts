@@ -88,6 +88,36 @@ describe('channel-apply · plantilla e inbound', () => {
     assert.equal(ambiguousCreates.length, 1);
   });
 
+  it('respuesta sin cita: con un solo ciclo abierto posible es suya, a la hora del mensaje', async () => {
+    const attempts: Array<{ opportunityId: string; at: Date }> = [];
+    const prisma = {
+      educacionOpportunity: {
+        // El ciclo de mali-whatsapp se unió a otro de ONE: se reconoce por el chat.
+        findFirst: async () => null,
+        findMany: async () => [{ id: 'opp-chat' }],
+        findUnique: async () => ({ advisorEmail: 'titular@mali.pe' }),
+        updateMany: async () => ({ count: 1 }),
+      },
+    };
+    const shifts = {
+      registerAttempt: async (input: { opportunityId: string; at: Date }) => { attempts.push(input); return { reset: true }; },
+      ensureAbsenceCover: async () => { throw new Error('un mensaje antiguo no mueve la cobertura de hoy'); },
+    };
+    const service = new EducacionChannelApplyService(prisma as never, {} as never, shifts as never);
+    const apply = (opportunityCandidates: number[]) => (service as unknown as {
+      applyOne: (row: object) => Promise<Record<string, unknown>>;
+    }).applyOne({
+      eventId: 'e', eventType: 'wa.message.ambiguous', occurredAt: new Date('2026-12-10T15:00:00Z'),
+      payload: { conversationId: 85348, messageId: 'wamid.x', clearCycleLink: false, attribution: 'ambiguous', opportunityCandidates },
+    });
+    assert.equal((await apply([21026])).linked, true);
+    assert.equal(attempts[0].opportunityId, 'opp-chat');
+    assert.deepEqual(attempts[0].at, new Date('2026-12-10T15:00:00Z'));
+    assert.equal((await apply([])).skipped, true);
+    assert.equal((await apply([1, 2])).deferred, true);
+    assert.equal(attempts.length, 1);
+  });
+
   it('respuesta entrante reinicia intentos y conserva titular', async () => {
     const attempts: unknown[] = [];
     const updates: unknown[] = [];

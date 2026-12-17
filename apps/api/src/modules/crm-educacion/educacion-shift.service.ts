@@ -33,6 +33,10 @@ export const toReassignWhere = (now = new Date()): Prisma.EducacionOpportunityWh
 const EIGHTH_WAIT_MS = 24 * 60 * 60_000;
 /** Pago reportado espera la validación de Caja: no se cierra por tiempo. */
 const NEVER_AUTO_CLOSE = ['pago_reportado'];
+/** Un pago observado espera la corrección del asesor, esté en la etapa que esté. */
+const withoutObservedPayment: Prisma.EducacionOpportunityWhereInput = {
+  sales: { none: { paymentReports: { some: { status: 'observed' } } } },
+};
 
 function parseHm(hm: string): number {
   const [h, m] = hm.split(':').map((n) => Number(n));
@@ -483,30 +487,33 @@ export class EducacionShiftService {
         eighthAttemptAt: { lte: new Date(now.getTime() - EIGHTH_WAIT_MS) },
         paymentReviewPending: false,
         stageSlug: { notIn: NEVER_AUTO_CLOSE },
+        ...withoutObservedPayment,
       },
       take: 100,
     });
     for (const opp of eighthDue) {
-      // Respuestas ambiguas pendientes: no cerrar.
+      // Respuestas pendientes de aplicar: no cerrar. mali-whatsapp identifica los candidatos por su id de ciclo.
       const pendingAmbiguous = await this.prisma.educacionChannelEvent.findFirst({
         where: {
           processedAt: null,
           eventType: { in: ['wa.message.ambiguous', 'message.ambiguous'] },
-          payload: { path: ['opportunityCandidates'], array_contains: [opp.id] },
+          OR: [opp.id, opp.waCycleId].flatMap(id => id == null ? []
+            : [{ payload: { path: ['opportunityCandidates'], array_contains: [id] } }]),
         },
       });
       if (pendingAmbiguous) continue;
-      await this.prisma.educacionOpportunity.update({
-        where: { id: opp.id },
+      // Condicional: una respuesta, un pago o un cierre entre la lectura y la escritura gana.
+      closedSinRespuesta += (await this.prisma.educacionOpportunity.updateMany({
+        where: { id: opp.id, closedAt: null, paymentReviewPending: false, eighthAttemptAt: opp.eighthAttemptAt, stageSlug: opp.stageSlug },
         data: {
           stageSlug: 'sin_respuesta',
           closeReason: 'sin_respuesta',
           closedAt: now,
           nextActionType: null,
           nextActionAt: null,
+          nextActionOwnerEmail: null,
         },
-      });
-      closedSinRespuesta += 1;
+      })).count;
     }
 
     const known = Object.keys(INACTIVITY_DAYS);
@@ -529,6 +536,7 @@ export class EducacionShiftService {
           // Con 8 toques manda el cierre por Sin respuesta.
           eighthAttemptAt: null,
           stageSlug: { notIn: NEVER_AUTO_CLOSE },
+          ...withoutObservedPayment,
         },
         orderBy: { lastInteractionAt: { sort: 'asc', nulls: 'first' } },
         take: 100,
@@ -544,17 +552,17 @@ export class EducacionShiftService {
           });
           continue;
         }
-        await this.prisma.educacionOpportunity.update({
-          where: { id: opp.id },
+        closedInactividad += (await this.prisma.educacionOpportunity.updateMany({
+          where: { id: opp.id, closedAt: null, paymentReviewPending: false, lastInteractionAt: opp.lastInteractionAt, stageSlug: opp.stageSlug },
           data: {
             stageSlug: 'inactividad',
             closeReason: 'inactividad',
             closedAt: now,
             nextActionType: null,
             nextActionAt: null,
+            nextActionOwnerEmail: null,
           },
-        });
-        closedInactividad += 1;
+        })).count;
       }
     }
 

@@ -27,7 +27,7 @@ const fullName = (person: { name: string | null; last_name: string | null } | nu
 const same = (a?: string | null, b?: string | null) =>
   Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 const statusLabel = (status?: string) =>
-  status === 'corrected' ? 'Corregido' : status === 'confirmed' ? 'Boleteado' : status === 'observed' ? 'Observado' : 'Por boletear';
+  status === 'corrected' ? 'Corregido' : status === 'discarded' ? 'Descartado' : status === 'confirmed' ? 'Boleteado' : status === 'observed' ? 'Observado' : 'Por boletear';
 
 function billingText(item: CrmEducationPendingPayment) {
   const student = item.beneficiary ?? item.person;
@@ -215,7 +215,7 @@ export function CrmEducacionCajaPanel() {
                           <td colSpan={9} className="p-3" onClick={event => event.stopPropagation()}>
                             {(item.report_status ?? 'pending') === 'pending' && options
                               ? <PendingDetail item={item} options={options} onDone={refresh} />
-                              : <ReadOnlyDetail item={item} />}
+                              : <ReadOnlyDetail item={item} onDone={refresh} />}
                           </td>
                         </tr>}
                       </Fragment>;
@@ -244,7 +244,22 @@ function CopyCell({ label, value, onCopy }: {
   </button>;
 }
 
-function ReadOnlyDetail({ item }: { item: CrmEducationPendingPayment }) {
+function ReadOnlyDetail({ item, onDone }: { item: CrmEducationPendingPayment; onDone: () => void }) {
+  const toast = useToast();
+  const [reversing, setReversing] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function reverse() {
+    setBusy(true);
+    try {
+      await api.reverseCrmEducationPayment(item.application_id!, reason.trim());
+      toast.success('Validación anulada. El pago volvió a «Por boletear».');
+      onDone();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'No se pudo anular');
+      setBusy(false);
+    }
+  }
   return <div className="space-y-1 text-sm">
     <p>Participante: {fullName(item.beneficiary ?? item.person)}
       {(item.beneficiary ?? item.person).document_id ? ` · ${(item.beneficiary ?? item.person).document_id}` : ''}
@@ -253,6 +268,15 @@ function ReadOnlyDetail({ item }: { item: CrmEducationPendingPayment }) {
     {item.observed_note && <p className="text-muted-foreground">Observación: {item.observed_note}</p>}
     <Proof key={item.report_id} item={item} />
     <p className="text-muted-foreground">Acordado {money(item.amount_agreed, item.currency)} · Validado {money(item.amount_applied, item.currency)} · Saldo {money(item.balance, item.currency)}</p>
+    {item.application_id && (reversing ? <form className="flex flex-wrap items-end gap-2 pt-2"
+      onSubmit={event => { event.preventDefault(); void reverse(); }}>
+      <Label className="grid min-w-64 flex-1 gap-1">Motivo de la anulación
+        <Input value={reason} maxLength={500} required onChange={event => setReason(event.target.value)} autoFocus />
+      </Label>
+      <Button type="button" variant="outline" disabled={busy} onClick={() => setReversing(false)}>Cancelar</Button>
+      <Button type="submit" variant="destructive" disabled={busy || !reason.trim()}>Anular validación</Button>
+      <p className="basis-full text-muted-foreground">El pago vuelve a «Por boletear». Si era el único validado, la venta se reabre. No anula la boleta emitida.</p>
+    </form> : <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => setReversing(true)}>Anular validación</Button>)}
   </div>;
 }
 

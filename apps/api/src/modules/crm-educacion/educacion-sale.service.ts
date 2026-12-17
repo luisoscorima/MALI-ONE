@@ -2,6 +2,7 @@ import {
   BadRequestException, Injectable, NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { normalizeEducacionStage } from './educacion-stages';
 import {
   classifyTreasurySettlementStatus,
   type TreasurySettlementKind,
@@ -250,11 +251,18 @@ export class EducacionSaleService {
     return { hits };
   }
 
+  /**
+   * Caja anula una validación: el reporte vuelve a «Por boletear» y, si la venta se queda sin pagos validados,
+   * deja de estar ganada y el ciclo se reabre en Pago reportado.
+   */
   async reverseApplication(applicationId: string, input: {
     actorEmail: string;
     reason?: string;
   }) {
     return this.prisma.$transaction(async (tx) => {
+      // Mismo bloqueo que la validación: dos anulaciones o una validación a la vez se ordenan por venta.
+      await tx.$queryRaw`SELECT id FROM "EducacionSale" WHERE id = (
+        SELECT "saleId" FROM "EducacionPaymentApplication" WHERE id = ${applicationId}) FOR UPDATE`;
       const app = await tx.educacionPaymentApplication.findUnique({
         where: { id: applicationId },
         include: { sale: { include: { applications: { where: { reversedAt: null } } } } },
@@ -278,9 +286,40 @@ export class EducacionSaleService {
         : remaining >= agreed - 0.009
           ? 'pagado'
           : 'parcial';
+      const without = remaining <= 0.009;
+      const restored = await tx.educacionPaymentReport.updateMany({
+        where: { applicationId, status: 'confirmed' },
+        data: { status: 'pending', applicationId: null, confirmedAt: null },
+      });
+      await tx.educacionPaymentAllocation.updateMany({
+        where: { saleId: app.saleId, confirmedByCaja: true, pool: { transactionCode: app.transactionCode } },
+        data: { confirmedByCaja: false, confirmedAt: null, confirmedByEmail: null },
+      });
+      const opp = app.sale.opportunityId
+        ? await tx.educacionOpportunity.findUnique({ where: { id: app.sale.opportunityId } }) : null;
+      if (opp) {
+        const reopens = without && opp.closeReason === 'venta_exitosa';
+        await tx.educacionOpportunity.update({
+          where: { id: opp.id },
+          data: {
+            ...(restored.count ? { paymentReviewPending: true, inactivitySide: 'caja' } : {}),
+            ...(reopens ? {
+              stageSlug: 'pago_reportado', closedAt: null, closeReason: null,
+              nextActionOwnerEmail: opp.nextActionOwnerEmail ?? opp.advisorEmail,
+              stageChangeActor: input.actorEmail, stageChangeSource: 'mali_one', stageChangeNote: 'Caja anuló la validación del pago',
+            } : {}),
+            activities: { create: {
+              waCycleId: opp.waCycleId, channel: 'observation', result: 'observation', occurredAt: new Date(),
+              actorEmail: input.actorEmail, externalSystem: 'mali_one',
+              notes: `Caja anuló la validación del comprobante ${app.receiptNumber ?? app.transactionCode}${input.reason?.trim() ? `: ${input.reason.trim()}` : ''}`,
+              payload: { stage: reopens ? 'pago_reportado' : normalizeEducacionStage(opp.stageSlug), from: 'caja', application_id: applicationId },
+            } },
+          },
+        });
+      }
       return tx.educacionSale.update({
         where: { id: app.saleId },
-        data: { paymentStatus },
+        data: { paymentStatus, ...(without ? { status: 'open', billingStatus: 'pending' } : {}) },
         include: { items: true, applications: { orderBy: { createdAt: 'desc' } } },
       });
     });

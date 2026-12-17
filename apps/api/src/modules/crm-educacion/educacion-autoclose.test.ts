@@ -22,9 +22,10 @@ describe('Cierre por Inactividad con la unión de herramientas', () => {
         // Solo la primera categoría devuelve ciclos (cada grupo hace su propia consulta).
         findMany: async ({ where }: { where: { eighthAttemptAt?: unknown } }) =>
           'eighthAttemptAt' in where && where.eighthAttemptAt === null && calls++ === 0 ? rows : [],
-        update: async ({ where }: { where: { id: string } }) => { closed.push(where.id); },
-        updateMany: async ({ where, data }: { where: { id: string }; data: { lastInteractionAt: Date } }) => {
-          renewed[where.id] = data.lastInteractionAt;
+        updateMany: async ({ where, data }: { where: { id: string }; data: { lastInteractionAt?: Date } }) => {
+          if (data.lastInteractionAt) renewed[where.id] = data.lastInteractionAt;
+          else closed.push(where.id);
+          return { count: 1 };
         },
       },
       educacionChannelEvent: { findFirst: async () => null },
@@ -44,6 +45,25 @@ describe('Cierre por Inactividad con la unión de herramientas', () => {
     assert.equal(result.closedInactividad, 1);
   });
 
+  it('8 toques: no cierra si hay una respuesta sin aplicar, identificada por el ciclo de mali-whatsapp', async () => {
+    const closed: string[] = [];
+    const candidates = [21026];
+    const prisma = {
+      educacionOpportunity: {
+        findMany: async ({ where }: { where: { eighthAttemptAt?: unknown } }) => where.eighthAttemptAt === null ? []
+          : [{ id: 'con-respuesta', waCycleId: 21026 }, { id: 'sin-respuesta', waCycleId: null }],
+        updateMany: async ({ where }: { where: { id: string } }) => { closed.push(where.id); return { count: 1 }; },
+      },
+      educacionChannelEvent: {
+        findFirst: async ({ where }: { where: { OR: Array<{ payload: { array_contains: unknown[] } }> } }) =>
+          where.OR.some(({ payload }) => candidates.includes(payload.array_contains[0] as number)) ? { id: 'evento' } : null,
+      },
+    };
+    const result = await new EducacionShiftService(prisma as never).applyAutoCloses();
+    assert.deepEqual(closed, ['sin-respuesta']);
+    assert.equal(result.closedSinRespuesta, 1);
+  });
+
   it('no cierra si mali-whatsapp no responde', async () => {
     let closes = 0;
     let calls = 0;
@@ -52,8 +72,7 @@ describe('Cierre por Inactividad con la unión de herramientas', () => {
         findMany: async ({ where }: { where: { eighthAttemptAt?: unknown } }) =>
           where.eighthAttemptAt === null && calls++ === 0
             ? [{ id: 'x', waCycleId: 1, prospectiaConversationId: null, lastInteractionAt: new Date(0) }] : [],
-        update: async () => { closes += 1; },
-        updateMany: async () => undefined,
+        updateMany: async () => { closes += 1; return { count: 1 }; },
       },
     };
     const service = new EducacionShiftService(prisma as never, { read: async () => ({ status: 'stale', rows: [] }) } as never);
