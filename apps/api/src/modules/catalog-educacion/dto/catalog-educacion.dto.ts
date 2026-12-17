@@ -74,6 +74,11 @@ export class UpdateEducacionLeadStatusDto {
   active?: boolean;
 }
 
+export class CrmDisponibleDto {
+  @IsBoolean()
+  crmDisponible!: boolean;
+}
+
 export class UpsertEducacionOfertaDto {
   @IsString()
   @MinLength(1)

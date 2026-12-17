@@ -97,6 +97,36 @@ export class CatalogEducacionService {
     return { cursos, programas, sedes };
   }
 
+  /**
+   * Lo vendible en el CRM. `cursos` incluye los de SIGE aunque estén inactivos en la web (Caja debe poder elegirlos).
+   * `ep`: programas y cursos de Extensión Profesional; `crm` dice si el asesor puede ofrecerlo (interruptor).
+   */
+  async saleOptions() {
+    const [base, cursos, programas, cursosEp] = await Promise.all([
+      this.options(),
+      this.prisma.educacionCatalogCurso.findMany({
+        where: { OR: [{ activo: true }, { sigeCursoId: { not: null } }], NOT: { area: { codigo: { in: ['DCC', 'ACL'] } } } },
+        orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }], select: { id: true, nombre: true, horario: true },
+      }),
+      this.prisma.educacionCatalogPrograma.findMany({
+        where: { OR: [{ activo: true }, { crmDisponible: true }] },
+        orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }], select: { id: true, nombre: true, crmDisponible: true },
+      }),
+      this.prisma.educacionCatalogCurso.findMany({
+        where: { OR: [{ activo: true }, { crmDisponible: true }], area: { codigo: { in: ['DCC', 'ACL'] } } },
+        orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }], select: { id: true, nombre: true, crmDisponible: true },
+      }),
+    ]);
+    return {
+      ...base,
+      cursos,
+      ep: [
+        ...programas.map(row => ({ ref: `programa:${row.id}`, nombre: row.nombre, crm: row.crmDisponible })),
+        ...cursosEp.map(row => ({ ref: `curso:${row.id}`, nombre: row.nombre, crm: row.crmDisponible })),
+      ],
+    };
+  }
+
   async createCurso(dto: UpsertEducacionOfertaDto) {
     const areaId = await this.resolveAreaId(dto.areaId);
     const row = await this.prisma.educacionCatalogCurso.create({
@@ -287,6 +317,18 @@ export class CatalogEducacionService {
     return { ok: true };
   }
 
+  /** Interruptor «Disponible en CRM» de un curso o programa (no toca el resto de la ficha). */
+  async setCrmDisponible(kind: 'curso' | 'programa', id: string, crmDisponible: boolean) {
+    if (kind === 'curso') {
+      await this.ensureCurso(id);
+      await this.prisma.educacionCatalogCurso.update({ where: { id }, data: { crmDisponible } });
+    } else {
+      await this.ensurePrograma(id);
+      await this.prisma.educacionCatalogPrograma.update({ where: { id }, data: { crmDisponible } });
+    }
+    return { id, crmDisponible };
+  }
+
   private ofertaData(dto: UpsertEducacionOfertaDto) {
     return {
       nombre: dto.nombre.trim(),
@@ -369,6 +411,8 @@ export class CatalogEducacionService {
     row: {
       id: string;
       nombre: string;
+      codigo: string | null;
+      crmDisponible: boolean;
       precio: Prisma.Decimal | null;
       descuento: string | null;
       horario: string | null;
@@ -380,6 +424,8 @@ export class CatalogEducacionService {
     return {
       id: row.id,
       nombre: row.nombre,
+      codigo: row.codigo,
+      crmDisponible: row.crmDisponible,
       precio: money(row.precio),
       descuento: row.descuento,
       horario: row.horario,
@@ -399,6 +445,8 @@ export class CatalogEducacionService {
   private programaDto(row: {
     id: string;
     nombre: string;
+    codigo: string | null;
+    crmDisponible: boolean;
     precio: Prisma.Decimal | null;
     descuento: string | null;
     horario: string | null;

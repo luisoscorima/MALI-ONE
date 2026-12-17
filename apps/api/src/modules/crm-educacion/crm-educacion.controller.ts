@@ -23,7 +23,7 @@ import { EducacionLeadEntryService } from './educacion-lead-entry.service';
 import {
   ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested,
 } from 'class-validator';
-import { LIMA_DISTRICTS, PERU_DEPARTMENTS } from '@mali-one/shared';
+import { DOCUMENT_TYPES, GENDERS, LIMA_DISTRICTS, PERU_DEPARTMENTS, RECEIPT_TYPES, type DocumentType, type Gender, type ReceiptType } from '@mali-one/shared';
 import { Type } from 'class-transformer';
 import { RequireModule } from '../../core/guards/module.decorator';
 import { CrmEducacionService } from './crm-educacion.service';
@@ -42,6 +42,7 @@ import { EducacionShiftService } from './educacion-shift.service';
 import { EducacionPaymentFlowService, SIN_OPERACION } from './educacion-payment-flow.service';
 import { DOCUMENT_PATTERN, PAYMENT_METHODS_WITHOUT_TREASURY, type PaymentMethodWithoutTreasury } from './educacion-sale-data';
 import { CatalogEducacionService } from '../catalog-educacion/catalog-educacion.service';
+import { SigeOfertasService } from '../catalog-educacion/sige-ofertas.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
 import { EducacionOwnerReviewService } from './educacion-owner-review.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
@@ -273,6 +274,9 @@ class PatchPersonBody {
   @IsOptional() @IsDateString() birth_date?: string | null;
   @IsOptional() @IsIn([...LIMA_DISTRICTS], { message: 'Elige un distrito de Lima Metropolitana de la lista' }) district?: string | null;
   @IsOptional() @IsIn([...PERU_DEPARTMENTS], { message: 'Elige un departamento de la lista' }) department?: string | null;
+  @IsOptional() @IsIn(Object.keys(DOCUMENT_TYPES)) document_type?: DocumentType;
+  @IsOptional() @IsIn(Object.keys(GENDERS)) gender?: Gender;
+  @IsOptional() @IsString() @MaxLength(200) address?: string | null;
 }
 
 class NewParticipantBody {
@@ -352,7 +356,14 @@ export class SoldItemBody {
   @IsOptional() @IsString() @MaxLength(120) sede?: string;
 }
 
+class SaleLineBody {
+  @IsOptional() @IsString() @MaxLength(64) offer_id?: string;
+  @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
+}
+
 class ReportPaymentBody {
+  /** Carrito: varios cursos de una sede en un mismo pago. */
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => SaleLineBody) lines?: SaleLineBody[];
   @IsOptional() @IsString() @MaxLength(120) correctedFromId?: string;
   @IsOptional() @IsString() @MaxLength(120) participantId?: string;
   @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
@@ -367,6 +378,13 @@ class ReportPaymentBody {
   @IsOptional() @IsString() @MaxLength(2000) proof_url?: string;
   /** Imagen del comprobante en base64 (jpeg/png/webp, hasta 8 MB). */
   @IsOptional() @IsString() @MaxLength(11200000) proof_image?: string;
+  /** Oferta de SIGE (Cursos de Arte): fija curso, horario y sede. */
+  @IsOptional() @IsString() @MaxLength(64) offer_id?: string;
+  @IsOptional() @IsIn(Object.keys(RECEIPT_TYPES)) receipt_type?: ReceiptType;
+  @IsOptional() @IsString() @MaxLength(11) invoice_ruc?: string;
+  @IsOptional() @IsString() @MaxLength(200) invoice_name?: string;
+  /** Anotaciones para Caja (con o sin operación en Tesorería). */
+  @IsOptional() @IsString() @MaxLength(500) caja_note?: string;
 }
 
 class SharedDepositAllocBody {
@@ -394,6 +412,8 @@ class ConfirmCajaBody {
   /** Obligatoria sin operación de Treasury. */
   @IsOptional() @IsDateString() paid_at?: string;
   @ValidateNested() @Type(() => SoldItemBody) item!: SoldItemBody;
+  /** Carrito: los demás cursos del mismo pago. */
+  @IsOptional() @IsArray() @ArrayMaxSize(9) @ValidateNested({ each: true }) @Type(() => SoldItemBody) extra_items?: SoldItemBody[];
 }
 
 class ObservePaymentBody {
@@ -494,6 +514,7 @@ export class CrmEducacionController {
     private readonly live: EducacionLiveService,
     private readonly leadEntry: EducacionLeadEntryService,
     private readonly catalog: CatalogEducacionService,
+    private readonly sigeOfertas: SigeOfertasService,
     private readonly families: EducacionFamilyService,
     private readonly captacion: EducacionCaptacionService,
   ) {}
@@ -848,6 +869,9 @@ export class CrmEducacionController {
       birthDate: body.birth_date,
       district: body.district,
       department: body.department,
+      documentType: body.document_type,
+      gender: body.gender,
+      address: body.address,
     });
   }
 
@@ -898,7 +922,14 @@ export class CrmEducacionController {
   /** Lo vendido: programas (Extensión Profesional), cursos y sedes del catálogo. */
   @Get('sale-options')
   saleOptions() {
-    return this.catalog.options();
+    return this.catalog.saleOptions();
+  }
+
+  /** Ofertas vigentes de Cursos de Arte (SIGE) de una sede, para elegir horario al reportar el pago. */
+  @Get('sale-offers')
+  saleOffers(@Query('sede_id') sedeId?: string) {
+    if (!sedeId?.trim()) throw new BadRequestException('Elige la sede');
+    return this.sigeOfertas.list({ sedeId: sedeId.trim() });
   }
 
   // ─── CRM Educación v2: cola, gestión, turnos, pagos ─────────────────
@@ -1132,6 +1163,12 @@ export class CrmEducacionController {
       itemLabel: body.item_label,
       proofUrl: body.proof_url,
       proofImage: body.proof_image,
+      offerId: body.offer_id,
+      lines: body.lines?.map(line => ({
+        offerId: line.offer_id, item: line.item && { ...line.item, catalogRef: line.item.catalog_ref },
+      })),
+      receipt: body.receipt_type ? { type: body.receipt_type, ruc: body.invoice_ruc, name: body.invoice_name } : undefined,
+      cajaNote: body.caja_note,
       actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
     });
   }
@@ -1193,6 +1230,7 @@ export class CrmEducacionController {
         schedule: body.item.schedule,
         sede: body.item.sede,
       },
+      extraItems: body.extra_items?.map(extra => ({ ...extra, catalogRef: extra.catalog_ref })),
       actorEmail: this.cajaEmail(req),
     });
   }

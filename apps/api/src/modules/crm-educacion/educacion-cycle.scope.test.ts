@@ -28,6 +28,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const regular = oneRow('nuevo', { stageSlug: 'por_contactar' });
     const prisma = { educacionOpportunity: {
       count: async () => 4,
+      groupBy: async () => [],
       findMany: async (q: { select?: unknown; where: any; take: number }) => {
         if (!isQueueSelect(q.select)) return [];
         const group = q.where.AND[1];
@@ -55,6 +56,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const queries: { where?: unknown; select?: unknown }[] = [];
     const prisma = { educacionOpportunity: {
       count: async () => 2,
+      groupBy: async () => [],
       findMany: async (q: { where?: unknown; select?: unknown }) => {
         queries.push(q);
         if (!isQueueSelect(q.select)) return [{ waCycleId: 80 }];
@@ -78,6 +80,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
   it('un ciclo cerrado no se marca no leído por el contacto', async () => {
     const prisma = { educacionOpportunity: {
       count: async () => 1,
+      groupBy: async () => [],
       findMany: async (q: { select?: unknown }) => isQueueSelect(q.select)
         ? [oneRow('cerrado', { waContactId: 7, closedAt: new Date() })] : [],
     } };
@@ -158,6 +161,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     });
     const prisma = { educacionOpportunity: {
       count: async () => 3,
+      groupBy: async () => [{ personId: 'contacto', _count: { _all: 3 } }],
       findMany: async ({ select }: { select?: unknown }) => isQueueSelect(select)
         ? [oneRow('ciclo', { person: { id: 'contacto', name: 'ciclo', lastName: null, phone: null, email: null, waContactId: null } })]
         : [relation('contacto', 'Ana'), relation('contacto', 'Ana'), relation('contacto', 'Luis'), relation('otro', 'Rosa')],
@@ -165,12 +169,14 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const service = new EducacionCycleService(prisma as never);
     const queue = await service.listQueue({ view: 'all_cycles', system: 'one', limit: 1, isCoordinator: true });
     assert.deepEqual(queue.items[0].contact_beneficiaries.map(person => person.name), ['Ana', 'Luis']);
+    assert.equal(queue.items[0].contact_cycles, 3);
   });
 
   it('totalsOnly solo cuenta: sin filas ni lectura de página', async () => {
     let reads = 0;
     const prisma = { educacionOpportunity: {
       count: async () => 599,
+      groupBy: async () => [],
       findMany: async () => { reads += 1; return []; },
     } };
     const wa = { readUnread: async () => ({ status: 'ok', rows: [] }) };

@@ -7,13 +7,16 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import { AppModule } from '@prisma/client';
 import { RequireModule } from '../../core/guards/module.decorator';
 import { CatalogEducacionService } from './catalog-educacion.service';
+import { SigeOfertasService } from './sige-ofertas.service';
 import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
 import {
   CreateEducacionLeadStatusDto,
+  CrmDisponibleDto,
   UpdateEducacionLeadStatusDto,
   UpsertEducacionAreaDto,
   UpsertEducacionDistrictDto,
@@ -27,7 +30,29 @@ export class CatalogEducacionController {
   constructor(
     private readonly catalog: CatalogEducacionService,
     private readonly whatsappCrm: WhatsappCrmClientService,
+    private readonly sigeOfertas: SigeOfertasService,
   ) {}
+
+  @Patch('cursos/:id/crm')
+  cursoCrm(@Param('id') id: string, @Body() body: CrmDisponibleDto) {
+    return this.catalog.setCrmDisponible('curso', id, body.crmDisponible);
+  }
+
+  @Patch('programas/:id/crm')
+  programaCrm(@Param('id') id: string, @Body() body: CrmDisponibleDto) {
+    return this.catalog.setCrmDisponible('programa', id, body.crmDisponible);
+  }
+
+  /** Ofertas vigentes de Cursos de Arte copiadas de SIGE. */
+  @Get('ofertas')
+  ofertas(@Query('sedeId') sedeId?: string, @Query('periodo') periodo?: string) {
+    return this.sigeOfertas.list({ sedeId: sedeId?.trim() || undefined, periodo: periodo?.trim() || undefined });
+  }
+
+  @Post('ofertas/sync')
+  syncOfertas() {
+    return this.sigeOfertas.sync();
+  }
 
   @Get('options')
   options() {

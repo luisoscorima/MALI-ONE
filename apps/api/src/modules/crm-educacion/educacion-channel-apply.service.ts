@@ -13,6 +13,9 @@ import { matchWhatsappLink } from '../links/whatsapp-ref.util';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 
 const str = (value: unknown) => (value == null ? null : String(value).trim() || null);
+/** Norte, Centro y Sur son programas de mali-whatsapp con sedes de Cursos de Arte. */
+export const arrivalCategory = (value: unknown): 'ca' | 'ep' | 'general' =>
+  value === 'ep' ? 'ep' : ['ca', 'norte', 'centro', 'sur'].includes(String(value)) ? 'ca' : 'general';
 const positiveInt = (value: unknown) => {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? n : undefined;
@@ -250,11 +253,17 @@ export class EducacionChannelApplyService {
         });
       }
     }
+    // Cada línea de Norte, Centro y Sur es una sede: si el enlace no dio sede, la da la línea.
+    const lineId = str(payload.wa_phone_number_id);
+    if (!str(arrival.sede) && lineId) {
+      const sede = await this.prisma.educacionCatalogSede.findUnique({ where: { waPhoneNumberId: lineId }, select: { nombre: true } });
+      if (sede) arrival.sede = sede.nombre;
+    }
     const waCycleId = positiveInt(payload.wa_cycle_id);
     const waContactId = positiveInt(payload.wa_contact_id);
     const sourceLabel = str(arrival.source_label) ?? 'mali-whatsapp';
 
-    const category = ['ca', 'ep'].includes(String(payload.category)) ? payload.category as 'ca' | 'ep' : 'general';
+    const category = arrivalCategory(payload.category);
     const result = await this.intake.ingestCapture({
       sourceChannel: 'wa_mirror', externalId, category,
       name: str(payload.name) ?? undefined, lastName: str(payload.last_name) ?? undefined,

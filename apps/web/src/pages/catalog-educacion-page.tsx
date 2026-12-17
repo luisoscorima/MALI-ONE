@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { Pencil, Plus, Power, RotateCcw, Trash2 } from 'lucide-react';
 import { MaterialIconPicker } from '@/components/material-icon-picker';
 import { formatCoordinates, parseCoordinates } from '@/lib/coordinates';
-import { api, type EducationAreaAlias, type EducationLeadStatusDefinition } from '@/lib/api';
+import { api, type EducacionSigeOfertas, type EducationAreaAlias, type EducationLeadStatusDefinition } from '@/lib/api';
 import { useToast } from '@/contexts/toast-context';
 import { useConfirm } from '@/hooks/use-confirm';
 import { PageHeader } from '@/components/page-header';
@@ -41,6 +41,8 @@ import {
 type Oferta = {
   id: string;
   nombre: string;
+  codigo?: string | null;
+  crmDisponible?: boolean;
   precio: number | null;
   descuento: string | null;
   horario: string | null;
@@ -154,6 +156,17 @@ export function CatalogEducacionPage() {
     void load();
   }, [load]);
 
+  async function toggleCrm(kind: OfertaKind, item: Oferta, crmDisponible: boolean) {
+    const setRows = kind === 'cursos' ? setCursos : setProgramas;
+    setRows((rows) => rows.map((row) => (row.id === item.id ? { ...row, crmDisponible } : row)));
+    try {
+      await api.setEducacionCatalogCrm(kind, item.id, crmDisponible);
+    } catch (error) {
+      setRows((rows) => rows.map((row) => (row.id === item.id ? { ...row, crmDisponible: !crmDisponible } : row)));
+      toast.error(error instanceof Error ? error.message : 'No se pudo cambiar');
+    }
+  }
+
   async function removeOferta(kind: OfertaKind, item: Oferta) {
     const label = kind === 'cursos' ? 'curso' : 'programa';
     const ok = await confirm({
@@ -241,6 +254,7 @@ export function CatalogEducacionPage() {
         <TabsList>
           <TabsTrigger value="cursos">Cursos</TabsTrigger>
           <TabsTrigger value="programas">Programas</TabsTrigger>
+          <TabsTrigger value="ofertas-sige">Ofertas SIGE</TabsTrigger>
           <TabsTrigger value="areas">Áreas</TabsTrigger>
           <TabsTrigger value="sedes">Sedes</TabsTrigger>
           <TabsTrigger value="distritos">Distritos</TabsTrigger>
@@ -255,6 +269,7 @@ export function CatalogEducacionPage() {
             onCreate={() => setOfertaEdit({ kind: 'cursos', item: null })}
             onEdit={(item) => setOfertaEdit({ kind: 'cursos', item })}
             onDelete={(item) => void removeOferta('cursos', item)}
+            onToggleCrm={(item, value) => void toggleCrm('cursos', item, value)}
           />
         </TabsContent>
         <TabsContent value="programas">
@@ -266,7 +281,11 @@ export function CatalogEducacionPage() {
             onCreate={() => setOfertaEdit({ kind: 'programas', item: null })}
             onEdit={(item) => setOfertaEdit({ kind: 'programas', item })}
             onDelete={(item) => void removeOferta('programas', item)}
+            onToggleCrm={(item, value) => void toggleCrm('programas', item, value)}
           />
+        </TabsContent>
+        <TabsContent value="ofertas-sige">
+          <SigeOfertasPanel sedes={sedes} />
         </TabsContent>
         <TabsContent value="areas">
           <AreasPanel
@@ -692,6 +711,102 @@ function LeadStatusDialog({
   );
 }
 
+/** Ofertas vigentes de Cursos de Arte que ONE copia de SIGE cada 15 minutos. Solo lectura. */
+function SigeOfertasPanel({ sedes }: { sedes: Sede[] }) {
+  const toast = useToast();
+  const [sedeId, setSedeId] = useState('');
+  const [periodo, setPeriodo] = useState('');
+  const [data, setData] = useState<EducacionSigeOfertas | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      setData(await api.listEducacionCatalogOfertasSige({ sedeId }));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudieron cargar las ofertas');
+    }
+  }, [sedeId, toast]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function sync() {
+    setBusy(true);
+    try {
+      const result = await api.syncEducacionCatalogOfertasSige();
+      toast.success(result.skipped ? 'SIGE no devolvió ofertas; no se cambió nada'
+        : `${result.total} ofertas: ${result.created} nuevas, ${result.updated} actualizadas, ${result.closed} cerradas`);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudo sincronizar');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const items = data?.items ?? [];
+  const periodos = [...new Set(items.map((item) => item.periodo))];
+  const rows = periodo ? items.filter((item) => item.periodo === periodo) : items;
+  return (
+    <Card className="mt-4 overflow-hidden p-0">
+      <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3">
+        <Select value={sedeId || '__all__'} onValueChange={(value) => setSedeId(value === '__all__' ? '' : value)}>
+          <SelectTrigger className="w-60" aria-label="Sede"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__all__">Todas las sedes</SelectItem>
+            {sedes.map((sede) => <SelectItem key={sede.id} value={sede.id}>{sede.nombre}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={periodo || '__all__'} onValueChange={(value) => setPeriodo(value === '__all__' ? '' : value)}>
+          <SelectTrigger className="w-44" aria-label="Período"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__all__">Todos los períodos</SelectItem>
+            {periodos.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <span className="text-sm text-muted-foreground">
+          {rows.length} ofertas{data?.syncedAt ? ` · leído de SIGE ${new Date(data.syncedAt).toLocaleString('es-PE')}` : ''}
+        </span>
+        <Button type="button" variant="outline" className="ml-auto" disabled={busy || !data?.enabled} onClick={() => void sync()}>
+          <RotateCcw className="size-4" /> {busy ? 'Sincronizando…' : 'Sincronizar ahora'}
+        </Button>
+      </div>
+      {!data ? <div className="flex justify-center py-10"><Spinner /></div>
+        : rows.length === 0 ? <EmptyState title="Sin ofertas" description={data.enabled
+          ? 'Sincroniza para traer las ofertas vigentes de SIGE.' : 'Falta configurar la conexión a SIGE.'} />
+          : <TableShell>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Código</TableHead>
+                  <TableHead>Curso</TableHead>
+                  <TableHead>Sede</TableHead>
+                  <TableHead>Período</TableHead>
+                  <TableHead>Edad</TableHead>
+                  <TableHead>Horario</TableHead>
+                  <TableHead>Inicio</TableHead>
+                  <TableHead>Vacantes</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell className="font-mono text-xs">{row.codigo ?? '—'}</TableCell>
+                    <TableCell className="font-medium">{row.curso}</TableCell>
+                    <TableCell>{row.sede ?? '—'}</TableCell>
+                    <TableCell>{row.periodo}</TableCell>
+                    <TableCell className="text-sm">{row.edad ?? '—'}</TableCell>
+                    <TableCell className="text-sm">{row.horario}</TableCell>
+                    <TableCell className="whitespace-nowrap">{row.fechaInicio}</TableCell>
+                    <TableCell>
+                      {row.libres > 0 ? row.libres : <Badge variant="secondary">Llena</Badge>}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableShell>}
+    </Card>
+  );
+}
+
 function OfertaPanel({
   kind,
   rows,
@@ -701,6 +816,7 @@ function OfertaPanel({
   onCreate,
   onEdit,
   onDelete,
+  onToggleCrm,
 }: {
   kind: OfertaKind;
   rows: Oferta[];
@@ -710,6 +826,7 @@ function OfertaPanel({
   onCreate: () => void;
   onEdit: (item: Oferta) => void;
   onDelete: (item: Oferta) => void;
+  onToggleCrm: (item: Oferta, value: boolean) => void;
 }) {
   const label = kind === 'cursos' ? 'curso' : 'programa';
   return (
@@ -728,6 +845,7 @@ function OfertaPanel({
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead>Código</TableHead>
                 <TableHead>Nombre</TableHead>
                 {showArea ? <TableHead>Área</TableHead> : null}
                 {showCursos ? <TableHead>Cursos</TableHead> : null}
@@ -735,12 +853,14 @@ function OfertaPanel({
                 <TableHead>Descuento</TableHead>
                 <TableHead>Horario</TableHead>
                 <TableHead>Estado</TableHead>
+                <TableHead>En CRM</TableHead>
                 <TableHead>Acciones</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={row.id}>
+                  <TableCell className="font-mono text-xs">{row.codigo ?? '—'}</TableCell>
                   <TableCell className="font-medium">{row.nombre}</TableCell>
                   {showArea ? (
                     <TableCell className="text-sm text-muted-foreground">
@@ -760,6 +880,13 @@ function OfertaPanel({
                   <TableCell>{row.descuento || '—'}</TableCell>
                   <TableCell>{row.horario || '—'}</TableCell>
                   <TableCell>{row.activo ? 'Activo' : 'Inactivo'}</TableCell>
+                  <TableCell>
+                    {/* Cursos de Arte: la disponibilidad viene de las ofertas de SIGE. */}
+                    {kind === 'cursos' && row.area?.parentNombre !== 'Extensión Profesional'
+                      ? <span className="text-xs text-muted-foreground">SIGE</span>
+                      : <Switch checked={Boolean(row.crmDisponible)} aria-label={`Disponible en CRM: ${row.nombre}`}
+                          onCheckedChange={(value) => onToggleCrm(row, value)} />}
+                  </TableCell>
                   <TableCell>
                     <div className="flex gap-2">
                       <Button type="button" size="sm" variant="outline" onClick={() => onEdit(row)}>

@@ -127,6 +127,31 @@ Webhook `POST /api/crm-educacion/webhooks/anura` (Bearer `ANURA_WEBHOOK_SECRET`)
 toque y pasa «Por contactar» → «Contactado». El agente («Karol-108») se empareja con el catálogo de asesores. Una entrante de alguien
 sin ciclo abierto, contestada por un asesor de Educación, crea la llegada. Contrato: [../anura-contract.md](../anura-contract.md).
 
+### SIGE (ofertas de Cursos de Arte)
+
+`SigeOfertasService` (`apps/api/src/modules/catalog-educacion/sige-ofertas.service.ts`) lee de SIGE (MySQL `sige2`, sesión
+READ ONLY) las programaciones vigentes de Cursos de Arte (`SIGE_OFERTAS_SQL` en `sige-ofertas.ts`: `estado = 1`, `fechaFin`
+desde hoy, sin períodos «… EP» ni áreas que no son cursos) y las copia a `EducacionCatalogOferta`. Une curso y sede por
+`sigeCursoId` / `sigeSedeId`. La que SIGE deja de traer queda `vigente = false`; si SIGE no devuelve filas no se da de baja nada.
+API: `GET /api/educacion-catalog/ofertas?sedeId&periodo` (con el código `CAC-CURSO-P|V-MMAA`) y `POST …/ofertas/sync`.
+Extensión Profesional no está en SIGE: cada curso o programa tiene el interruptor `crmDisponible`
+(`PATCH /api/educacion-catalog/cursos/:id/crm` y `programas/:id/crm`).
+
+Reporte de pago (modal `apps/web/src/pages/crm-educacion-payment-dialog.tsx`): `GET /api/crm-educacion/sale-offers?sede_id`
+lista las ofertas de una sede y `GET …/sale-options` agrega `ep` (programas y cursos DCC/ACL con `crm`). En
+`POST …/opportunities/:id/report-payment`, `offer_id` fija curso, horario (`edad · horario · período`) y sede, y guarda
+`ofertaId` + `ofertaCodigo` en el reporte; un curso de Extensión Profesional pide versión y modalidad. También `receipt_type`
+(boleta | factura con `invoice_ruc` + `invoice_name`) y `caja_note`. La persona guarda `documentType`, `gender` y `address`
+(`PATCH …/persons/:id`); un DNI debe tener 8 dígitos.
+Carrito: `lines[]` (`offer_id` o `item`, hasta 10, una sede) en el reporte; se guardan en `soldItems` (el primero también
+en `soldItem`) y `participantId` = beneficiario del ciclo. Caja recibe `extra_items` y los devuelve en `confirm-caja`;
+`syncCartItems` deja un `EducacionSaleItem` por curso y reparte el importe con `cartShares`.
+
+En la EC2, SIGE está detrás de un stream de Nginx Proxy Manager (puerto 33060 → RDS 3306) cerrado por el Security Group. ONE
+corre en la misma EC2: en producción se conecta directo al host de RDS por 3306. En local, túnel SSH por la EC2 al puerto 33061
+(`ssh -i ~/.ssh/primeros_accesos.pem -N -L 33061:127.0.0.1:33060 ubuntu@3.210.230.147` desde WSL) y
+`SIGE_MYSQL_HOST=host.docker.internal`.
+
 ### Vínculo ONE ↔ mali-whatsapp
 
 Lo pone la llegada: el ciclo que crea o une `applyWaArrival` guarda `waCycleId` y `waContactId`. La vinculación en cascada
@@ -145,6 +170,7 @@ un cambio de ciclo notifica `inbox_events` a los chats de la persona.
 | 1 min | Rellenar captación (`fill`, 500 por vuelta) |
 | 5 min | Revisión de etapas de Prospectia |
 | 10 min | Cierres automáticos; importación de Prospectia |
+| 15 min | Ofertas vigentes de SIGE (si hay `SIGE_MYSQL_HOST` y `SIGE_MYSQL_PASSWORD`) |
 
 ## 6. API
 
@@ -173,6 +199,7 @@ PROSPECTIA_SYNC_ONLY_CONVERSATION_IDS=   # solo pruebas; vacío en producción
 ANURA_WEBHOOK_SECRET=
 ANURA_CLIENT_ID= / ANURA_CLIENT_SECRET= / ANURA_REFRESH_TOKEN=
 EDUCACION_LEADS_SHEETS_ENABLED=false     # espejo en Google Sheets, apagado
+SIGE_MYSQL_HOST= / SIGE_MYSQL_PORT=3306 / SIGE_MYSQL_USER= / SIGE_MYSQL_DATABASE=sige2 / SIGE_MYSQL_PASSWORD=   # solo lectura
 ```
 
 mali-whatsapp usa `MALI_ONE_API_URL` y `MALI_ONE_CRM_EDUCACION_SERVICE_TOKEN`.

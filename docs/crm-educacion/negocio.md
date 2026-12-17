@@ -126,6 +126,27 @@ Es de ONE. El widget recibe del documento padre la URL, el referrer, el origen (
 click ids (`gclid`, `fbclid`), y los conserva en la sesión hasta el envío. ONE ya no copia la ficha a mali-whatsapp: el contacto
 aparece allí cuando la persona escribe.
 
+### Línea de WhatsApp de una sede
+
+En mali-whatsapp, Norte y Callao, Centro y Este, y Sur son programas de Cursos de Arte, y cada una de sus líneas es una sede.
+Una llegada por esas líneas entra a ONE como Cursos de Arte (`ca`) y con esa sede de interés, salvo que el enlace ya traiga
+otra sede. La sede guarda el id de Meta de su línea (`waPhoneNumberId`). Sin línea propia: Campoy y Sede Virtual.
+
+### Códigos de cursos
+
+Vienen del «Generador de códigos de cursos» (Excel del 15/12/2026). Cada curso tiene 4 letras (`BALL`) y su línea:
+CAC Cursos de Arte, DCC Diseño y Comunicaciones, ACL Cursos Libres (Arte y Cultura) y ACP para el programa de Gestión
+Cultural (`PEGC`). El código de una oferta es `LÍNEA-CURSO-MODALIDAD-INICIO`: MMAA (mes y año) en CAC y ACL, versión de
+4 dígitos en DCC y ACP. Los cursos que ONE no tenía entraron **inactivos**: no salen en la web ni en los enlaces hasta que
+alguien los active. «Storytelling estratégico» quedó sin código porque el Generador lo separa en Básico y Completo.
+
+### Qué se puede vender
+
+- **Cursos de Arte:** las ofertas vigentes de SIGE (curso, sede, período, edad, horario y vacantes), copiadas cada 15 minutos
+  y visibles en Catálogo → «Ofertas SIGE». Una oferta sin vacantes sale como «Llena». SIGE no se modifica desde ONE.
+- **Extensión Profesional:** no está en SIGE. En Catálogo → Cursos y Programas, el interruptor «En CRM» dice si se ofrece.
+  Arrancó encendido en lo que ya estaba activo; los cursos de Diseño y Comunicaciones nuevos arrancan apagados.
+
 ### Cuándo nace un ciclo nuevo
 
 - Persona con un ciclo **abierto** de la misma línea (y el mismo curso, si viene): la llegada se une a ese ciclo.
@@ -206,13 +227,22 @@ nuevo, origen y motivo.
 ## 7. De la promesa a la venta
 
 1. **Promesa de compra.** El asesor registra el acuerdo, el curso y la fecha.
-2. **Reportar pago.** Un solo flujo en la ficha (con o sin WhatsApp): el asesor busca la operación en Tesorería o marca
+2. **Reportar pago.** Un modal en 4 pasos en la ficha: **Alumno** (quién estudia: el cliente u otra persona de su
+   familia; Caja necesita tipo de documento, documento, nombres, apellidos, celular, correo y género), **Qué compra**
+   (Cursos de Arte: sede, período, curso y horario de SIGE, con vacantes; Extensión Profesional: programa o curso
+   encendido «En CRM», versión y modalidad; si el lead es general, el asesor elige la línea), **Pago** y **Resumen**.
+   Cada pago lleva boleta o factura (con RUC de 11 dígitos y razón social) y anotaciones libres para Caja. Un pago puede
+   cubrir varios cursos de una misma sede (carrito); Caja los confirma juntos con un solo comprobante. Un alumno es un
+   ciclo: para pagar por dos alumnos se reporta un pago en cada ciclo o se usa el reparto familiar. La pestaña «Alumnos y
+   pagos» muestra el historial de pagos de cada alumno del cliente. La ficha muestra
+   Comprobante, Validación de Caja y Venta como semáforo: gris sin empezar, ámbar en curso, rojo observado, verde listo.
+   En el paso Pago el asesor busca la operación en Tesorería o marca
    «No encuentro…» con medio + N°. Indica el importe de este pago y, si paga en partes, el precio total. Si el pago no pasará por Tesorería (efectivo, crédito, otro),
    lo reporta «sin operación» con el medio; una transferencia siempre lleva su número. Exige los datos del participante:
    nombre, apellido, documento, celular y correo (los dos últimos pueden ser del contacto). El ciclo pasa a
    **Pago reportado** y entra en la lista de Caja. No cambia el precio, el dueño ni declara el saldo pagado.
-3. **Caja valida.** Elige la operación de Tesorería (o «sin operación» con fecha de pago), indica el importe aplicado, el
-   N° de comprobante y lo vendido (curso, versión, modalidad, horario, sede). El sistema impide aplicar más que el saldo de la
+3. **Caja valida** en un modal por pago. Elige la operación de Tesorería (o «sin operación» con fecha de pago, que parte de la del reporte), indica el importe aplicado, el
+   N° de comprobante y lo vendido (curso, versión, modalidad, horario, sede). La fecha de boleteo es la de la validación. El sistema impide aplicar más que el saldo de la
    venta o que el remanente del depósito, también con confirmaciones simultáneas. Una operación rechazada o en estado
    desconocido no se acepta.
 4. **Venta exitosa.** La confirmación de Caja cierra el ciclo como Venta exitosa, aunque el pago sea parcial. La venta queda

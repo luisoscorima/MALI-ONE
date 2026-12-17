@@ -435,6 +435,8 @@ model EducacionCatalogArea {
   id           String                  @id @default(cuid())
   slug         String                  @unique
   nombre       String
+  /// Línea del Generador de códigos de cursos: CAC | DCC | ACL.
+  codigo       String?                 @unique
   /// Null = área (Cursos de Arte, Extensión Profesional). Con padre = línea.
   parentId     String?
   parent       EducacionCatalogArea?   @relation("CatalogAreaLinea", fields: [parentId], references: [id], onDelete: Restrict)
@@ -451,26 +453,71 @@ model EducacionCatalogArea {
 }
 
 model EducacionCatalogCurso {
-  id        String                          @id @default(cuid())
-  nombre    String
-  precio    Decimal?                        @db.Decimal(10, 2)
-  descuento String?
-  horario   String?
-  activo    Boolean                         @default(true)
-  sortOrder Int                             @default(0)
-  areaId    String?
-  area      EducacionCatalogArea?           @relation(fields: [areaId], references: [id], onDelete: Restrict)
-  createdAt DateTime                        @default(now())
-  updatedAt DateTime                        @updatedAt
-  links     ShortLink[]
-  programas EducacionCatalogProgramaCurso[]
+  id          String                          @id @default(cuid())
+  nombre      String
+  /// Código de 4 letras del Generador de códigos de cursos (BALL, DIGD…).
+  codigo      String?                         @unique
+  /// Id del curso en SIGE (sige2.curso): une las ofertas sincronizadas.
+  sigeCursoId Int?                            @unique
+  /// EP: se ofrece en el CRM (interruptor). Cursos de Arte usan las ofertas de SIGE.
+  crmDisponible Boolean                       @default(false)
+  precio      Decimal?                        @db.Decimal(10, 2)
+  descuento   String?
+  horario     String?
+  activo      Boolean                         @default(true)
+  sortOrder   Int                             @default(0)
+  areaId      String?
+  area        EducacionCatalogArea?           @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  createdAt   DateTime                        @default(now())
+  updatedAt   DateTime                        @updatedAt
+  links       ShortLink[]
+  programas   EducacionCatalogProgramaCurso[]
+  ofertas     EducacionCatalogOferta[]
 
   @@index([areaId])
+}
+
+/// Oferta vigente de Cursos de Arte copiada de SIGE (programacion). Solo la escribe la sincronización; SIGE solo se lee.
+model EducacionCatalogOferta {
+  id           String                 @id @default(cuid())
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  sigeId       Int                    @unique
+  sigeCursoId  Int
+  sigeSedeId   Int?
+  /// Nombres tal como vienen de SIGE.
+  cursoNombre  String
+  sedeNombre   String?
+  cursoId      String?
+  curso        EducacionCatalogCurso? @relation(fields: [cursoId], references: [id], onDelete: SetNull)
+  sedeId       String?
+  sede         EducacionCatalogSede?  @relation(fields: [sedeId], references: [id], onDelete: SetNull)
+  /// «2027 Enero»
+  periodo      String
+  /// «5 a 8 años - Básico»
+  edad         String?
+  /// «MAR (10:30-11:50) JUE (10:30-11:50)»
+  horario      String
+  docente      String?
+  fechaInicio  DateTime               @db.Date
+  fechaFin     DateTime               @db.Date
+  matriculados Int
+  libres       Int
+  /// false cuando SIGE deja de traerla (terminó o se anuló). Nada se borra.
+  vigente      Boolean                @default(true)
+  syncedAt     DateTime
+
+  @@index([vigente, sedeId, periodo])
+  @@index([cursoId])
 }
 
 model EducacionCatalogPrograma {
   id        String                          @id @default(cuid())
   nombre    String
+  /// Código del Generador (PEGC); los programas son de la línea ACP.
+  codigo    String?                         @unique
+  /// Se ofrece en el CRM (interruptor).
+  crmDisponible Boolean                     @default(false)
   precio    Decimal?                        @db.Decimal(10, 2)
   descuento String?
   horario   String?
@@ -494,28 +541,33 @@ model EducacionCatalogProgramaCurso {
 }
 
 model EducacionCatalogSede {
-  id             String             @id @default(cuid())
-  slug           String             @unique
-  nombre         String
-  nombreMapa     String?
-  nombreSelector String?
-  direccion      String?
-  whatsapp       String?
-  correo         String?
-  brochureUrl    String?
-  icon           String             @default("location_on")
-  lat            Float?
-  lng            Float?
-  horarioHtml    String?            @db.Text
-  districtId     String?
-  district       EducacionDistrict? @relation(fields: [districtId], references: [id], onDelete: SetNull)
-  showOnSelector Boolean            @default(true)
-  showOnMap      Boolean            @default(false)
-  activo         Boolean            @default(true)
-  sortOrder      Int                @default(0)
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
-  links          ShortLink[]
+  id              String                   @id @default(cuid())
+  slug            String                   @unique
+  nombre          String
+  nombreMapa      String?
+  nombreSelector  String?
+  direccion       String?
+  whatsapp        String?
+  correo          String?
+  brochureUrl     String?
+  icon            String                   @default("location_on")
+  lat             Float?
+  lng             Float?
+  horarioHtml     String?                  @db.Text
+  /// phone_number_id de Meta de la línea de WhatsApp de esta sede (Norte, Centro, Sur): la llegada por ella trae la sede.
+  waPhoneNumberId String?                  @unique
+  /// Id de la sede en SIGE (sige2.sede).
+  sigeSedeId      Int?                     @unique
+  districtId      String?
+  district        EducacionDistrict?       @relation(fields: [districtId], references: [id], onDelete: SetNull)
+  ofertas         EducacionCatalogOferta[]
+  showOnSelector  Boolean                  @default(true)
+  showOnMap       Boolean                  @default(false)
+  activo          Boolean                  @default(true)
+  sortOrder       Int                      @default(0)
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  links           ShortLink[]
 
   @@index([districtId])
 }
@@ -789,6 +841,11 @@ model EducacionPerson {
   lastName                   String?
   /// Documento de identidad (cuando se conozca)
   documentId                 String?
+  /// dni | ce | pasaporte
+  documentType               String?
+  /// femenino | masculino | otro
+  gender                     String?
+  address                    String?
   birthDate                  DateTime?                    @db.Date
   /// Distrito de Lima Metropolitana (lista cerrada); vacío fuera de Lima.
   district                   String?
@@ -1254,23 +1311,36 @@ model EducacionSale {
 
 /// Un reporte de pago del asesor. Varios pueden estar `pending` a la vez sobre la misma venta.
 model EducacionPaymentReport {
-  id              String        @id @default(cuid())
-  createdAt       DateTime      @default(now())
+  id              String                 @id @default(cuid())
+  createdAt       DateTime               @default(now())
   saleId          String
-  sale            EducacionSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  sale            EducacionSale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
   opportunityId   String
-  amount          Decimal       @db.Decimal(12, 2)
+  amount          Decimal                @db.Decimal(12, 2)
   reportedTxnCode String?
   reportedMethod  String?
   notes           String?
-  correctedFromId String? @unique
-  soldItem Json?
-  proof EducacionPaymentProof?
+  correctedFromId String?                @unique
+  /// boleta | factura (con RUC y razón social)
+  receiptType     String?
+  invoiceRuc      String?
+  invoiceName     String?
+  /// Anotaciones del asesor para Caja.
+  cajaNote        String?
+  /// Oferta de SIGE vendida (EducacionCatalogOferta.id) y su código del Generador.
+  ofertaId        String?
+  ofertaCodigo    String?
+  soldItem        Json?
+  /// Carrito: todos los cursos pagados con este reporte (el primero es soldItem). null = uno solo.
+  soldItems       Json?
+  /// Alumno del pago: beneficiario del ciclo al reportar (o el contacto).
+  participantId   String?
+  proof           EducacionPaymentProof?
   /// Enlace de comprobantes antiguos.
   proofUrl        String?
   reportedByEmail String
   /// pending | confirmed | observed | corrected | discarded (el asesor cerró el ciclo con el pago observado)
-  status          String        @default("pending")
+  status          String                 @default("pending")
   observedNote    String?
   observedAt      DateTime?
   confirmedAt     DateTime?
@@ -1282,10 +1352,10 @@ model EducacionPaymentReport {
 }
 
 model EducacionPaymentProof {
-  reportId String @id
-  report EducacionPaymentReport @relation(fields: [reportId], references: [id])
-  image Bytes
-  mime String
+  reportId String                 @id
+  report   EducacionPaymentReport @relation(fields: [reportId], references: [id])
+  image    Bytes
+  mime     String
 }
 
 model EducacionSaleItem {

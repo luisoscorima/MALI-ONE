@@ -43,3 +43,12 @@ export const PERU_DEPARTMENTS = [
 
 /** Edad mínima de un participante: 3 años. */
 export const MIN_PARTICIPANT_AGE_YEARS = 3;
+
+/** Tipo de documento del alumno (lo pide Caja para boletear). */
+export const DOCUMENT_TYPES = { dni: 'DNI', ce: 'Carné de extranjería', pasaporte: 'Pasaporte' } as const;
+export type DocumentType = keyof typeof DOCUMENT_TYPES;
+export const GENDERS = { femenino: 'Femenino', masculino: 'Masculino', otro: 'Otro' } as const;
+export type Gender = keyof typeof GENDERS;
+/** Comprobante que emite Caja por cada pago. */
+export const RECEIPT_TYPES = { boleta: 'Boleta', factura: 'Factura' } as const;
+export type ReceiptType = keyof typeof RECEIPT_TYPES;

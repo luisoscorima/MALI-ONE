@@ -188,6 +188,30 @@ describe('channel-apply · enlace de ONE en el primer mensaje', () => {
   });
 });
 
+describe('channel-apply · línea de WhatsApp de una sede', () => {
+  async function arrive(payload: Record<string, unknown>) {
+    let captured: Record<string, unknown> = {};
+    const intake = { ingestCapture: async (input: Record<string, unknown>) => { captured = input; return { created: true, opportunity: { id: 'o1' } }; } };
+    const prisma = { educacionCatalogSede: { findUnique: async ({ where }: { where: { waPhoneNumberId: string } }) =>
+      where.waPhoneNumberId === '146' ? { nombre: 'Pueblo Libre' } : null } };
+    const service = new EducacionChannelApplyService(prisma as never, intake as never, {} as never);
+    await (service as unknown as { applyWaArrival: (p: Record<string, unknown>, at: Date) => Promise<unknown> })
+      .applyWaArrival({ area: 'educacion', event_key: 'k1', ...payload }, new Date('2026-12-15T12:00:00Z'));
+    return captured;
+  }
+
+  it('la línea de la sede da la sede de interés y Norte/Centro/Sur cuentan como Cursos de Arte', async () => {
+    const input = await arrive({ channel: 'organic_wa', category: 'centro', wa_phone_number_id: '146' });
+    assert.equal(input.interestSede, 'Pueblo Libre');
+    assert.equal(input.category, 'ca');
+  });
+
+  it('una línea sin sede no pone sede; la sede que ya trae la llegada no se pisa', async () => {
+    assert.equal((await arrive({ category: 'general', wa_phone_number_id: '999' })).interestSede, undefined);
+    assert.equal((await arrive({ category: 'ep', sede: 'Virtual', wa_phone_number_id: '146' })).interestSede, 'Virtual');
+  });
+});
+
 describe('Prospectia · enlace de ONE en el primer mensaje', () => {
   const { normalizeWhatsappText } = require('../links/whatsapp-ref.util') as typeof import('../links/whatsapp-ref.util');
   const { ProspectiaIngestService } = require('./prospectia/prospectia-ingest.service') as typeof import('./prospectia/prospectia-ingest.service');

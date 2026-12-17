@@ -12,7 +12,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { EDUCACION_CLOSE_REASONS, isOpenEducacionStage, limaDayKey, normalizeEducacionStage } from '../educacion-stages';
 import { MIN_PARTICIPANT_AGE_YEARS } from '@mali-one/shared';
-import { personPlace } from '../educacion-sale-data';
+import { documentProblem, personPlace } from '../educacion-sale-data';
 import { matchPersonBySignals, resolvePersonBySignals } from '../educacion-person-identity';
 import { EducacionCaptacionService } from '../educacion-captacion.service';
 
@@ -363,10 +363,14 @@ export class EducacionOpportunityService {
     phone?: string;
     name?: string; lastName?: string; email?: string | null; documentId?: string | null;
     birthDate?: string | null; district?: string | null; department?: string | null;
+    documentType?: string; gender?: string; address?: string | null;
   }) {
-    const person = await this.prisma.educacionPerson.findUnique({ where: { id }, select: { id: true } });
+    const person = await this.prisma.educacionPerson.findUnique({ where: { id }, select: { id: true, documentId: true, documentType: true } });
     if (!person) throw new NotFoundException('Persona no encontrada');
     const text = (value?: string | null) => (value === undefined ? undefined : value?.trim() || null);
+    const document = documentProblem(input.documentType ?? person.documentType,
+      input.documentId === undefined ? person.documentId : text(input.documentId)?.toUpperCase());
+    if (document) throw new BadRequestException(document);
     let place: ReturnType<typeof personPlace>;
     try {
       place = personPlace(text(input.district), text(input.department));
@@ -397,6 +401,9 @@ export class EducacionOpportunityService {
         birthDate,
         district: place.district,
         department: place.department,
+        documentType: input.documentType,
+        gender: input.gender,
+        address: text(input.address),
       },
     });
     return {
@@ -404,6 +411,7 @@ export class EducacionOpportunityService {
       document_id: updated.documentId, birth_date: updated.birthDate?.toISOString().slice(0, 10) ?? null,
       district: updated.district,
       department: updated.department,
+      document_type: updated.documentType, gender: updated.gender, address: updated.address,
     };
   }
 

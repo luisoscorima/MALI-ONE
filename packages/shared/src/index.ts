@@ -1066,6 +1066,12 @@ export {
   LIMA_DISTRICTS,
   PERU_DEPARTMENTS,
   MIN_PARTICIPANT_AGE_YEARS,
+  DOCUMENT_TYPES,
+  GENDERS,
+  RECEIPT_TYPES,
+  type DocumentType,
+  type Gender,
+  type ReceiptType,
   normalizePersonName,
 } from './educacion-leads';
 

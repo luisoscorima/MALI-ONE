@@ -11,6 +11,8 @@ const fullName = (row: { name: string | null; last_name?: string | null } | null
 const day = (iso: string) => new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeZone: 'America/Lima' }).format(new Date(iso));
 const money = (amount: number) => new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN' }).format(amount);
 
+const PAY_STATUS: Record<string, string> = { pending: 'En Caja', observed: 'Observado por Caja', confirmed: 'Validado' };
+
 /**
  * Familia del contacto: quién participa en este ciclo, quiénes son de la familia (aunque escriban desde
  * otros números) y el historial de cada participante con quién lo matriculó, pagos y comprobantes.
@@ -234,6 +236,34 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
         {joinForm}
       </section>
     </>}
+    <section className="space-y-3" aria-labelledby="history-title">
+      <h4 id="history-title" className="font-semibold">Pagos por alumno</h4>
+      {!byParticipant.length && <p className="text-sm text-muted-foreground">Aún no hay ciclos de esta familia.</p>}
+      {byParticipant.map(({ member, cycles }) => <div key={member.id} className="space-y-2">
+        <p className="text-sm font-medium">{fullName(member)}{member.document_id ? ` · Doc. ${member.document_id}` : ''}</p>
+        <ol className="space-y-2">
+          {cycles.map(cycle => <li key={cycle.id} className={`rounded-md border p-2 text-sm ${cycle.id === opportunityId ? 'border-primary' : ''}`}>
+            <p className="font-medium">
+              {day(cycle.created_at)} · {[cycle.sold ?? cycle.interest_course, cycle.interest_sede].filter(Boolean).join(' · ') || 'Curso por definir'}
+              {cycle.id !== opportunityId && <a className="ml-2 text-primary underline" href={'?ciclo=' + encodeURIComponent(cycle.id)}>Ver ficha</a>}
+              {cycle.id === opportunityId ? ' (este ciclo)' : ''}
+            </p>
+            <p className="text-muted-foreground">
+              Escribió {cycle.contact.name ?? 'sin nombre'} · {stageLabel(cycle.stage_slug)}
+              {cycle.advisor_email ? ` · Asesor ${cycle.advisor_email}` : ''}
+            </p>
+            {cycle.payments.length > 0 && <ul className="mt-1 space-y-0.5 text-muted-foreground">
+              {cycle.payments.map((pay, index) => <li key={index}>
+                {day(pay.paid_at)} · {money(pay.amount)} · {PAY_STATUS[pay.status ?? 'confirmed'] ?? pay.status}
+                {pay.receipt_number ? ` · ${pay.receipt_type === 'factura' ? 'Factura' : 'Boleta'} ${pay.receipt_number}` : ''}
+                {pay.courses?.length ? ` · ${pay.courses.join(' + ')}` : ''}
+              </li>)}
+              {cycle.amount_agreed != null && <li>Precio acordado {money(cycle.amount_agreed)}</li>}
+            </ul>}
+          </li>)}
+        </ol>
+      </div>)}
+    </section>
 
     {!solo && <>
     {canEdit && available.length >= 2 && <section className="space-y-3 rounded-lg border p-4">
@@ -266,30 +296,6 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
         <Button disabled={busy || shares.length < 2 || difference !== 0 || code.trim().length < 4} type="submit">Enviar reparto a Caja</Button>
       </form>}
     </section>}
-    <section className="space-y-3" aria-labelledby="history-title">
-      <h4 id="history-title" className="font-semibold">Historial por participante</h4>
-      {!byParticipant.length && <p className="text-sm text-muted-foreground">Aún no hay ciclos de esta familia.</p>}
-      {byParticipant.map(({ member, cycles }) => <div key={member.id} className="space-y-2">
-        <p className="text-sm font-medium">{fullName(member)}{member.document_id ? ` · Doc. ${member.document_id}` : ''}</p>
-        <ol className="space-y-2">
-          {cycles.map(cycle => <li key={cycle.id} className={`rounded-md border p-2 text-sm ${cycle.id === opportunityId ? 'border-primary' : ''}`}>
-            <p className="font-medium">
-              {day(cycle.created_at)} · {[cycle.sold ?? cycle.interest_course, cycle.interest_sede].filter(Boolean).join(' · ') || 'Curso por definir'}
-              {cycle.id !== opportunityId && <a className="ml-2 text-primary underline" href={'?ciclo=' + encodeURIComponent(cycle.id)}>Ver ficha</a>}
-              {cycle.id === opportunityId ? ' (este ciclo)' : ''}
-            </p>
-            <p className="text-muted-foreground">
-              Escribió {cycle.contact.name ?? 'sin nombre'} · {stageLabel(cycle.stage_slug)}
-              {cycle.advisor_email ? ` · Asesor ${cycle.advisor_email}` : ''}
-            </p>
-            {cycle.payments.length > 0 && <p className="text-muted-foreground">
-              {cycle.payments.map(pay => `${money(pay.amount)}${pay.receipt_number ? ` · ${pay.receipt_number}` : ''} · ${day(pay.paid_at)}`).join(' | ')}
-              {cycle.amount_agreed != null ? ` (acordado ${money(cycle.amount_agreed)})` : ''}
-            </p>}
-          </li>)}
-        </ol>
-      </div>)}
-    </section>
     </>}
   </div>;
 }

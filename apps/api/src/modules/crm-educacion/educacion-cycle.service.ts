@@ -93,11 +93,13 @@ export function captacionDto(c: Pick<Captacion, 'source' | 'medium' | 'campaign'
 function saleFicha(person: {
   id: string; name: string | null; lastName: string | null; phone: string | null; email: string | null;
   documentId: string | null; birthDate: Date | null; district: string | null; department: string | null;
+  documentType: string | null; gender: string | null; address: string | null;
 }) {
   return {
     id: person.id, name: person.name, last_name: person.lastName, phone: person.phone, email: person.email,
     document_id: person.documentId, birth_date: person.birthDate?.toISOString().slice(0, 10) ?? null, district: person.district,
     department: person.department,
+    document_type: person.documentType, gender: person.gender, address: person.address,
   };
 }
 
@@ -775,6 +777,8 @@ export class EducacionCycleService {
             observed_reports: sale.paymentReports.filter(r => r.status === 'observed').map(r => ({
               id: r.id, amount: Number(r.amount), code: r.reportedTxnCode, method: r.reportedMethod,
               note: r.observedNote, item: r.soldItem,
+              // Todo el carrito reportado, para prellenarlo al corregir.
+              items: r.soldItems ?? (r.soldItem ? [r.soldItem] : []),
             })),
             pending_reports: sale.paymentReports.filter(r => r.status === 'pending').map(r => ({
               id: r.id,
@@ -1142,6 +1146,13 @@ export class EducacionCycleService {
       select: { personId: true, beneficiary: { select: { id: true, name: true, lastName: true } } },
       orderBy: { id: 'asc' },
     }) : [];
+    // Historial del cliente: cuántos ciclos tiene (abiertos y cerrados) dentro del alcance de quien mira.
+    const cycleCounts = personIds.length ? await this.prisma.educacionOpportunity.groupBy({
+      by: ['personId'],
+      // Mismo alcance que «Historial de ciclos» (cartera del asesor elegido).
+      where: { ...(portfolio && (!isCoordinator || advisor) ? { AND: [scope] } : {}), personId: { in: personIds } },
+      _count: { _all: true },
+    }) : [];
     return {
       items: visible.map(item => {
         const beneficiaries = new Map<string, { id: string; name: string | null; last_name: string | null }>();
@@ -1150,7 +1161,8 @@ export class EducacionCycleService {
           if (!beneficiary) continue;
           if (relation.personId === item.person.id) beneficiaries.set(beneficiary.id, { id: beneficiary.id, name: beneficiary.name, last_name: beneficiary.lastName });
         }
-        return { ...item, contact_beneficiaries: [...beneficiaries.values()] };
+        const cycles = cycleCounts.find(row => row.personId === item.person.id)?._count._all ?? 1;
+        return { ...item, contact_beneficiaries: [...beneficiaries.values()], contact_cycles: cycles };
       }),
       total: oneTotal,
       page,

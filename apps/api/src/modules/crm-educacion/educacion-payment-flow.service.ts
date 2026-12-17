@@ -13,8 +13,11 @@ import { toCategory } from './educacion-lead-entry.service';
 import { normalizeEducacionStage } from './educacion-stages';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
+import { ofertaCodigo } from '../catalog-educacion/sige-ofertas';
 import {
+  cartShares,
   DOCUMENT_PATTERN,
+  invoiceProblem,
   missingSaleData,
   PAYMENT_METHODS_WITHOUT_TREASURY,
   type PaymentMethodWithoutTreasury,
@@ -94,6 +97,14 @@ export class EducacionPaymentFlowService {
     actorEmail: string;
     participantId?: string;
     source?: 'mali_one' | 'mali_whatsapp';
+    /** Oferta de SIGE: fija curso, horario y sede (Cursos de Arte). */
+    offerId?: string;
+    /** Carrito: varios cursos (oferta o ítem) pagados con esta operación; reemplaza offerId/item. */
+    lines?: Array<{ offerId?: string; item?: SoldItem }>;
+    /** Boleta o factura (con RUC y razón social). */
+    receipt?: { type: 'boleta' | 'factura'; ruc?: string | null; name?: string | null };
+    /** Anotaciones del asesor para Caja. */
+    cajaNote?: string | null;
   }, transaction?: Prisma.TransactionClient) {
     if (!(Number(input.amountAgreed) > 0)) throw new BadRequestException('Indica el importe del pago');
     if (input.priceTotal != null && Number(input.priceTotal) < Number(input.amountAgreed)) {
@@ -107,6 +118,8 @@ export class EducacionPaymentFlowService {
         ? 'Indica el N° de operación'
         : 'Indica el código de la operación o repórtalo sin operación en Treasury');
     }
+    const invoice = input.receipt && invoiceProblem(input.receipt.type, input.receipt.ruc?.trim(), input.receipt.name);
+    if (invoice) throw new BadRequestException(invoice);
     const notes = without
       ? `Sin operación en Treasury · ${PAYMENT_METHODS_WITHOUT_TREASURY[without.method]}${without.note?.trim() ? `: ${without.note.trim()}` : ''}`
       : null;
@@ -132,13 +145,35 @@ export class EducacionPaymentFlowService {
       throw new BadRequestException('La URL del comprobante debe ser http(s)');
     }
 
-    const sold = input.item ? await this.soldItem(input.item) : null;
-    if (sold?.catalogRef.startsWith('curso:') && (!sold.schedule || !sold.sede)) {
-      throw new BadRequestException('Completa el horario y la sede del curso');
+    const lines = input.lines?.length ? input.lines
+      : input.offerId || input.item ? [{ offerId: input.offerId, item: input.item }] : [];
+    if (lines.length > 10) throw new BadRequestException('Un pago lleva hasta 10 cursos');
+    const solds: Array<Awaited<ReturnType<typeof this.soldItem>>> = [];
+    const offers: Array<Awaited<ReturnType<typeof this.saleOffer>>> = [];
+    for (const line of lines) {
+      const offer = line.offerId ? await this.saleOffer(line.offerId) : null;
+      if (offer && line.item?.catalogRef && line.item.catalogRef !== offer.item.catalogRef) {
+        throw new BadRequestException('El horario elegido es de otro curso');
+      }
+      if (offer) offers.push(offer);
+      if (!offer && !line.item) throw new BadRequestException('Elige el curso de cada línea');
+      const sold = await this.soldItem(offer?.item ?? line.item!);
+      // Extensión Profesional (programa o curso de sus líneas) va con versión y modalidad; Cursos de Arte, con horario y sede.
+      const epCourse = sold.catalogRef.startsWith('curso:') && await this.prisma.educacionCatalogCurso.count({
+        where: { id: sold.catalogRef.slice(6), area: { codigo: { in: ['DCC', 'ACL'] } } },
+      }) > 0;
+      if (sold.catalogRef.startsWith('curso:') && !epCourse && (!sold.schedule || !sold.sede)) {
+        throw new BadRequestException('Completa el horario y la sede del curso');
+      }
+      if ((sold.catalogRef.startsWith('programa:') || epCourse) && (!sold.version || !sold.modality)) {
+        throw new BadRequestException('Completa la versión y la modalidad del programa');
+      }
+      solds.push(sold);
     }
-    if (sold?.catalogRef.startsWith('programa:') && (!sold.version || !sold.modality)) {
-      throw new BadRequestException('Completa la versión y la modalidad del programa');
-    }
+    const sedes = new Set(solds.map(item => item.sede?.toLowerCase()).filter(Boolean));
+    if (sedes.size > 1) throw new BadRequestException('Los cursos de un mismo pago son de una sola sede');
+    if (new Set(offers.map(offer => offer.id)).size < offers.length) throw new BadRequestException('Ese horario ya está en el pago');
+    const sold = solds[0] ?? null;
     const image = input.proofImage ? Buffer.from(input.proofImage, 'base64') : null;
     const mime = image && image.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg'
       : image && image.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'image/png'
@@ -245,6 +280,14 @@ export class EducacionPaymentFlowService {
           notes,
           correctedFromId: original?.id,
           soldItem: sold ?? original?.soldItem ?? undefined,
+          soldItems: solds.length > 1 ? solds : sold ? Prisma.DbNull : original?.soldItems ?? undefined,
+          participantId: beneficiary.id,
+          ofertaId: offers[0]?.id ?? (sold ? null : original?.ofertaId),
+          ofertaCodigo: offers.length ? offers.map(offer => offer.codigo).join(', ') : sold ? null : original?.ofertaCodigo,
+          receiptType: input.receipt?.type ?? original?.receiptType,
+          invoiceRuc: input.receipt?.type === 'factura' ? input.receipt.ruc?.trim() : input.receipt ? null : original?.invoiceRuc,
+          invoiceName: input.receipt?.type === 'factura' ? input.receipt.name?.trim() : input.receipt ? null : original?.invoiceName,
+          cajaNote: input.cajaNote?.trim() || null,
           proofUrl: proofUrl ?? original?.proofUrl,
           proof: image && mime ? { create: { image, mime } } : original?.proof
             ? { create: { image: original.proof.image, mime: original.proof.mime } } : undefined,
@@ -464,6 +507,7 @@ export class EducacionPaymentFlowService {
     const rows = await this.prisma.$queryRaw<Array<{
       reason: string; sale_id: string | null; opportunity_id: string | null;
       wa_cycle_id: number | null; code: string | null; advisor: string | null; total: number;
+      person: string | null; amount: string | null;
     }>>`
       WITH pendientes AS (
         SELECT o.id AS opportunity_id, NULL::text AS sale_id, o."waCycleId" AS wa_cycle_id,
@@ -512,10 +556,18 @@ export class EducacionPaymentFlowService {
         LEFT JOIN "EducacionOpportunity" o ON o.id = COALESCE(s."opportunityId", CASE WHEN wa.n = 1 THEN wa.id END)
         WHERE s.status <> 'cancelled'
       )
-      SELECT *, (count(*) OVER ())::int AS total FROM (
+      SELECT issues.*, (count(*) OVER ())::int AS total,
+        -- Datos legibles para Caja (los ids quedan solo para abrir la ficha).
+        COALESCE(NULLIF(trim(concat_ws(' ', p.name, p."lastName")), ''), s2."buyerName") AS person,
+        s2."amountAgreed"::text AS amount
+      FROM (
         SELECT * FROM pendientes UNION ALL SELECT * FROM ventas WHERE reason IS NOT NULL
-      ) issues ORDER BY sale_id NULLS FIRST, opportunity_id LIMIT ${size} OFFSET ${offset}`;
-    return { items: rows, total: rows[0]?.total ?? 0, limit: size };
+      ) issues
+      LEFT JOIN "EducacionOpportunity" o2 ON o2.id = issues.opportunity_id
+      LEFT JOIN "EducacionPerson" p ON p.id = o2."personId"
+      LEFT JOIN "EducacionSale" s2 ON s2.id = issues.sale_id
+      ORDER BY sale_id NULLS FIRST, opportunity_id LIMIT ${size} OFFSET ${offset}`;
+    return { items: rows.map(row => ({ ...row, amount: row.amount === null ? null : Number(row.amount) })), total: rows[0]?.total ?? 0, limit: size };
   }
 
   async listCaja(status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending', filters: {
@@ -619,7 +671,11 @@ export class EducacionPaymentFlowService {
           report_id: report.id,
           application_id: report.applicationId,
           report_status: report.status,
+          receipt_type: report.receiptType, invoice_ruc: report.invoiceRuc, invoice_name: report.invoiceName,
+          caja_note: report.cajaNote, oferta_codigo: report.ofertaCodigo,
           receipt_number: sale.applications.find(a => a.id === report.applicationId)?.receiptNumber ?? null,
+          /** Fecha de boleteo: la pone el sistema al validar Caja. */
+          billed_at: sale.applications.find(a => a.id === report.applicationId)?.validatedAt.toISOString() ?? null,
           opportunity_id: row.id,
           sale_id: sale.id,
           reported_at: report.createdAt.toISOString(),
@@ -636,6 +692,11 @@ export class EducacionPaymentFlowService {
             catalog_ref: item.catalogRef, label: item.label, version: item.version,
             modality: item.modality, schedule: item.schedule, sede: item.sede,
           } : null,
+          /** Carrito: los demás cursos de este pago (Caja confirma todos). */
+          extra_items: ((report.soldItems as unknown as Array<typeof sale.items[number]> | null) ?? []).slice(1).map(extra => ({
+            catalog_ref: extra.catalogRef, label: extra.label, version: extra.version,
+            modality: extra.modality, schedule: extra.schedule, sede: extra.sede,
+          })),
           currency: sale.currency ?? 'PEN',
           amount_agreed: agreed,
           amount_applied: applied,
@@ -823,6 +884,8 @@ export class EducacionPaymentFlowService {
     /** Obligatoria sin Treasury; con Treasury se toma de la operación. */
     paidAt?: Date;
     item: SoldItem;
+    /** Carrito: los demás cursos del mismo pago. */
+    extraItems?: SoldItem[];
     actorEmail: string;
   }) {
     if (!(input.amountApplied > 0)) {
@@ -831,6 +894,7 @@ export class EducacionPaymentFlowService {
     const receiptNumber = input.receiptNumber?.trim().toUpperCase();
     if (!receiptNumber || receiptNumber.length < 3) throw new BadRequestException('Indica el N° de comprobante');
     const item = await this.soldItem(input.item);
+    const extras = await Promise.all((input.extraItems ?? []).map(extra => this.soldItem(extra)));
     const withTreasury = input.provider !== SIN_OPERACION;
     if (!withTreasury && !input.paidAt) throw new BadRequestException('Indica la fecha de pago');
     const providerPaymentId = withTreasury ? input.providerPaymentId?.trim() : `${SIN_OPERACION}:${randomUUID()}`;
@@ -977,15 +1041,23 @@ export class EducacionPaymentFlowService {
       if (report) {
         await tx.educacionPaymentReport.update({
           where: { id: report.id, status: 'pending' },
-          data: { status: 'confirmed', soldItem: item, confirmedAt: new Date(), applicationId: application.id },
+          data: {
+            status: 'confirmed', soldItem: item, soldItems: extras.length ? [item, ...extras] : Prisma.DbNull,
+            confirmedAt: new Date(), applicationId: application.id,
+          },
         });
       }
       const remainingPending = await tx.educacionPaymentReport.count({
         where: { saleId: sale.id, status: 'pending' },
       });
       const observed = await tx.educacionPaymentReport.count({ where: { saleId: sale.id, status: 'observed' } });
-      const items = await tx.educacionSaleItem.updateMany({ where: { saleId: sale.id }, data: item });
-      if (!items.count) await tx.educacionSaleItem.create({ data: { ...item, saleId: sale.id, amount: sale.amountAgreed } });
+      // Una venta de un curso se corrige entera; con carrito (o ya con varios cursos) se actualiza curso por curso.
+      if (!extras.length && await tx.educacionSaleItem.count({ where: { saleId: sale.id } }) <= 1) {
+        const items = await tx.educacionSaleItem.updateMany({ where: { saleId: sale.id }, data: item });
+        if (!items.count) await tx.educacionSaleItem.create({ data: { ...item, saleId: sale.id, amount: sale.amountAgreed } });
+      } else {
+        await syncCartItems(tx, sale.id, [item, ...extras], Number(sale.amountAgreed));
+      }
 
       const paymentStatus = next >= agreed - 0.009 ? 'pagado' : 'parcial';
       let closedAsWon = false;
@@ -1095,6 +1167,25 @@ export class EducacionPaymentFlowService {
     });
   }
 
+  /** Oferta vigente de SIGE con vacantes: da el curso, el horario (edad · días) y la sede de lo vendido. */
+  private async saleOffer(id: string) {
+    const row = await this.prisma.educacionCatalogOferta.findUnique({
+      where: { id },
+      include: { curso: { select: { codigo: true, area: { select: { codigo: true } } } }, sede: { select: { nombre: true, slug: true } } },
+    });
+    if (!row?.vigente || !row.cursoId) throw new BadRequestException('El horario ya no está vigente. Vuelve a elegirlo.');
+    if (row.libres <= 0) throw new BadRequestException('El horario ya no tiene vacantes');
+    return {
+      id: row.id,
+      codigo: ofertaCodigo({ linea: row.curso?.area?.codigo, curso: row.curso?.codigo, sedeSlug: row.sede?.slug, fechaInicio: row.fechaInicio }),
+      item: {
+        catalogRef: `curso:${row.cursoId}`,
+        schedule: [row.edad, row.horario, row.periodo].filter(Boolean).join(' · '),
+        sede: row.sede?.nombre ?? row.sedeNombre,
+      },
+    };
+  }
+
   /** Lo vendido debe existir en el catálogo: programa para Extensión Profesional, curso para el resto. */
   private async soldItem(input: SoldItem) {
     const [kind, id] = String(input?.catalogRef ?? '').split(':');
@@ -1167,5 +1258,28 @@ export class EducacionPaymentFlowService {
       codes: [row.externalReference, row.paymentId],
       transactedAt: row.createdAtMp,
     };
+  }
+}
+
+/**
+ * Carrito confirmado: un ítem de venta por curso. Reusa los que ya existen (por curso o sin curso aún) y crea los que faltan.
+ * shortcut: el precio por curso no se pide; el importe de la venta se reparte en partes iguales entre sus cursos. Pedirlo si la boleta lo necesita.
+ */
+async function syncCartItems(tx: Prisma.TransactionClient, saleId: string, items: Array<{
+  catalogRef: string; label: string; version: string | null; modality: string | null; schedule: string | null; sede: string | null;
+}>, total: number) {
+  const existing = await tx.educacionSaleItem.findMany({ where: { saleId }, orderBy: { id: 'asc' } });
+  const free = [...existing];
+  for (const item of items) {
+    const match = free.findIndex(row => row.catalogRef === item.catalogRef && row.schedule === item.schedule);
+    const reuse = match >= 0 ? match : free.findIndex(row => !row.catalogRef);
+    const row = reuse >= 0 ? free.splice(reuse, 1)[0] : null;
+    if (row) await tx.educacionSaleItem.update({ where: { id: row.id }, data: item });
+    else await tx.educacionSaleItem.create({ data: { ...item, saleId, amount: 0 } });
+  }
+  const all = await tx.educacionSaleItem.findMany({ where: { saleId }, orderBy: { id: 'asc' }, select: { id: true } });
+  const shares = cartShares(total, all.length);
+  for (const [index, row] of all.entries()) {
+    await tx.educacionSaleItem.update({ where: { id: row.id }, data: { amount: new Prisma.Decimal(shares[index]) } });
   }
 }

@@ -1,4 +1,7 @@
 import type {
+  DocumentType,
+  Gender,
+  ReceiptType,
   AppModule,
   AppUserDto,
   AuthUser,
@@ -311,6 +314,8 @@ async function request<T>(
 type EducacionOfertaDto = {
   id: string;
   nombre: string;
+  codigo: string | null;
+  crmDisponible: boolean;
   precio: number | null;
   descuento: string | null;
   horario: string | null;
@@ -320,6 +325,13 @@ type EducacionOfertaDto = {
   area: { id: string; nombre: string; parentNombre: string | null } | null;
   cursos?: { id: string; nombre: string }[];
 };
+
+export type EducacionSigeOferta = {
+  id: string; sigeId: number; periodo: string; edad: string | null; horario: string; docente: string | null;
+  fechaInicio: string; fechaFin: string; matriculados: number; libres: number;
+  cursoId: string | null; curso: string; sedeId: string | null; sede: string | null; codigo: string | null;
+};
+export type EducacionSigeOfertas = { syncedAt: string | null; enabled: boolean; items: EducacionSigeOferta[] };
 
 type EducacionOfertaInput = {
   nombre: string;
@@ -426,7 +438,10 @@ type PendingPerson = {
 };
 
 /** Ficha de persona con los datos que Caja necesita para boletear. */
-export type CrmEducationSalePerson = PendingPerson & { birth_date: string | null; district: string | null; department: string | null };
+export type CrmEducationSalePerson = PendingPerson & {
+  birth_date: string | null; district: string | null; department: string | null;
+  document_type?: DocumentType | null; gender?: Gender | null; address?: string | null;
+};
 
 /** Familia: miembros y todos sus ciclos, para seguir a cada participante. */
 export type CrmEducationFamilyMember = {
@@ -450,7 +465,11 @@ export type CrmEducationFamily = {
     stage_slug: string; closed_at: string | null; advisor_email: string | null;
     contact: { id: string; name: string | null }; participant: { id: string; name: string | null };
     payment_pending: boolean; sold: string | null; amount_agreed: number | null;
-    payments: Array<{ amount: number; receipt_number: string | null; paid_at: string }>;
+    payments: Array<{
+      amount: number; receipt_number: string | null; paid_at: string;
+      /** pending = en Caja, observed = Caja observó, confirmed = validado. */
+      status?: string; receipt_type?: string | null; courses?: string[];
+    }>;
   }>;
 };
 
@@ -464,6 +483,8 @@ export type CrmEducationSaleOptions = {
   cursos: Array<{ id: string; nombre: string; horario: string | null }>;
   programas: Array<{ id: string; nombre: string }>;
   sedes: Array<{ id: string; nombre: string; slug: string }>;
+  /** Extensión Profesional: programas y cursos; `crm` = el asesor puede ofrecerlo. */
+  ep?: Array<{ ref: string; nombre: string; crm: boolean }>;
 };
 
 /** Un reporte de pago de Caja (varios por ciclo). */
@@ -472,11 +493,17 @@ export type CrmEducationPendingPayment = {
   /** Validación de Caja de este reporte (para anularla). */
   application_id?: string | null;
   report_id: string; report_status?: 'pending' | 'confirmed' | 'observed' | string;
+  receipt_type?: ReceiptType | null; invoice_ruc?: string | null; invoice_name?: string | null;
+  /** Fecha de boleteo (validación de Caja). */
+  billed_at?: string | null;
+  caja_note?: string | null; oferta_codigo?: string | null;
   opportunity_id: string; sale_id: string | null; reported_at: string | null; stage_slug: string; closed: boolean;
   category: string; interest_course: string | null; interest_sede: string | null; advisor_email: string | null;
   person: PendingPerson; beneficiary: PendingPerson | null;
   missing_fields: string[];
   item: CrmEducationSoldItem | null;
+  /** Carrito: los demás cursos del mismo pago. */
+  extra_items?: CrmEducationSoldItem[];
   currency: string; amount_agreed: number; amount_applied: number; balance: number;
   /** Importe de este reporte (no el total de la venta). */
   report_amount: number;
@@ -1090,6 +1117,7 @@ export const api = {
     total: number; limit: number; items: Array<{
       reason: string; sale_id: string | null; opportunity_id: string | null;
       wa_cycle_id: number | null; code: string | null; advisor: string | null;
+      person: string | null; amount: number | null;
     }>;
   }>(`/api/crm-educacion/payments/reconciliation?page=${page}`),
   listCrmEducationPendingPayments: (status: 'pending' | 'confirmed' | 'observed' | 'all', filters: {
@@ -1103,14 +1131,18 @@ export const api = {
     provider_payment_id?: string; amount_applied: number;
     receipt_number: string; paid_at?: string;
     item: { catalog_ref: string; version?: string; modality?: string; schedule?: string; sede?: string };
+    extra_items?: Array<{ catalog_ref: string; version?: string | null; modality?: string | null; schedule?: string | null; sede?: string | null }>;
   }) => request<{ closed_as_venta_exitosa: boolean; payment_status: string }>('/api/crm-educacion/payments/confirm-caja', {
     method: 'POST', body: JSON.stringify(body),
   }),
   getCrmEducationSaleOptions: () => request<CrmEducationSaleOptions>('/api/crm-educacion/sale-options'),
+  getCrmEducationSaleOffers: (sedeId: string) =>
+    request<EducacionSigeOfertas>(`/api/crm-educacion/sale-offers?${new URLSearchParams({ sede_id: sedeId })}`),
   patchCrmEducationPerson: (id: string, body: {
     phone?: string;
     name?: string; last_name?: string; email?: string; document_id?: string;
     birth_date?: string | null; district?: string | null; department?: string | null;
+    document_type?: DocumentType; gender?: Gender; address?: string | null;
   }) => request<CrmEducationSalePerson>(`/api/crm-educacion/persons/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(body),
   }),
@@ -1227,6 +1259,8 @@ export const api = {
           phone: string | null; email: string | null;
         };
         contact_beneficiaries?: Array<{ id: string; name: string | null; last_name: string | null }>;
+        /** Ciclos del cliente (abiertos y cerrados) en tu alcance. */
+        contact_cycles?: number;
         beneficiary: { id: string; name: string | null; last_name: string | null } | null;
       }>;
       total: number; page: number; limit: number; can_assign: boolean;
@@ -1300,7 +1334,8 @@ export const api = {
         payment_status: string; balance: number; status?: string; amount_agreed?: number;
         amount_applied?: number; reported_txn_code?: string | null;
         observed_reports?: Array<{ id: string; amount: number; code: string | null; method: CrmEducationPaymentMethod | null;
-          note: string | null; item: { catalogRef: string; schedule: string | null; sede: string | null; modality: string | null; version: string | null } | null }>;
+          note: string | null; item: { catalogRef: string; schedule: string | null; sede: string | null; modality: string | null; version: string | null } | null;
+          items?: Array<{ catalogRef: string; schedule: string | null; sede: string | null }> }>;
         pending_reports?: Array<{
           id: string; amount: number; reported_txn_code: string | null;
           reported_method: string | null; reported_at: string;
@@ -1362,6 +1397,9 @@ export const api = {
     item_label?: string;
     /** Comprobante opcional en base64 (jpeg/png/webp). */
     proof_image?: string;
+    offer_id?: string;
+    receipt_type?: ReceiptType; invoice_ruc?: string; invoice_name?: string;
+    caja_note?: string;
   }) => request<CrmEducationReportedPayment>(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/report-payment`, {
     method: 'POST', body: JSON.stringify(body),
   }),
@@ -1602,6 +1640,17 @@ export const api = {
     request<EducacionOfertaDto>(`/api/educacion-catalog/cursos/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteEducacionCatalogCurso: (id: string) =>
     request(`/api/educacion-catalog/cursos/${id}`, { method: 'DELETE' }),
+  setEducacionCatalogCrm: (kind: 'cursos' | 'programas', id: string, crmDisponible: boolean) =>
+    request<{ id: string; crmDisponible: boolean }>(`/api/educacion-catalog/${kind}/${id}/crm`, {
+      method: 'PATCH', body: JSON.stringify({ crmDisponible }),
+    }),
+  listEducacionCatalogOfertasSige: (params: { sedeId?: string; periodo?: string } = {}) =>
+    request<EducacionSigeOfertas>(`/api/educacion-catalog/ofertas?${new URLSearchParams(
+      Object.entries(params).filter(([, value]) => value) as [string, string][],
+    )}`),
+  syncEducacionCatalogOfertasSige: () =>
+    request<{ total?: number; created?: number; updated?: number; closed?: number; skipped?: boolean; reason?: string }>(
+      '/api/educacion-catalog/ofertas/sync', { method: 'POST' }),
   listEducacionCatalogProgramas: () => request<EducacionOfertaDto[]>('/api/educacion-catalog/programas'),
   createEducacionCatalogPrograma: (body: EducacionOfertaInput) =>
     request<EducacionOfertaDto>('/api/educacion-catalog/programas', { method: 'POST', body: JSON.stringify(body) }),

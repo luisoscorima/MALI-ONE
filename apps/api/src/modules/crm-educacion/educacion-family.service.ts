@@ -176,7 +176,11 @@ export class EducacionFamilyService {
             items: { select: { label: true, version: true, modality: true, schedule: true, sede: true } },
             applications: {
               where: { reversedAt: null }, orderBy: { createdAt: 'asc' },
-              select: { amountApplied: true, receiptNumber: true, paidAt: true, createdAt: true },
+              select: { id: true, amountApplied: true, receiptNumber: true, paidAt: true, createdAt: true },
+            },
+            paymentReports: {
+              where: { status: { in: ['pending', 'observed', 'confirmed'] } }, orderBy: { createdAt: 'asc' },
+              select: { amount: true, status: true, createdAt: true, applicationId: true, soldItem: true, soldItems: true, receiptType: true },
             },
           },
         },
@@ -223,14 +227,29 @@ export class EducacionFamilyService {
           advisor_email: row.advisorEmail,
           contact: { id: row.person.id, name: personName(row.person) },
           participant: { id: participant.id, name: personName(participant) },
-          sold: sale?.items[0] ? [sale.items[0].label, sale.items[0].version, sale.items[0].modality, sale.items[0].schedule, sale.items[0].sede]
-            .filter(Boolean).join(' · ') : null,
+          sold: sale?.items.length ? sale.items.map((item) => [item.label, item.version, item.modality, item.schedule, item.sede]
+            .filter(Boolean).join(' · ')).join(' | ') : null,
           amount_agreed: sale ? Number(sale.amountAgreed) : null,
-          payments: (sale?.applications ?? []).map((app) => ({
-            amount: Number(app.amountApplied),
-            receipt_number: app.receiptNumber,
-            paid_at: (app.paidAt ?? app.createdAt).toISOString(),
-          })),
+          // Cada pago con su estado en Caja; las validaciones sin reporte (antiguas o de WhatsApp) cuentan como validadas.
+          payments: [
+            ...(sale?.paymentReports ?? []).map((report) => {
+              const app = sale!.applications.find((row) => row.id === report.applicationId);
+              const items = (report.soldItems ?? (report.soldItem ? [report.soldItem] : [])) as Array<{ label?: string; schedule?: string | null }>;
+              return {
+                amount: Number(app?.amountApplied ?? report.amount),
+                receipt_number: app?.receiptNumber ?? null,
+                paid_at: (app?.paidAt ?? report.createdAt).toISOString(),
+                status: report.status,
+                receipt_type: report.receiptType,
+                courses: items.map((item) => [item.label, item.schedule].filter(Boolean).join(' · ')),
+              };
+            }),
+            ...(sale?.applications ?? []).filter((app) => !sale!.paymentReports.some((report) => report.applicationId === app.id))
+              .map((app) => ({
+                amount: Number(app.amountApplied), receipt_number: app.receiptNumber,
+                paid_at: (app.paidAt ?? app.createdAt).toISOString(), status: 'confirmed', receipt_type: null, courses: [] as string[],
+              })),
+          ],
         };
       }),
     };

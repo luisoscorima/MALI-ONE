@@ -53,6 +53,8 @@ function makeService(opts: {
   const apps: Array<{ data: Record<string, unknown> }> = [];
   const saleUpdates: Array<{ data: Record<string, unknown> }> = [];
   const itemUpdates: Array<{ data: Record<string, unknown> }> = [];
+  /** Ítems de la venta: nace con uno sin curso (el del reporte). */
+  const saleItems: Array<Record<string, unknown> & { id: string }> = [{ id: 'it-1', catalogRef: null, schedule: null }];
   const personUpdates: Array<{ data: Record<string, unknown> }> = [];
   const saleCreates: Array<{ data: Record<string, unknown> }> = [];
   const oppUpdates: Array<{ data: Record<string, unknown> }> = [];
@@ -90,7 +92,13 @@ function makeService(opts: {
     },
     educacionSaleItem: {
       updateMany: async (q: { data: Record<string, unknown> }) => { itemUpdates.push(q); return { count: 1 }; },
-      create: async (q: unknown) => q,
+      create: async (q: { data: Record<string, unknown> }) => { saleItems.push({ id: `it-${saleItems.length + 1}`, ...q.data }); return q; },
+      count: async () => saleItems.length,
+      findMany: async () => saleItems.map(row => ({ ...row })),
+      update: async (q: { where: { id: string }; data: Record<string, unknown> }) => {
+        Object.assign(saleItems.find(row => row.id === q.where.id)!, q.data);
+        return q;
+      },
     },
     educacionPaymentApplication: {
       aggregate: async () => ({ _sum: { amountApplied: depositSum } }),
@@ -118,7 +126,8 @@ function makeService(opts: {
     },
     niubizPayCashPayment: { findUnique: async () => null },
     mercadoPagoPayment: { findUnique: async () => null },
-    educacionCatalogPrograma: { findUnique: async (q: { where: { id: string } }) => (q.where.id === 'pg-1' ? { nombre: 'Gestión Cultural' } : null) },
+    educacionCatalogPrograma: { findUnique: async (q: { where: { id: string } }) => (
+      q.where.id === 'pg-1' ? { nombre: 'Gestión Cultural' } : q.where.id === 'pg-2' ? { nombre: 'Museografía' } : null) },
     educacionCatalogCurso: { findUnique: async () => null },
     educacionPerson: { update: async (q: { data: Record<string, unknown> }) => { personUpdates.push(q); return q; } },
     $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
@@ -132,6 +141,7 @@ function makeService(opts: {
     oppUpdates,
     itemUpdates,
     personUpdates,
+    saleItems,
   };
 }
 
@@ -280,6 +290,17 @@ describe('confirmByCaja · Treasury y Venta exitosa', () => {
     assert.equal(itemUpdates[0].data.label, 'Gestión Cultural');
     assert.equal(itemUpdates[0].data.version, '58');
     assert.equal(saleUpdates[0].data.billingStatus, 'boleteado');
+  });
+
+  it('carrito: un ítem de venta por curso y el importe repartido', async () => {
+    const { service, saleItems } = makeService({ sale: { ...baseSale }, opp: { ...baseOpp } });
+    await confirm(service, { extraItems: [{ catalogRef: 'programa:pg-2', version: '3', modality: 'virtual' }] });
+    assert.deepEqual(saleItems.map(row => row.label), ['Gestión Cultural', 'Museografía']);
+    const total = saleItems.reduce((sum, row) => sum + Number(row.amount), 0);
+    assert.equal(total.toFixed(2), Number(baseSale.amountAgreed).toFixed(2));
+    // Un pago posterior de un solo curso no borra el otro curso de la venta.
+    await confirm(service, { reportId: undefined });
+    assert.equal(saleItems.length, 2);
   });
 
   it('sin comprobante o sin programa del catálogo no valida', async () => {

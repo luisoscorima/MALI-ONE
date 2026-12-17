@@ -41,11 +41,12 @@ function parseCrmTab(raw: string | null): CrmTab {
 }
 
 const CRM_TOOL_LABELS: Record<Exclude<CrmTab, 'cola'>, string> = {
-  activities: 'Llamadas', payments: 'Pagos y Caja', tools: 'Importación e historial',
+  activities: 'Llamadas', payments: 'Pagos y Caja', tools: 'Historial de captaciones',
   contacts: 'Contactos de WhatsApp',
   opportunities: 'SLA y ciclos de WhatsApp', campaigns: 'Leads y ventas por Fuente',
 };
-const CRM_UTILITIES = ['campaigns', 'activities', 'payments', 'tools'] as const;
+// «Pagos y Caja» sale del menú: se atiende en la Bandeja (ficha y «Ver como: Caja»).
+const CRM_UTILITIES = ['campaigns', 'activities', 'tools'] as const;
 
 const CATEGORY_SCOPE_LABELS: Record<EducationCategoryScope, string> = {
   all: 'Todas',
@@ -226,7 +227,7 @@ export function CrmEducacionPage() {
   const [teamWork, setTeamWork] = useState(false);
   const needsTeamWork = tab === 'cola' && teamWork;
   const needsOpportunities = tab === 'opportunities';
-  const needsProspectiaStatus = tab === 'opportunities' || tab === 'tools';
+  const needsProspectiaStatus = tab === 'opportunities';
   const [contactQ, setContactQ] = useState('');
   const [debouncedContactQ, setDebouncedContactQ] = useState('');
   const [segment, setSegment] = useState('');
@@ -1044,7 +1045,7 @@ export function CrmEducacionPage() {
     />
     {tab !== 'cola' && <h2 className="text-xl font-semibold">{CRM_TOOL_LABELS[tab]}</h2>}
     {/* En la cola, la categoría está dentro de «Filtros». */}
-    {tab !== 'cola' && <div className="flex flex-wrap items-end gap-3">
+    {tab !== 'cola' && tab !== 'activities' && <div className="flex flex-wrap items-end gap-3">
       <div className="w-56 space-y-1">
         <Label>Categoría</Label>
         <Select value={categoria} onValueChange={changeCategoria}>
@@ -1320,8 +1321,7 @@ export function CrmEducacionPage() {
 
       <TabsContent value="activities" className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Lateral Llamadas Anura (también en timeline de Bandeja). Copiar solo `+51…`.
-          Match a Persona/Opportunity ONE (y ciclo WA si binding); unmatched visible, no abre ciclo solo.
+          Llamadas registradas por Anura. También aparecen en el historial de cada ciclo de la Bandeja.
         </p>
         <ActivityPanel />
       </TabsContent>
@@ -1333,30 +1333,9 @@ export function CrmEducacionPage() {
         <AssociatePaymentPanel initialCycleId={paymentCyclePrefill} />
       </TabsContent>
       <TabsContent value="tools" className="space-y-4">
-        <p className="text-sm text-muted-foreground">
-          Ingesta y captaciones. Etapas ONE en Bandeja; etapas WA en mali-whatsapp (UX estable / facade).
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={ingestingProspectia || prospectiaIngest.running || !prospectiaIngest.enabled}
-            onClick={() => void ingestProspectia()}
-          >
-            {ingestingProspectia || prospectiaIngest.running ? 'Ingesta Prospectia…' : 'Ingestar Prospectia'}
-          </Button>
-
-        </div>
-        {prospectiaIngest.lastRunAt && !prospectiaIngest.running && (
+        <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Última ingesta Prospectia: {formatDate(prospectiaIngest.lastRunAt)}
-            {prospectiaIngest.lastRunCreated ? ` (+${prospectiaIngest.lastRunCreated})` : ''}
-          </p>
-        )}
-        <div className="space-y-2 border-t border-border pt-4">
-          <h3 className="text-sm font-medium">Historial de captaciones</h3>
-          <p className="text-xs text-muted-foreground">
-            Orígenes/entradas (lateral de herramientas). Operación comercial: Bandeja.
+            Cada vez que un lead llega (formulario, anuncio, WhatsApp o enlace), antes de unirse a su ciclo.
           </p>
           <HistorialLeadsPanel categoria={categoria} />
         </div>
@@ -1896,14 +1875,6 @@ function AnuraCallDetail({ row }: { row: AnuraActivityRow }) {
 
 function ActivityPanel() {
   const toast = useToast();
-  const [cycleId, setCycleId] = useState('');
-  const [channel, setChannel] = useState('call');
-  const [result, setResult] = useState('attempted');
-  const [notes, setNotes] = useState('');
-  const [items, setItems] = useState<Array<{
-    id: string; channel: string; result: string; occurredAt: string; notes: string | null;
-    waCycleId?: number | null; externalRef?: string | null; direction?: string | null;
-  }>>([]);
   const [anuraRecent, setAnuraRecent] = useState<AnuraActivityRow[]>([]);
   const [anuraPage, setAnuraPage] = useState(1);
   const [anuraPages, setAnuraPages] = useState(0);
@@ -2037,48 +2008,6 @@ function ActivityPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al cambiar página
   }, [anuraPage]);
 
-  async function load() {
-    const waCycleId = Number(cycleId);
-    if (!Number.isInteger(waCycleId) || waCycleId < 1) {
-      toast.error('Indica el ID de ciclo WA');
-      return;
-    }
-    setBusy(true);
-    try {
-      const data = await api.listCrmEducationActivities(waCycleId);
-      setItems(data);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Error al cargar');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function create() {
-    const waCycleId = Number(cycleId);
-    if (!Number.isInteger(waCycleId) || waCycleId < 1) {
-      toast.error('Indica el ID de ciclo WA');
-      return;
-    }
-    setBusy(true);
-    try {
-      await api.createCrmEducationActivity({
-        waCycleId,
-        channel,
-        result,
-        occurredAt: new Date().toISOString(),
-        notes: notes.trim() || undefined,
-      });
-      toast.success('Actividad registrada');
-      setNotes('');
-      await load();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo registrar');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function importAnura() {
     setBusy(true);
     try {
@@ -2090,8 +2019,6 @@ function ActivityPanel() {
       toast.success(`Anura: ${resultImport.created} nuevas · ${resultImport.skipped} omitidas · ${resultImport.unmatched} sin ciclo`);
       if (anuraPage === 1) await loadAnuraRecent(1);
       else setAnuraPage(1);
-      const firstCycle = resultImport.items?.[0]?.waCycleId;
-      if (firstCycle) setCycleId(String(firstCycle));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'No se pudo importar Anura');
     } finally {
@@ -2139,55 +2066,6 @@ function ActivityPanel() {
               }
             />
           </>}
-    </div>
-    <div className="max-w-xl space-y-4 rounded-md border p-4">
-      <h3 className="text-sm font-semibold">Registrar actividad manual</h3>
-      <div className="space-y-1">
-        <Label>ID ciclo WA</Label>
-        <Input value={cycleId} onChange={(e) => setCycleId(e.target.value)} placeholder="Ej. 17089" />
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1">
-          <Label>Canal</Label>
-          <Select value={channel} onValueChange={setChannel}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="call">Llamada</SelectItem>
-              <SelectItem value="email">Email</SelectItem>
-              <SelectItem value="whatsapp">WhatsApp</SelectItem>
-              <SelectItem value="other">Otro</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="space-y-1">
-          <Label>Resultado</Label>
-          <Select value={result} onValueChange={setResult}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="attempted">Intento sin contacto</SelectItem>
-              <SelectItem value="reached">Contacto efectivo</SelectItem>
-              <SelectItem value="no_answer">No contesta</SelectItem>
-              <SelectItem value="left_voicemail">Buzón</SelectItem>
-              <SelectItem value="bounced">Rebotado</SelectItem>
-              <SelectItem value="other">Otro</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-      <div className="space-y-1">
-        <Label>Nota</Label>
-        <Input value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </div>
-      <div className="flex gap-2">
-        <Button type="button" variant="outline" disabled={busy} onClick={() => void load()}>Listar ciclo</Button>
-        <Button type="button" disabled={busy} onClick={() => void create()}>Registrar</Button>
-      </div>
-      {items.length > 0 && <ul className="space-y-1 text-sm text-muted-foreground">
-        {items.map((item) => <li key={item.id}>
-          {formatDate(item.occurredAt)} · {ACTIVITY_RESULT_LABELS[item.result] ?? item.result}
-          {item.notes?.trim() ? ` · ${item.notes.trim()}` : ''}
-        </li>)}
-      </ul>}
     </div>
   </div>;
 }

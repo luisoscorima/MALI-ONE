@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Copy } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
@@ -6,14 +6,14 @@ import {
   api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPendingPayment, type CrmEducationSaleOptions,
 } from '@/lib/api';
 import {
-  Badge, Button, Input, Label, Pagination, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Badge, Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input, Label, Pagination, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui';
 import { TreasuryStatusBadge } from './treasury-status';
 
 const PROVIDER_LABELS: Record<string, string> = { niubiz: 'Niubiz', paycash: 'PagoEfectivo', mercadopago: 'Mercado Pago' };
 const METHOD_LABELS = Object.fromEntries(CRM_EDUCATION_PAYMENT_METHODS);
-const MODALITIES: [string, string][] = [['presencial', 'Presencial'], ['virtual', 'Virtual'], ['hibrida', 'Híbrida']];
+export const MODALITIES: [string, string][] = [['presencial', 'Presencial'], ['virtual', 'Virtual'], ['hibrida', 'Híbrida']];
 const SIN_OPERACION = 'sin_operacion';
 type CajaTab = 'pending' | 'confirmed' | 'observed' | 'all';
 
@@ -37,9 +37,12 @@ function billingText(item: CrmEducationPendingPayment) {
     ['Contacto', fullName(item.person)], ['Teléfono', item.person.phone || student.phone],
     ['Correo', student.email || item.person.email], ['Curso o programa', sold?.label || item.interest_course],
     ['Horario', sold?.schedule], ['Sede', sold?.sede || item.interest_sede],
-    ['Versión', sold?.version], ['Modalidad', sold?.modality],
+    ['Otros cursos', item.extra_items?.map(extra => [extra.label, extra.schedule].filter(Boolean).join(' · ')).join(' | ')],
+    ['Versión', sold?.version], ['Modalidad', sold?.modality], ['Código de oferta', item.oferta_codigo],
+    ['Emitir', item.receipt_type === 'factura' ? `Factura · RUC ${item.invoice_ruc} · ${item.invoice_name}` : 'Boleta'],
     ['Importe', money(item.report_amount, item.currency)], ['Operación', item.reported_txn_code],
     ['Medio', item.reported_method && METHOD_LABELS[item.reported_method]], ['Fecha de reporte', when(item.reported_at)],
+    ['Fecha de boleteo', item.billed_at && when(item.billed_at)],
   ].filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`).join('\n');
 }
 
@@ -60,23 +63,25 @@ function Reconciliation({ reload }: { reload: number }) {
   if (error) return <AlertBanner variant="error">No se pudo comprobar la conciliación. Pulsa Actualizar.</AlertBanner>;
   if (!result?.total) return null;
   return <details className="rounded-lg border p-3 text-sm">
-    <summary className="cursor-pointer font-medium">Revisar conciliación ({result.total})</summary>
-    <p className="my-2 text-muted-foreground">Todos los casos, sin filtros. Verifica las referencias antes de registrar o validar un pago.</p>
+    <summary className="cursor-pointer font-medium">Por resolver ({result.total})</summary>
+    <p className="my-2 text-muted-foreground">Pagos y ventas que no cuadran, sin filtros. Abre la ficha para revisarlos antes de validar.</p>
     <ul className="divide-y">
       {result.items.map(item => <li key={item.sale_id || item.opportunity_id} className="py-2">
         <p className="font-medium">{item.reason}</p>
         <p className="break-words text-muted-foreground">{[
-          item.code && 'Operación ' + item.code, item.sale_id && 'Venta ' + item.sale_id,
-          item.opportunity_id && 'Ciclo ' + item.opportunity_id, item.wa_cycle_id && 'WA ' + item.wa_cycle_id,
-          item.advisor || 'Sin asesor',
-        ].filter(Boolean).join(' · ')}</p>
+          item.person || 'Persona sin identificar', item.amount != null && money(item.amount),
+          item.code && 'Operación ' + item.code, item.advisor || 'Sin asesor',
+        ].filter(Boolean).join(' · ')}
+          {item.opportunity_id && <a className="ml-2 text-primary underline" target="_blank" rel="noreferrer"
+            href={'?ciclo=' + encodeURIComponent(item.opportunity_id)}>Abrir ficha</a>}
+        </p>
       </li>)}
     </ul>
     <Pagination page={page} totalPages={Math.ceil(result.total / result.limit)} onPageChange={setPage} />
   </details>;
 }
 
-/** Vista Caja: tabs + tabla densa; validar en fila expandida. */
+/** Vista Caja: tabs + tabla densa; cada pago se valida en un modal. */
 export function CrmEducacionCajaPanel() {
   const toast = useToast();
   const [tab, setTab] = useState<CajaTab>('pending');
@@ -186,10 +191,9 @@ export function CrmEducacionCajaPanel() {
                       const course = item.item?.label || item.interest_course || '—';
                       const schedule = [item.item?.schedule, item.item?.sede || item.interest_sede].filter(Boolean).join(' · ') || '—';
                       const code = item.reported_txn_code || '—';
-                      return <Fragment key={item.report_id}>
-                        <tr
+                      return <tr key={item.report_id}
                           className={`cursor-pointer border-b hover:bg-muted/30 ${open ? 'bg-muted/40' : ''}`}
-                          onClick={() => setOpenId(open ? null : item.report_id)}>
+                          onClick={() => setOpenId(item.report_id)}>
                           <td className="px-2 py-1.5">
                             <CopyCell label="Nombre" value={fullName(item.person)} onCopy={copy} />
                             {item.person.phone ? <span className="block text-xs text-muted-foreground">{item.person.phone}</span> : null}
@@ -203,26 +207,38 @@ export function CrmEducacionCajaPanel() {
                             {item.reported_method ? <span className="block text-xs text-muted-foreground">{METHOD_LABELS[item.reported_method] ?? item.reported_method}</span> : null}
                           </td>
                           <td className="px-2 py-1.5"><Badge variant="secondary">{statusLabel(item.report_status)}</Badge></td>
-                          <td className="px-2 py-1.5 text-xs text-muted-foreground whitespace-nowrap">{when(item.reported_at)}</td>
+                          <td className="px-2 py-1.5 text-xs text-muted-foreground whitespace-nowrap">{when(item.reported_at)}
+                            {item.billed_at && <span className="block">Boleteado {when(item.billed_at)}</span>}</td>
                           <td className="px-2 py-1.5">
-                            <Button size="sm" variant="outline" onClick={event => {
-                              event.stopPropagation();
-                              void copy('Datos de facturación', billingText(item));
-                            }}><Copy aria-hidden="true" /> Copiar datos</Button>
+                            <span className="flex gap-1">
+                              <Button size="sm" onClick={event => { event.stopPropagation(); setOpenId(item.report_id); }}>
+                                {(item.report_status ?? 'pending') === 'pending' ? 'Validar' : 'Ver'}
+                              </Button>
+                              <Button size="sm" variant="outline" onClick={event => {
+                                event.stopPropagation();
+                                void copy('Datos de facturación', billingText(item));
+                              }}><Copy aria-hidden="true" /> Copiar datos</Button>
+                            </span>
                           </td>
-                        </tr>
-                        {open && <tr className="border-b bg-muted/20">
-                          <td colSpan={9} className="p-3" onClick={event => event.stopPropagation()}>
-                            {(item.report_status ?? 'pending') === 'pending' && options
-                              ? <PendingDetail item={item} options={options} onDone={refresh} />
-                              : <ReadOnlyDetail item={item} onDone={refresh} />}
-                          </td>
-                        </tr>}
-                      </Fragment>;
+                        </tr>;
                     })}
                   </tbody>
                 </table>
               </div>}
+        {(() => {
+          const selected = items?.find(item => item.report_id === openId);
+          return <Dialog open={Boolean(selected)} onOpenChange={value => { if (!value) setOpenId(null); }}>
+            <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
+              <DialogHeader>
+                <DialogTitle>{selected ? `${fullName(selected.beneficiary ?? selected.person)} · ${money(selected.report_amount, selected.currency)}` : 'Pago'}</DialogTitle>
+                <DialogDescription>{selected ? `${statusLabel(selected.report_status)} · reportado ${when(selected.reported_at)}` : ''}</DialogDescription>
+              </DialogHeader>
+              {selected && ((selected.report_status ?? 'pending') === 'pending' && options
+                ? <PendingDetail item={selected} options={options} onDone={() => { setOpenId(null); refresh(); }} />
+                : <ReadOnlyDetail item={selected} onDone={() => { setOpenId(null); refresh(); }} />)}
+            </DialogContent>
+          </Dialog>;
+        })()}
         {items && counts && <Pagination page={page} pageSize={limit}
           onPageSizeChange={size => { setLimit(size); setPage(1); }}
           summary={counts[tab] ? `${(page - 1) * limit + 1}–${Math.min(page * limit, counts[tab])} de ${counts[tab]}` : 'Sin reportes'}
@@ -280,7 +296,7 @@ function ReadOnlyDetail({ item, onDone }: { item: CrmEducationPendingPayment; on
   </div>;
 }
 
-function Choice({ label, options, value, onChange, disabled }: {
+export function Choice({ label, options, value, onChange, disabled }: {
   label: string; options: [string, string][]; value: string; onChange: (value: string) => void; disabled?: boolean;
 }) {
   return <Label className="grid gap-1">{label}
@@ -321,7 +337,9 @@ function PendingDetail({ item, options, onDone }: {
   const [amount, setAmount] = useState(suggested > 0 ? suggested.toFixed(2) : '');
   const [sold, setSold] = useState(() => initialItem(item, options, ep));
   const [receipt, setReceipt] = useState('');
-  const [paidAt, setPaidAt] = useState('');
+  // Sin Treasury: la fecha de pago parte de la del reporte (hora de Lima, UTC-5); Caja la corrige si hace falta.
+  const [paidAt, setPaidAt] = useState(() => item.reported_at
+    ? new Date(Date.parse(item.reported_at) - 5 * 3600000).toISOString().slice(0, 16) : '');
   const [observing, setObserving] = useState(false);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -364,6 +382,9 @@ function PendingDetail({ item, options, onDone }: {
       item: ep
         ? { catalog_ref: sold.catalogRef, version: sold.version || undefined, modality: sold.modality || undefined }
         : { catalog_ref: sold.catalogRef, schedule: sold.schedule || undefined, sede: sold.sede || undefined },
+      extra_items: item.extra_items?.map(extra => ({
+        catalog_ref: extra.catalog_ref ?? '', version: extra.version, modality: extra.modality, schedule: extra.schedule, sede: extra.sede,
+      })),
     }), item.closed ? 'Pago validado.' : 'Pago validado. El ciclo quedó como Venta exitosa.');
   };
 
@@ -390,6 +411,15 @@ function PendingDetail({ item, options, onDone }: {
       <div><dt className="text-xs text-muted-foreground">Validado</dt><dd>{money(item.amount_applied, item.currency)}</dd></div>
       <div><dt className="text-xs text-muted-foreground">Saldo</dt><dd>{money(item.balance, item.currency)}</dd></div>
     </dl>
+
+    <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+      <div><dt className="text-xs text-muted-foreground">Emitir</dt>
+        <dd className="font-medium">{item.receipt_type === 'factura' ? 'Factura' : 'Boleta'}</dd></div>
+      {item.receipt_type === 'factura' && <div className="col-span-2"><dt className="text-xs text-muted-foreground">RUC y razón social</dt>
+        <dd>{item.invoice_ruc} · {item.invoice_name}</dd></div>}
+      {item.oferta_codigo && <div><dt className="text-xs text-muted-foreground">Código de oferta</dt><dd>{item.oferta_codigo}</dd></div>}
+    </dl>
+    {item.caja_note && <AlertBanner variant="info">Anotaciones del asesor: {item.caja_note}</AlertBanner>}
 
     {missing.length > 0 && <AlertBanner variant="error">
       Faltan datos del participante: {missing.join(', ')}. Obsérvalo para que el asesor los complete.
@@ -432,6 +462,15 @@ function PendingDetail({ item, options, onDone }: {
     </fieldset>
 
     <SoldFields {...{ ep, options, sold, setSold, busy }} />
+    {Boolean(item.extra_items?.length) && <div className="space-y-1 text-sm">
+      <p className="font-medium">Otros cursos de este pago ({item.extra_items!.length})</p>
+      <ul className="list-disc pl-5 text-muted-foreground">
+        {item.extra_items!.map((extra, index) => <li key={index}>
+          {[extra.label, extra.schedule, extra.sede, extra.version, extra.modality].filter(Boolean).join(' · ')}
+        </li>)}
+      </ul>
+      <p className="text-xs text-muted-foreground">Se confirman con el curso de arriba. Si algo no cuadra, observa el pago.</p>
+    </div>}
 
     {observing ? <div className="flex flex-wrap items-end gap-2">
       <Label className="grid min-w-64 flex-1 gap-1">Observación para el asesor

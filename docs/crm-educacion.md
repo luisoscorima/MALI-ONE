@@ -78,6 +78,30 @@ En orden. Cada bloque se puede publicar solo.
     nada (el central recibe llamadas de todas las áreas).
   - Reporte «Leads y ventas por Fuente» en Herramientas del CRM: leads, ventas, conversión y monto por Fuente y Campaña, en
     un rango de días de captación.
+- **Hecho en local el 18/12, sin commit (fase 1 de la ficha nueva):**
+  - Herramientas del CRM: sale «Pagos y Caja» (se atiende en la Bandeja); Llamadas queda solo con la lista de Anura, sin
+    Categoría ni «Registrar actividad manual» (lo cubren los toques); «Importación e historial» pasa a «Historial de
+    captaciones», sin el botón «Ingestar Prospectia» (la sincronización corre sola).
+  - Códigos de cursos del Generador y sede por línea de WhatsApp ([negocio §4](./crm-educacion/negocio.md#4-captación)).
+  - Fase 2: ofertas vigentes de Cursos de Arte copiadas de SIGE cada 15 minutos (2.401 en local) e interruptor «En CRM»
+    para Extensión Profesional. Para producción falta poner las variables `SIGE_MYSQL_*` en la EC2 (host de RDS, 3306).
+  - Fase 3a: «Reportar pago» es un modal en 4 pasos (Alumno, Qué compra, Pago, Resumen) y las 3 etapas de la ficha se
+    ven como semáforo. El alumno se elige con tarjetas y guarda tipo de documento, género y dirección. Cursos de Arte se
+    venden desde las ofertas de SIGE (sede → período → curso → horario, sin vacantes = no se elige); Extensión
+    Profesional, desde lo encendido «En CRM». El reporte lleva boleta o factura (RUC y razón social) y anotaciones para
+    Caja; Caja los ve en el detalle. Ver [negocio §7](./crm-educacion/negocio.md#7-de-la-promesa-a-la-venta).
+  - Fase 3b: carrito (varios horarios de SIGE de una misma sede en un pago; Caja confirma todos y queda un ítem de venta
+    por curso), el reporte guarda su alumno y la pestaña Familia pasa a «Alumnos y pagos» con cada pago (En Caja,
+    Observado, Validado), su boleta o factura y sus cursos, también para clientes sin familia. El precio por curso no se
+    pide: el importe de la venta se reparte en partes iguales entre sus cursos.
+  - Fase 4: cada fila de la bandeja dice «Cliente con N ciclos» cuando el cliente tiene más de uno, y la ficha muestra el
+    botón «Historial de ciclos (N)» con todos sus ciclos (abiertos y cerrados), contados con el mismo alcance de la
+    cartera. La bandeja sigue siendo una fila por ciclo: Pendientes y Activos cuentan ciclos que atender. El cliente que
+    vuelve con su ciclo cerrado ya abría un ciclo nuevo en Por contactar ([negocio §4](./crm-educacion/negocio.md#4-captación)).
+  - Fase 5: en Caja cada pago se abre en un modal (botón «Validar» o «Ver», o clic en la fila). «Revisar conciliación»
+    pasa a «Por resolver» y muestra persona, importe, operación y asesor en vez de ids, con «Abrir ficha» (abre la
+    bandeja del equipo sin cambiar la vista guardada de Caja). La fecha de boleteo la pone el sistema al validar: se ve
+    como «Boleteado …» y va en «Copiar datos»; la fecha de pago sin Treasury parte de la del reporte.
 - Confirmaciones de marketing (pauta detenida en noviembre, formularios de Meta, enlaces de TikTok). Ver
   [negocio §10](./crm-educacion/negocio.md#10-decisiones-pendientes).
 
