@@ -13,6 +13,7 @@ import {
   Req,
   Res,
   Sse,
+  UseGuards,
   type MessageEvent,
 } from '@nestjs/common';
 import { interval, map, merge, type Observable } from 'rxjs';
@@ -49,12 +50,14 @@ import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { commercialStagesCatalog } from './educacion-stages';
 import {
   educacionActorEmail,
-  hasEducacionCoordinatorRole,
+  canManageEducacionTeam,
   isEducacionCoordinator,
   type EducacionAuthUser,
 } from './educacion-access';
 import { EducacionFamilyService } from './educacion-family.service';
 import { EducacionCaptacionService } from './educacion-captacion.service';
+import { EducacionMembersService } from './educacion-members.service';
+import { EducacionRoleGuard } from './educacion-role.guard';
 
 class ListContactsQuery {
   @IsOptional() @IsIn([...EDUCATION_CATEGORY_SCOPES]) categoria?: string;
@@ -142,6 +145,7 @@ class PatchOpportunityBody {
   @IsOptional() @IsString() @MaxLength(64) stage_slug?: string;
   @IsOptional() @IsString() @MaxLength(180) advisor_email?: string | null;
   @IsOptional() @IsString() @MaxLength(200) interest_course?: string | null;
+  @IsOptional() @IsString() @MaxLength(200) interest_sede?: string | null;
   @IsOptional() @IsBoolean() close?: boolean;
   @IsOptional() @IsString() @MaxLength(500) observation?: string;
   @IsOptional() @IsDateString() observation_at?: string;
@@ -283,6 +287,10 @@ class NewParticipantBody {
   @IsString() @MaxLength(150) name!: string;
   @IsOptional() @IsString() @MaxLength(150) last_name?: string;
   @IsOptional() @Matches(DOCUMENT_PATTERN, { message: 'Documento: 8 a 12 letras o números' }) document_id?: string;
+  @IsOptional() @IsIn(Object.keys(DOCUMENT_TYPES)) document_type?: DocumentType;
+  @IsOptional() @IsIn(Object.keys(GENDERS)) gender?: Gender;
+  /** Confirmado por el asesor: usar la ficha que ya tiene ese documento. */
+  @IsOptional() @IsBoolean() use_existing?: boolean;
 }
 
 /** Uno de los tres: el mismo contacto, una persona existente o una nueva. */
@@ -291,6 +299,11 @@ export class ParticipantBody {
   @IsOptional() @IsString() @MaxLength(64) person_id?: string;
   @IsOptional() @ValidateNested() @Type(() => NewParticipantBody) person?: NewParticipantBody;
 }
+
+export const newParticipant = (person?: NewParticipantBody) => person && {
+  name: person.name, lastName: person.last_name, documentId: person.document_id,
+  documentType: person.document_type, gender: person.gender, useExisting: person.use_existing,
+};
 
 class JoinFamilyBody {
   @IsString() @MaxLength(64) person_id!: string;
@@ -314,6 +327,11 @@ class AssignBody {
 
 class ReviewOwnerBody extends AssignBody {
   @IsString() @MaxLength(64) version!: string;
+}
+
+class UnclearPaymentBody {
+  @IsBoolean() paid!: boolean;
+  @IsOptional() @IsString() @MaxLength(500) note?: string;
 }
 
 class OwnerBatchBody {
@@ -356,10 +374,13 @@ export class SoldItemBody {
   @IsOptional() @IsString() @MaxLength(120) sede?: string;
 }
 
-class SaleLineBody {
+export class SaleLineBody {
   @IsOptional() @IsString() @MaxLength(64) offer_id?: string;
   @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
 }
+
+const soldItemOf = (item?: SoldItemBody) => item && { ...item, catalogRef: item.catalog_ref };
+const saleLinesOf = (lines?: SaleLineBody[]) => lines?.map(line => ({ offerId: line.offer_id, item: soldItemOf(line.item) }));
 
 class ReportPaymentBody {
   /** Carrito: varios cursos de una sede en un mismo pago. */
@@ -457,12 +478,21 @@ class FamilyShare {
   @IsString() cycleId!: string;
   @IsString() participantId!: string;
   @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) amount!: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) price_total?: number;
+  @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => SaleLineBody) lines?: SaleLineBody[];
 }
 
 class FamilyPaymentBody {
   @IsString() @MaxLength(100) code!: string;
   @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) total!: number;
   @IsArray() @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => FamilyShare) shares!: FamilyShare[];
+  @IsOptional() @IsIn(Object.keys(PAYMENT_METHODS_WITHOUT_TREASURY)) without_treasury_method?: PaymentMethodWithoutTreasury;
+  @IsOptional() @IsString() @MaxLength(11200000) proof_image?: string;
+  @IsOptional() @IsIn(Object.keys(RECEIPT_TYPES)) receipt_type?: ReceiptType;
+  @IsOptional() @IsString() @MaxLength(11) invoice_ruc?: string;
+  @IsOptional() @IsString() @MaxLength(200) invoice_name?: string;
+  @IsOptional() @IsString() @MaxLength(500) caja_note?: string;
 }
 
 class AdditionalCycleBody {
@@ -494,8 +524,14 @@ class AvailabilityBody {
   entries!: AvailabilityEntryBody[];
 }
 
+class TeamMemberBody {
+  @IsOptional() @IsIn(['asesor_comercial', 'analista', 'gestor', 'supervisor', 'coordinador', 'cajero']) role?: string;
+  @IsOptional() @IsIn(['ca', 'ep']) team?: 'ca' | 'ep';
+}
+
 @Controller('crm-educacion')
 @RequireModule(AppModule.crm_educacion)
+@UseGuards(EducacionRoleGuard)
 export class CrmEducacionController {
   constructor(
     private readonly crm: CrmEducacionService,
@@ -517,7 +553,30 @@ export class CrmEducacionController {
     private readonly sigeOfertas: SigeOfertasService,
     private readonly families: EducacionFamilyService,
     private readonly captacion: EducacionCaptacionService,
+    private readonly members: EducacionMembersService,
   ) {}
+
+  /** Qué vistas del CRM abre quien entra (lo resuelve EducacionRoleGuard). */
+  @Get('me')
+  me(@Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    return { access: user.educacionAccess, role: user.educacionRole, can_manage_team: canManageEducacionTeam(user) };
+  }
+
+  /** Personas de mali-whatsapp con rol, equipo, acceso y horario. */
+  @Get('team')
+  team() {
+    return this.members.list();
+  }
+
+  /** Cambia el rol o el equipo; se guarda en mali-whatsapp. */
+  @Patch('team/:email')
+  updateTeam(@Param('email') email: string, @Body() body: TeamMemberBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!canManageEducacionTeam(user)) throw new ForbiddenException('Solo coordinación cambia roles y equipos');
+    if (!body.role && !body.team) throw new BadRequestException('Indica el rol o el equipo');
+    return this.members.update(email, { role: body.role, team: body.team }, educacionActorEmail(user));
+  }
 
   /** Fuentes, medios y sistemas de la captación (para filtros, ficha y formularios). */
   @Get('captacion/catalog')
@@ -577,7 +636,7 @@ export class CrmEducacionController {
     );
   }
 
-  /** Sin roles aún: todo usuario de CRM Educación puede actuar como Caja; queda registrado quién validó. */
+  /** Quién validó. EducacionRoleGuard ya limitó Caja a cajeros y coordinación. */
   private cajaEmail(req: Request) {
     const user = req.user as EducacionAuthUser;
     return educacionActorEmail(user) || user.email;
@@ -662,6 +721,7 @@ export class CrmEducacionController {
       stageSlug: body.stage_slug,
       advisorEmail: body.advisor_email,
       interestCourse: body.interest_course,
+      interestSede: body.interest_sede,
       close: body.close,
       observation: body.observation,
       observationAt: body.observation_at ? new Date(body.observation_at) : undefined,
@@ -895,7 +955,15 @@ export class CrmEducacionController {
   @Post('persons/:id/family/payment')
   reportFamily(@Param('id') id: string, @Body() body: FamilyPaymentBody, @Req() req: Request) {
     const user = req.user as EducacionAuthUser;
-    return this.paymentFlow.reportFamily({ ...body, contactId: id,
+    return this.paymentFlow.reportFamily({
+      contactId: id, code: body.code, total: body.total,
+      shares: body.shares.map(share => ({
+        cycleId: share.cycleId, participantId: share.participantId, amount: share.amount, priceTotal: share.price_total,
+        item: soldItemOf(share.item), lines: saleLinesOf(share.lines),
+      })),
+      withoutTreasury: body.without_treasury_method ? { method: body.without_treasury_method } : undefined,
+      receipt: body.receipt_type ? { type: body.receipt_type, ruc: body.invoice_ruc, name: body.invoice_name } : undefined,
+      cajaNote: body.caja_note, proofImage: body.proof_image,
       actorEmail: educacionActorEmail(user), coordinator: isEducacionCoordinator(user) });
   }
 
@@ -915,7 +983,7 @@ export class CrmEducacionController {
     return this.families.setParticipant(id, {
       sameAsContact: body.same_as_contact,
       personId: body.person_id,
-      person: body.person ? { name: body.person.name, lastName: body.person.last_name, documentId: body.person.document_id } : undefined,
+      person: newParticipant(body.person),
     }, educacionActorEmail(req.user as EducacionAuthUser));
   }
 
@@ -935,7 +1003,7 @@ export class CrmEducacionController {
   // ─── CRM Educación v2: cola, gestión, turnos, pagos ─────────────────
 
   @Get('queue')
-  listQueue(
+  async listQueue(
     @Query('categoria') categoria?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
@@ -962,6 +1030,7 @@ export class CrmEducacionController {
     @Query('to') to?: string,
     @Query('ciclo') opportunityId?: string,
     @Query('totals_only') totalsOnly?: string,
+    @Query('by_client') byClient?: string,
     @Req() req?: Request,
   ) {
     const date = (value?: string) => {
@@ -973,15 +1042,21 @@ export class CrmEducacionController {
       ? (view as (typeof allowed)[number])
       : 'unassigned';
     const user = req?.user as EducacionAuthUser;
-    return this.cycleService.listQueue({
+    const coordinator = isEducacionCoordinator(user);
+    // Los filtros por cliente, ciclo y asesor nunca amplían la bandeja.
+    const scoped = coordinator || selected === 'my_pending' || selected === 'my_cycles' ? selected : 'portfolio';
+    const byContact = scoped === 'portfolio' || scoped === 'all_cycles';
+    const unclear = bucket === 'pending' || (byContact && contactId) ? (await this.paymentFlow.reconciliation()).filter(issue => issue.with_advisor) : [];
+    const result = await this.cycleService.listQueue({
+      unclearPaymentIds: unclear.map(issue => issue.opportunity_id!),
       categoria,
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
-      view: selected,
-      contactId: selected === 'portfolio' ? contactId : undefined,
+      view: scoped,
+      contactId: byContact ? contactId : undefined,
       opportunityId: opportunityId?.trim().slice(0, 40) || undefined,
-      waContactId: selected === 'portfolio' && waContactId && /^\d+$/.test(waContactId) ? Number(waContactId) : undefined,
-      advisorEmail: advisor,
+      waContactId: byContact && waContactId && /^\d+$/.test(waContactId) ? Number(waContactId) : undefined,
+      advisorEmail: coordinator ? advisor : undefined,
       query,
       task: task === 'registered' || task === 'review' || task === 'overdue' ? task : undefined,
       cycleState: cycleState === 'open' || cycleState === 'closed' ? cycleState : undefined,
@@ -993,7 +1068,7 @@ export class CrmEducacionController {
       medium: medium?.trim().slice(0, 40) || undefined,
       campaign: campaign?.trim().slice(0, 120) || undefined,
       actorEmail: educacionActorEmail(user),
-      isCoordinator: isEducacionCoordinator(user),
+      isCoordinator: coordinator,
       bucket: bucket === 'pending' || bucket === 'active' || bucket === 'closed' ? bucket : undefined,
       stage: stage?.trim().slice(0, 64) || undefined,
       course: course?.trim().slice(0, 200) || undefined,
@@ -1003,7 +1078,12 @@ export class CrmEducacionController {
       from: date(from),
       to: date(to),
       totalsOnly: totalsOnly === '1' || totalsOnly === 'true',
+      byClient: byClient === '1',
     });
+    return {
+      ...result,
+      items: result.items.map(item => ({ ...item, payment_unclear: unclear.some(issue => issue.opportunity_id === item.id) })),
+    };
   }
 
   /** Valores para los filtros de curso y sede (los que existen en los ciclos). */
@@ -1013,8 +1093,10 @@ export class CrmEducacionController {
   }
 
   @Get('queue/advisors')
-  listQueueAdvisors() {
-    return this.cycleService.listQueueAdvisors();
+  async listQueueAdvisors(@Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    const advisors = await this.cycleService.listQueueAdvisors();
+    return isEducacionCoordinator(user) ? advisors : advisors.filter(row => row.email === educacionActorEmail(user));
   }
 
   @Get('advisor/pending')
@@ -1023,12 +1105,14 @@ export class CrmEducacionController {
   }
 
   @Get('cycles/:id/detail')
-  cycleDetail(@Param('id') id: string, @Req() req: Request) {
+  async cycleDetail(@Param('id') id: string, @Req() req: Request) {
     const user = req.user as EducacionAuthUser;
-    return this.cycleService.getCycleDetail(id, {
+    const [detail, issues] = await Promise.all([this.cycleService.getCycleDetail(id, {
       actorEmail: educacionActorEmail(user),
       isCoordinator: isEducacionCoordinator(user),
-    });
+    }), this.paymentFlow.reconciliation()]);
+    const unclear = issues.find(issue => issue.opportunity_id === detail.id && issue.with_advisor);
+    return { ...detail, payment_unclear: unclear ? { amount: unclear.amount, code: unclear.code } : null };
   }
 
   @Post('opportunities/:id/schedule-next-action')
@@ -1065,21 +1149,21 @@ export class CrmEducacionController {
 
   @Get('owner-review')
   listOwnerReview(@Req() req: Request) {
-    if (!hasEducacionCoordinatorRole(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación');
+    if (!isEducacionCoordinator(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación');
     return this.ownerReview.list();
   }
 
   @Post('owner-review/batch')
   batchOwnerReview(@Body() body: OwnerBatchBody, @Req() req: Request) {
     const user = req.user as EducacionAuthUser;
-    if (!hasEducacionCoordinatorRole(user)) throw new ForbiddenException('Solo coordinación');
+    if (!isEducacionCoordinator(user)) throw new ForbiddenException('Solo coordinación');
     return this.ownerReview.batch(body.dry_run, educacionActorEmail(user), body.reason);
   }
 
   @Post('owner-review/:id')
   resolveOwner(@Param('id') id: string, @Body() body: ReviewOwnerBody, @Req() req: Request) {
     const user = req.user as EducacionAuthUser;
-    if (!hasEducacionCoordinatorRole(user)) throw new ForbiddenException('Solo coordinación');
+    if (!isEducacionCoordinator(user)) throw new ForbiddenException('Solo coordinación');
     return this.ownerReview.resolve(id, body.version, body.advisor_email, educacionActorEmail(user), body.reason ?? '');
   }
 
@@ -1159,14 +1243,12 @@ export class CrmEducacionController {
       withoutTreasury: body.without_treasury_method ? { method: body.without_treasury_method, note: body.note } : undefined,
       correctedFromId: body.correctedFromId,
       participantId: body.participantId,
-      item: body.item && { ...body.item, catalogRef: body.item.catalog_ref },
+      item: soldItemOf(body.item),
       itemLabel: body.item_label,
       proofUrl: body.proof_url,
       proofImage: body.proof_image,
       offerId: body.offer_id,
-      lines: body.lines?.map(line => ({
-        offerId: line.offer_id, item: line.item && { ...line.item, catalogRef: line.item.catalog_ref },
-      })),
+      lines: saleLinesOf(body.lines),
       receipt: body.receipt_type ? { type: body.receipt_type, ruc: body.invoice_ruc, name: body.invoice_name } : undefined,
       cajaNote: body.caja_note,
       actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
@@ -1180,10 +1262,21 @@ export class CrmEducacionController {
     return this.paymentFlow.proof(id);
   }
 
-  @Get('payments/reconciliation')
-  reconciliation(@Req() req: Request, @Query('page') page?: string) {
-    this.cajaEmail(req);
-    return this.paymentFlow.reconciliation(Number(page));
+  /** Fallos de datos que ningún rol puede corregir en pantalla: los ve el coordinador para avisar a sistemas. */
+  @Get('payments/data-issues')
+  async paymentDataIssues(@Req() req: Request) {
+    if (!isEducacionCoordinator(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación ve los fallos de datos');
+    return (await this.paymentFlow.reconciliation()).filter(issue => !issue.with_advisor);
+  }
+
+  /** El asesor confirma o descarta un pago que no cuadra. */
+  @Post('opportunities/:id/unclear-payment')
+  resolveUnclearPayment(@Param('id') id: string, @Body() body: UnclearPaymentBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    return this.paymentFlow.resolveUnclear({
+      opportunityId: id, paid: body.paid, note: body.note,
+      actorEmail: educacionActorEmail(user), isCoordinator: isEducacionCoordinator(user),
+    });
   }
 
   @Get('payments/pending')
@@ -1328,8 +1421,7 @@ export class CrmEducacionController {
     if (!isEducacionCoordinator(user)) {
       throw new ForbiddenException('Solo el coordinador programa la disponibilidad');
     }
-    const advisors = await this.cycleService.listQueueAdvisors();
-    return this.shifts.listAvailability({ emails: advisors.map((a) => a.email) });
+    return this.shifts.listAvailability({ emails: await this.members.advisorEmails() });
   }
 
   @Put('availability')

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
@@ -18,6 +19,8 @@ import {
   cartShares,
   DOCUMENT_PATTERN,
   invoiceProblem,
+  documentProblem,
+  missingReportData,
   missingSaleData,
   PAYMENT_METHODS_WITHOUT_TREASURY,
   type PaymentMethodWithoutTreasury,
@@ -67,6 +70,33 @@ function missingDataError(missing: string[], hint: string) {
   });
 }
 
+type ReportInput = {
+  opportunityId: string;
+  /** Importe de este pago. */
+  amountAgreed: number;
+  /** Precio total acordado, si se paga en partes. Sin él, el precio es la suma de los pagos. */
+  priceTotal?: number;
+  transactionCode?: string | null;
+  withoutTreasury?: { method: PaymentMethodWithoutTreasury; note?: string | null };
+  itemLabel?: string;
+  item?: SoldItem;
+  correctedFromId?: string;
+  proofImage?: string;
+  /** URL del comprobante (imagen en mali-whatsapp u otra). */
+  proofUrl?: string | null;
+  actorEmail: string;
+  participantId?: string;
+  source?: 'mali_one' | 'mali_whatsapp';
+  /** Oferta de SIGE: fija curso, horario y sede (Cursos de Arte). */
+  offerId?: string;
+  /** Carrito: varios cursos (oferta o ítem) pagados con esta operación; reemplaza offerId/item. */
+  lines?: Array<{ offerId?: string; item?: SoldItem }>;
+  /** Boleta o factura (con RUC y razón social). */
+  receipt?: { type: 'boleta' | 'factura'; ruc?: string | null; name?: string | null };
+  /** Anotaciones del asesor para Caja. */
+  cajaNote?: string | null;
+};
+
 @Injectable()
 export class EducacionPaymentFlowService {
   constructor(
@@ -80,32 +110,7 @@ export class EducacionPaymentFlowService {
    * Único camino para reportar un pago (ficha de ONE y mali-whatsapp).
    * Deja el ciclo en «Pago reportado» y en la lista de Caja. Nunca cierra la venta: eso lo hace Caja.
    */
-  async reportPayment(input: {
-    opportunityId: string;
-    /** Importe de este pago. */
-    amountAgreed: number;
-    /** Precio total acordado, si se paga en partes. Sin él, el precio es la suma de los pagos. */
-    priceTotal?: number;
-    transactionCode?: string | null;
-    withoutTreasury?: { method: PaymentMethodWithoutTreasury; note?: string | null };
-    itemLabel?: string;
-    item?: SoldItem;
-    correctedFromId?: string;
-    proofImage?: string;
-    /** URL del comprobante (imagen en mali-whatsapp u otra). */
-    proofUrl?: string | null;
-    actorEmail: string;
-    participantId?: string;
-    source?: 'mali_one' | 'mali_whatsapp';
-    /** Oferta de SIGE: fija curso, horario y sede (Cursos de Arte). */
-    offerId?: string;
-    /** Carrito: varios cursos (oferta o ítem) pagados con esta operación; reemplaza offerId/item. */
-    lines?: Array<{ offerId?: string; item?: SoldItem }>;
-    /** Boleta o factura (con RUC y razón social). */
-    receipt?: { type: 'boleta' | 'factura'; ruc?: string | null; name?: string | null };
-    /** Anotaciones del asesor para Caja. */
-    cajaNote?: string | null;
-  }, transaction?: Prisma.TransactionClient) {
+  async reportPayment(input: ReportInput, transaction?: Prisma.TransactionClient) {
     if (!(Number(input.amountAgreed) > 0)) throw new BadRequestException('Indica el importe del pago');
     if (input.priceTotal != null && Number(input.priceTotal) < Number(input.amountAgreed)) {
       throw new BadRequestException('El precio total no puede ser menor que este pago');
@@ -135,7 +140,7 @@ export class EducacionPaymentFlowService {
     if (input.participantId && input.participantId !== (opp.beneficiary ?? opp.person).id) {
       throw new ConflictException('El participante cambió en ONE. Revisa la ficha antes de reportar.');
     }
-    const missing = missingSaleData(opp.person, opp.beneficiary);
+    const missing = missingReportData(opp.person, opp.beneficiary);
     if (missing.length) throw missingDataError(missing, 'Complétalos antes de reportar el pago.');
     const beneficiary = opp.beneficiary ?? opp.person;
     const amount = new Prisma.Decimal(input.amountAgreed);
@@ -296,6 +301,14 @@ export class EducacionPaymentFlowService {
         },
       });
       await this.markReported(tx, opp, input);
+      // El cliente es el alumno: sus datos confirmados van al contacto de mali-whatsapp aunque la etapa no cambie.
+      if (opp.waCycleId && !opp.beneficiary) {
+        await tx.educacionWaStageSync.upsert({
+          where: { opportunityId: opp.id },
+          create: { opportunityId: opp.id },
+          update: { revision: { increment: 1 }, attempts: 0, nextAttemptAt: new Date(), lastError: null },
+        });
+      }
       return { sale: saved, report };
     };
     const result = transaction ? await save(transaction) : await this.prisma.$transaction(save);
@@ -310,10 +323,11 @@ export class EducacionPaymentFlowService {
     };
   }
 
+  /** Un solo pago para varios alumnos: cada uno en su ciclo, con la misma operación y comprobante. */
   async reportFamily(input: {
     contactId: string; code: string; total: number; actorEmail: string; coordinator: boolean;
-    shares: { cycleId: string; participantId: string; amount: number }[];
-  }) {
+    shares: (Pick<ReportInput, 'priceTotal' | 'item' | 'lines'> & { cycleId: string; participantId: string; amount: number })[];
+  } & Pick<ReportInput, 'withoutTreasury' | 'receipt' | 'cajaNote' | 'proofImage'>) {
     const { shares, contactId, actorEmail } = input;
     const code = input.code.trim();
     if (code.length < 4 || shares.length < 2 || new Set(shares.map(s => s.cycleId)).size !== shares.length) {
@@ -325,7 +339,9 @@ export class EducacionPaymentFlowService {
     }
     return this.prisma.$transaction(async tx => {
       const contact = await tx.educacionPerson.findUnique({ where: { id: contactId } });
-      if (!contact?.familyId) throw new BadRequestException('Falta vincular la familia');
+      if (!contact) throw new NotFoundException('Persona no encontrada');
+      const related = (person: { id: string; familyId: string | null }) =>
+        person.id === contact.id || Boolean(contact.familyId && person.familyId === contact.familyId);
       if (await tx.educacionPaymentPool.findUnique({ where: { transactionCode: code } })) {
         throw new ConflictException('Ya se reportó esta operación compartida');
       }
@@ -336,29 +352,34 @@ export class EducacionPaymentFlowService {
       for (const share of shares) {
         const opp = await tx.educacionOpportunity.findUnique({
           where: { id: share.cycleId }, include: { person: true, beneficiary: true,
-            sales: { include: { applications: { where: { reversedAt: null } } } } },
+            sales: { include: {
+              applications: { where: { reversedAt: null } }, paymentReports: { where: { status: 'observed' }, select: { id: true } },
+            } } },
         });
-        if (!opp || opp.closedAt || opp.paymentReviewPending || opp.person.familyId !== contact.familyId ||
-            (opp.beneficiary ?? opp.person).familyId !== contact.familyId ||
+        if (!opp || opp.closedAt || opp.paymentReviewPending || !related(opp.person) || !related(opp.beneficiary ?? opp.person) ||
             (!input.coordinator && opp.advisorEmail !== actorEmail)) {
           throw new BadRequestException('El ciclo no está disponible para este pago familiar');
         }
         const student = opp.beneficiary ?? opp.person;
-        const missing = missingSaleData(opp.person, opp.beneficiary);
+        const missing = missingReportData(opp.person, opp.beneficiary);
         if (missing.length) throw new BadRequestException((student.name || 'Participante') + ': falta ' + missing.join(', '));
         const sale = opp.sales[0];
+        if (sale?.paymentReports.length) {
+          throw new ConflictException('Corrige primero el pago que Caja observó de ' + (student.name || 'este alumno'));
+        }
         if (sale && (sale.currency !== 'PEN' || cents(Number(sale.amountAgreed) - sum(sale.applications)) !== cents(share.amount))) {
           throw new BadRequestException('El importe debe cubrir el saldo acordado de ' + student.name);
         }
         const result = await this.reportPayment({ actorEmail, opportunityId: opp.id, participantId: share.participantId,
-          transactionCode: code, amountAgreed: share.amount }, tx);
+          transactionCode: code, amountAgreed: share.amount, priceTotal: share.priceTotal, item: share.item, lines: share.lines,
+          withoutTreasury: input.withoutTreasury, receipt: input.receipt, cajaNote: input.cajaNote, proofImage: input.proofImage }, tx);
         allocations.push({ saleId: result.sale_id, amount: share.amount });
       }
       return tx.educacionPaymentPool.create({ data: {
         transactionCode: code, status: 'family', amountTotal: input.total, reportedByEmail: actorEmail,
         allocations: { create: allocations },
       }, select: { id: true } });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(raceToConflict);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 }).catch(raceToConflict);
   }
 
   private async markReported(
@@ -403,7 +424,7 @@ export class EducacionPaymentFlowService {
   /** El chat solo puede completar los campos pendientes de las personas vinculadas a este ciclo. */
   async completePaymentData(input: {
     waCycleId: number; participantId: string; name?: string; lastName?: string;
-    documentId?: string; email?: string; phone?: string;
+    documentId?: string; email?: string; phone?: string; documentType?: string; gender?: string;
   }) {
     return this.prisma.$transaction(async tx => {
       const opp = await tx.educacionOpportunity.findFirst({
@@ -413,11 +434,13 @@ export class EducacionPaymentFlowService {
       if (!opp || (opp.closedAt && opp.closeReason !== 'venta_exitosa')) throw new ConflictException('Ciclo no disponible');
       const student = opp.beneficiary ?? opp.person;
       if (student.id !== input.participantId) throw new ConflictException('El participante cambió en ONE. Revisa la ficha.');
-      const missing = missingSaleData(opp.person, opp.beneficiary);
+      const missing = missingReportData(opp.person, opp.beneficiary);
       const identity = {
         ...(missing.includes('nombre') && { name: input.name?.trim() }),
         ...(missing.includes('apellido') && { lastName: input.lastName?.trim() }),
         ...(missing.includes('documento') && { documentId: input.documentId?.trim().toUpperCase() }),
+        ...(missing.includes('tipo de documento') && { documentType: input.documentType }),
+        ...(missing.includes('género') && { gender: input.gender }),
       };
       const contact = {
         ...(missing.includes('correo') && { email: input.email?.trim().toLowerCase() }),
@@ -425,8 +448,11 @@ export class EducacionPaymentFlowService {
       };
       if (contact.phone && !/^\+?[0-9]{7,15}$/.test(contact.phone)) throw new BadRequestException('Celular inválido');
       const updated = { ...opp.person, ...contact, ...(!opp.beneficiary && identity) };
-      const remaining = missingSaleData(updated, opp.beneficiary ? { ...student, ...identity } : null);
+      const completed = { ...student, ...identity } as typeof student;
+      const remaining = missingReportData(updated as typeof student, opp.beneficiary ? completed : null);
       if (remaining.length) throw missingDataError(remaining, 'Revisa los datos.');
+      const problem = documentProblem(completed.documentType, completed.documentId);
+      if (problem) throw new BadRequestException(problem);
       if (identity.documentId && await tx.educacionPerson.findFirst({
         where: { documentId: { equals: identity.documentId, mode: 'insensitive' }, id: { not: student.id } },
         select: { id: true },
@@ -500,24 +526,22 @@ export class EducacionPaymentFlowService {
     return this.listCaja('pending');
   }
 
-  /** Diagnóstico de solo lectura, independiente de filtros y pestañas de Caja. */
-  async reconciliation(page = 1) {
-    const size = 25;
-    const offset = (Math.max(1, Math.min(1000000, Math.trunc(page || 1))) - 1) * size;
+  /** Pagos y ventas que no cuadran (solo lectura). `with_advisor`: los confirma o descarta el asesor; el resto son fallos de datos. */
+  async reconciliation() {
+    // shortcut: trae todos los casos y se filtran en memoria; paginar en SQL si pasan de unos miles.
     const rows = await this.prisma.$queryRaw<Array<{
-      reason: string; sale_id: string | null; opportunity_id: string | null;
-      wa_cycle_id: number | null; code: string | null; advisor: string | null; total: number;
-      person: string | null; amount: string | null;
+      reason: string; sale_id: string | null; opportunity_id: string | null; code: string | null; advisor: string | null;
+      person: string | null; document_id: string | null; amount: string | null; date: Date; closed: boolean; with_advisor: boolean;
     }>>`
       WITH pendientes AS (
-        SELECT o.id AS opportunity_id, NULL::text AS sale_id, o."waCycleId" AS wa_cycle_id,
+        SELECT o.id AS opportunity_id, NULL::text AS sale_id,
                NULL::text AS code, o."advisorEmail" AS advisor, 'Sin venta. El asesor debe completar el pago' AS reason
         FROM "EducacionOpportunity" o
         WHERE o."paymentReviewPending" AND NOT EXISTS (
           SELECT 1 FROM "EducacionSale" s WHERE s."opportunityId" = o.id OR s."waCycleId" = o."waCycleId"
         )
       ), ventas AS (
-        SELECT o.id AS opportunity_id, s.id AS sale_id, s."waCycleId" AS wa_cycle_id,
+        SELECT o.id AS opportunity_id, s.id AS sale_id,
           s."reportedTxnCode" AS code, COALESCE(o."advisorEmail", s."advisorEmail") AS advisor,
           CASE
             WHEN s."opportunityId" IS NULL AND wa.n > 1 THEN 'Varios ciclos coinciden con la venta de WhatsApp'
@@ -556,18 +580,92 @@ export class EducacionPaymentFlowService {
         LEFT JOIN "EducacionOpportunity" o ON o.id = COALESCE(s."opportunityId", CASE WHEN wa.n = 1 THEN wa.id END)
         WHERE s.status <> 'cancelled'
       )
-      SELECT issues.*, (count(*) OVER ())::int AS total,
-        -- Datos legibles para Caja (los ids quedan solo para abrir la ficha).
-        COALESCE(NULLIF(trim(concat_ws(' ', p.name, p."lastName")), ''), s2."buyerName") AS person,
-        s2."amountAgreed"::text AS amount
+      SELECT issues.*,
+        COALESCE(NULLIF(trim(concat_ws(' ', p.name, p."lastName")), ''), s2."studentName", s2."buyerName") AS person,
+        p."documentId" AS document_id, s2."amountAgreed"::text AS amount,
+        COALESCE(o2."paymentReportedAt", s2."createdAt", o2."createdAt") AS date,
+        o2."closedAt" IS NOT NULL AS closed,
+        -- El asesor decide si nadie ha reportado ni aplicado nada todavía y la venta es de ese ciclo.
+        COALESCE(o2.id IS NOT NULL AND NULLIF(o2."advisorEmail", '') IS NOT NULL
+          AND (o2."closedAt" IS NULL OR o2."closeReason" IS DISTINCT FROM 'venta_exitosa')
+          AND (s2.id IS NULL OR (s2.status = 'open'
+            AND (s2."waContactId" IS NULL OR o2."waContactId" IS NULL OR s2."waContactId" = o2."waContactId")
+            AND (s2."waCycleId" IS NULL OR o2."waCycleId" IS NULL OR s2."waCycleId" = o2."waCycleId")
+            AND NOT EXISTS (SELECT 1 FROM "EducacionPaymentReport" r WHERE r."saleId" = s2.id)
+            AND NOT EXISTS (SELECT 1 FROM "EducacionPaymentApplication" a WHERE a."saleId" = s2.id)
+            AND NOT EXISTS (SELECT 1 FROM "EducacionPaymentAllocation" x WHERE x."saleId" = s2.id))), false) AS with_advisor
       FROM (
         SELECT * FROM pendientes UNION ALL SELECT * FROM ventas WHERE reason IS NOT NULL
       ) issues
       LEFT JOIN "EducacionOpportunity" o2 ON o2.id = issues.opportunity_id
-      LEFT JOIN "EducacionPerson" p ON p.id = o2."personId"
+      LEFT JOIN "EducacionPerson" p ON p.id = COALESCE(o2."beneficiaryPersonId", o2."personId")
       LEFT JOIN "EducacionSale" s2 ON s2.id = issues.sale_id
-      ORDER BY sale_id NULLS FIRST, opportunity_id LIMIT ${size} OFFSET ${offset}`;
-    return { items: rows.map(row => ({ ...row, amount: row.amount === null ? null : Number(row.amount) })), total: rows[0]?.total ?? 0, limit: size };
+      ORDER BY date DESC, issues.sale_id, issues.opportunity_id`;
+    return rows.map(row => ({ ...row, amount: row.amount === null ? null : Number(row.amount), date: row.date.toISOString() }));
+  }
+
+  /**
+   * El asesor aclara un pago que no cuadra. Sí pagó: el ciclo queda abierto y la venta vinculada, listos para reportar
+   * (Caja valida después). No pagó: se descarta con motivo y queda en el historial.
+   */
+  async resolveUnclear(input: {
+    opportunityId: string; paid: boolean; note?: string; actorEmail: string; isCoordinator: boolean;
+  }) {
+    const note = input.note?.trim();
+    if (!input.paid && !note) throw new BadRequestException('Escribe el motivo');
+    const gone = () => new ConflictException('Este pago ya no está por confirmar. Actualiza la ficha.');
+    const issue = (await this.reconciliation()).find(row => row.opportunity_id === input.opportunityId && row.with_advisor);
+    if (!issue) throw gone();
+    try {
+      return await this.prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261219::integer, hashtext(${`pago:${input.opportunityId}`}))`;
+        const opp = await tx.educacionOpportunity.findUniqueOrThrow({ where: { id: input.opportunityId } });
+        const actor = input.actorEmail.trim().toLowerCase();
+        if (!input.isCoordinator && ![opp.advisorEmail?.toLowerCase(), opp.nextActionOwnerEmail?.toLowerCase()].includes(actor)) {
+          throw new ForbiddenException('Solo el asesor del ciclo puede aclarar este pago');
+        }
+        if (Boolean(opp.closedAt) !== issue.closed) throw gone();
+        if (input.paid && opp.closedAt && await tx.educacionOpportunity.count({
+          where: { personId: opp.personId, category: opp.category, closedAt: null },
+        })) throw new ConflictException('El cliente ya tiene otro ciclo abierto en este programa. Reporta el pago ahí y marca este como «No pagó».');
+        if (issue.sale_id) {
+          const changed = await tx.educacionSale.updateMany({
+            where: { id: issue.sale_id, status: 'open', paymentReports: { none: {} }, applications: { none: {} }, allocations: { none: {} } },
+            // Abierto y sin pagar: la venta se conserva sin la operación, para poder reportar otro pago.
+            data: input.paid ? { opportunityId: opp.id }
+              : opp.closedAt ? { status: 'cancelled' } : { opportunityId: opp.id, reportedTxnCode: null, reportedMethod: null },
+          });
+          if (!changed.count) throw gone();
+        }
+        const reopens = input.paid && opp.closedAt;
+        const stepsBack = !input.paid && !opp.closedAt && normalizeEducacionStage(opp.stageSlug) === 'pago_reportado';
+        const sale = [issue.code && `operación ${issue.code}`, issue.amount != null && `S/ ${issue.amount.toFixed(2)}`].filter(Boolean).join(' · ');
+        const text = [input.paid ? 'El cliente sí pagó' : 'Pago descartado', sale, note].filter(Boolean).join(' · ');
+        await tx.educacionOpportunity.update({ where: { id: opp.id }, data: {
+          ...(input.paid ? {} : { paymentReviewPending: false }),
+          ...(reopens ? {
+            closedAt: null, closeReason: null, nextActionOwnerEmail: opp.advisorEmail,
+            // Sin esto el cierre por inactividad lo volvería a cerrar esta noche.
+            lastInteractionAt: new Date(), inactivitySide: 'team',
+          } : {}),
+          ...(reopens || stepsBack ? {
+            stageSlug: 'promesa_de_compra', stageChangeActor: actor, stageChangeSource: 'mali_one', stageChangeNote: text,
+          } : {}),
+          // Si cambia la etapa, el historial ya guarda la nota.
+          ...(input.paid || stepsBack ? {} : { activities: { create: {
+            waCycleId: opp.waCycleId, channel: 'observation', result: 'observation', occurredAt: new Date(), actorEmail: actor,
+            externalSystem: 'mali_one', notes: text,
+            payload: { stage: normalizeEducacionStage(opp.stageSlug), from: 'pago_por_confirmar' },
+          } } }),
+        } });
+        return { opportunity_id: opp.id, reopened: Boolean(reopens) };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('El cliente ya tiene otro ciclo u otra venta abierta con estos datos.');
+      }
+      throw error;
+    }
   }
 
   async listCaja(status: 'pending' | 'confirmed' | 'observed' | 'all' = 'pending', filters: {
@@ -598,6 +696,13 @@ export class EducacionPaymentFlowService {
         { sale: { opportunityId: null, OR: [{ buyerName: contains(q) }, { studentName: contains(q) }] } },
       ];
     }
+    const words = q?.toLowerCase().split(/\s+/) ?? [];
+    const issues = (await this.reconciliation()).filter(issue => {
+      const text = [issue.person, issue.document_id, issue.code].join(' ').toLowerCase();
+      const date = new Date(issue.date);
+      return issue.with_advisor && words.every(word => text.includes(word)) && (!from || date >= from)
+        && (!to || date.getTime() < to.getTime() + 86400000);
+    });
     const groups = await this.prisma.educacionPaymentReport.groupBy({ by: ['status'], where, _count: { _all: true } });
     const counts = { pending: 0, confirmed: 0, observed: 0, all: 0 };
     for (const group of groups) {
@@ -606,6 +711,9 @@ export class EducacionPaymentFlowService {
         counts[group.status] = group._count._all;
       }
     }
+    const reportTotal = counts[status];
+    counts.observed += issues.length;
+    counts.all += issues.length;
     const total = counts[status];
     const page = Math.min(Math.max(1, Math.trunc(filters.page || 1)), Math.max(1, Math.ceil(total / limit)));
     const reports = await this.prisma.educacionPaymentReport.findMany({
@@ -657,6 +765,9 @@ export class EducacionPaymentFlowService {
 
     return {
       page, limit, counts, total,
+      /** Van después de los reportes, en la misma paginación. */
+      issues: status === 'observed' || status === 'all'
+        ? issues.slice(Math.max(0, (page - 1) * limit - reportTotal), Math.max(0, page * limit - reportTotal)) : [],
       items: reports.flatMap(report => {
         const sale = report.sale;
         const row = sale.opportunity ?? oppById.get(report.opportunityId) ?? null;
@@ -897,8 +1008,9 @@ export class EducacionPaymentFlowService {
     const extras = await Promise.all((input.extraItems ?? []).map(extra => this.soldItem(extra)));
     const withTreasury = input.provider !== SIN_OPERACION;
     if (!withTreasury && !input.paidAt) throw new BadRequestException('Indica la fecha de pago');
-    const providerPaymentId = withTreasury ? input.providerPaymentId?.trim() : `${SIN_OPERACION}:${randomUUID()}`;
-    if (!providerPaymentId) throw new BadRequestException('Elige la operación de Treasury');
+    const operationId = withTreasury ? input.providerPaymentId?.trim() : `${SIN_OPERACION}:${randomUUID()}`;
+    if (!operationId) throw new BadRequestException('Elige la operación de Treasury');
+    let providerPaymentId: string = operationId;
 
     const treasury = withTreasury
       ? await this.loadTreasuryOperation(input.provider as Exclude<CajaProvider, typeof SIN_OPERACION>, providerPaymentId)
@@ -945,13 +1057,15 @@ export class EducacionPaymentFlowService {
       const reportCode = report?.reportedTxnCode ?? sale.reportedTxnCode;
       const reportMethod = report?.reportedMethod ?? sale.reportedMethod;
       const share = sale.allocations.find(a => a.pool.status === 'family' && a.pool.transactionCode === reportCode);
-      if (!share && treasury && (await tx.educacionPaymentPool.findUnique({
-        where: { transactionCode: treasury.transactionCode },
-      }))?.status === 'family') throw new BadRequestException('Esta operación está reservada para otro reparto familiar');
+      if (!share && treasury && await tx.educacionPaymentPool.count({
+        where: { transactionCode: { in: treasury.codes.filter((code): code is string => Boolean(code)) }, status: 'family' },
+      })) throw new BadRequestException('Esta operación está reservada para otro reparto familiar');
       if (share) {
-        if (!treasury || treasury.transactionCode !== share.pool.transactionCode ||
-            !share.amount.equals(input.amountApplied) || !share.pool.amountTotal.equals(treasury.amount) ||
-            (share.pool.providerPaymentId && (share.pool.providerPaymentId !== providerPaymentId || share.pool.provider !== input.provider))) {
+        // Sin Tesorería, los alumnos del pago comparten una misma operación: así aceptan un solo comprobante.
+        if (!treasury) providerPaymentId = `${SIN_OPERACION}:${share.poolId}`;
+        const started = await tx.educacionPaymentAllocation.count({ where: { poolId: share.poolId, confirmedByCaja: true } });
+        if (!share.amount.equals(input.amountApplied) || (treasury && !share.pool.amountTotal.equals(treasury.amount)) ||
+            (started && (share.pool.providerPaymentId !== providerPaymentId || share.pool.provider !== input.provider))) {
           throw new BadRequestException('La operación y el importe deben coincidir con el reparto familiar');
         }
         await tx.educacionPaymentPool.update({ where: { id: share.poolId },
@@ -1107,7 +1221,8 @@ export class EducacionPaymentFlowService {
       where: { opportunityId, status: 'observed' }, orderBy: { createdAt: 'asc' },
     });
     return reports.map(r => ({ id: r.id, code: r.reportedTxnCode, amount: Number(r.amount),
-      method: r.reportedMethod, note: r.observedNote, item: r.soldItem }));
+      method: r.reportedMethod, note: r.observedNote, item: r.soldItem,
+      items: r.soldItems ?? (r.soldItem ? [r.soldItem] : []) }));
   }
 
   async proof(reportId: string) {

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { AppModule, UserRole } from '@prisma/client';
+import { UserRole } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { JwtStrategy } from '../auth-google/jwt.strategy';
 import type { PrismaService } from '../../core/prisma/prisma.service';
 import {
-  EDUCACION_ROLES_ACTIVE,
-  hasEducacionCoordinatorRole,
+  canManageEducacionTeam,
+  educacionAccessOf,
   isEducacionCoordinator,
   type EducacionAuthUser,
 } from './educacion-access';
@@ -20,33 +20,30 @@ function user(partial: Partial<EducacionAuthUser> & { email: string }): Educacio
 }
 
 describe('educacion-access · coordinador', () => {
-  it('sin roles activos, todo usuario del CRM hace lo del coordinador', () => {
-    const asesor = user({
-      email: 'asesor@mali.pe',
-      moduleAccess: [{ module: AppModule.crm_educacion }],
-    });
-    assert.equal(EDUCACION_ROLES_ACTIVE, false);
-    assert.equal(isEducacionCoordinator(asesor), true);
+  it('cada rol abre su vista', () => {
+    assert.equal(educacionAccessOf('asesor_comercial'), 'advisor');
+    assert.equal(educacionAccessOf('cajero'), 'cashier');
+    for (const role of ['coordinador', 'supervisor', 'gestor', 'analista', 'master']) assert.equal(educacionAccessOf(role), 'full');
+    assert.equal(educacionAccessOf(null), 'none');
   });
 
-  it('con roles activos, el asesor común no es coordinador', () => {
-    const asesor = user({
-      email: 'asesor@mali.pe',
-      moduleAccess: [{ module: AppModule.crm_educacion }],
-    });
-    assert.equal(isEducacionCoordinator(asesor, true), false);
-    assert.equal(hasEducacionCoordinatorRole(asesor), false);
+  it('sin pasar por el control de rol nadie coordina, salvo el administrador', () => {
+    assert.equal(isEducacionCoordinator(user({ email: 'a@mali.pe' })), false);
+    assert.equal(isEducacionCoordinator(user({ email: 'a@mali.pe', educacionAccess: 'advisor' })), false);
+    assert.equal(isEducacionCoordinator(user({ email: 'a@mali.pe', educacionAccess: 'full' })), true);
+    assert.equal(isEducacionCoordinator(user({ email: 'a@mali.pe', role: UserRole.admin })), true);
   });
 
-  it('resuelve coordinación desde los permisos persistidos al validar la sesión', async () => {
+  it('ver las tres vistas no basta para cambiar roles', () => {
+    assert.equal(canManageEducacionTeam(user({ email: 'a@mali.pe', educacionAccess: 'full', educacionRole: 'analista' })), false);
+    assert.equal(canManageEducacionTeam(user({ email: 'a@mali.pe', educacionAccess: 'full', educacionRole: 'coordinador' })), true);
+  });
+
+  it('la sesión local no sirve en producción', async () => {
     const coord = user({
       googleId: 'google-profile',
       email: 'coord@mali.pe',
       lastSeenAt: new Date(),
-      moduleAccess: [
-        { module: AppModule.crm_educacion },
-        { module: AppModule.crm_educacion_coordinator },
-      ],
     });
     const prisma = {
       user: { findUnique: async () => coord },
@@ -55,7 +52,6 @@ describe('educacion-access · coordinador', () => {
     const payload = { sub: 'coord', email: coord.email, role: UserRole.operator };
     const authenticated = await strategy.validate(payload);
     assert.ok(authenticated);
-    assert.equal(isEducacionCoordinator(authenticated, true), true);
 
     coord.googleId = 'local-dev:coord@mali.pe';
     assert.equal(await strategy.validate(payload), null);

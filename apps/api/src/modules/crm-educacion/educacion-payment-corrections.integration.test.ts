@@ -20,7 +20,7 @@ test('Caja conserva dos observaciones antes y después del cierre y permite corr
   const course = await db.educacionCatalogCurso.create({ data: { nombre: 'Dibujo local' } });
   const opp = await db.educacionOpportunity.create({ data: {
     waCycleId, advisorEmail: actorEmail, channel: 'manual', category: 'ca', externalId: actorEmail,
-    person: { create: { name: 'Prueba', lastName: 'Local', documentId: String(waCycleId), email: actorEmail, phone: '+51912345678' } },
+    person: { create: { name: 'Prueba', lastName: 'Local', documentId: String(waCycleId), documentType: 'dni', gender: 'otro', email: actorEmail, phone: '+51912345678' } },
   } });
   const opportunityId = opp.id;
   t.after(async () => {
@@ -92,6 +92,8 @@ test('Caja pagina todo el historial, filtra en hora de Lima y cuenta por estado'
   const last = await flow.listCaja('all', { q: 'alumno ' + key, limit: 100, page: 3 });
   assert.equal(last.items.length, 10);
   assert.deepEqual(last.counts, { all: 210, confirmed: 70, observed: 70, pending: 70 });
+  // Sus pagos confirmados no tienen aplicación: lo revisa el coordinador, no Caja.
+  assert.equal((await flow.reconciliation()).find(issue => issue.sale_id === sale.id)?.with_advisor, false);
   assert.equal(last.items.at(-1)?.reported_txn_code, 'TX' + key + '-0');
   const day = await flow.listCaja('observed', { q: key, from: '2026-12-16', to: '2026-12-16', page: 2, limit: 50 });
   assert.equal(day.counts.all, 209);
@@ -156,12 +158,8 @@ test('La conciliación histórica recupera solo pagos comprobables, no duplica y
 
     const flow = new EducacionPaymentFlowService(tx as never);
     const issues = new Map<string, string>();
-    for (let page = 1, total = 1; (page - 1) * 25 < total; page++) {
-      const result = await flow.reconciliation(page);
-      total = result.total;
-      for (const item of result.items) {
-        if (item.opportunity_id?.startsWith(key)) issues.set(item.opportunity_id.slice(key.length + 1), item.reason);
-      }
+    for (const item of await flow.reconciliation()) {
+      if (item.opportunity_id?.startsWith(key)) issues.set(item.opportunity_id.slice(key.length + 1), item.reason);
     }
     assert.deepEqual([...issues.keys()].sort(), ['inactiva', 'otra_etapa', 'otro_contacto', 'sin_venta']);
     assert.match(issues.get('inactiva')!, /cerrado sin venta/);
@@ -183,7 +181,7 @@ test('Operación de otra persona, precio en cuotas, anulación de Caja y cierre 
   const course = await db.educacionCatalogCurso.create({ data: { nombre: 'Pintura local' } });
   const cycle = (n: number) => db.educacionOpportunity.create({ data: {
     advisorEmail: actorEmail, channel: 'manual', category: 'ca', externalId: `${key}-${n}`,
-    person: { create: { name: 'Prueba', lastName: 'Local', documentId: `${key}${n}`, email: `${n}${actorEmail}`, phone: '+51912345678' } },
+    person: { create: { name: 'Prueba', lastName: 'Local', documentId: `${key}${n}`, documentType: 'ce', gender: 'otro', email: `${n}${actorEmail}`, phone: '+51912345678' } },
   } });
   const [a, b] = [await cycle(1), await cycle(2)];
   const ids = [a.id, b.id];
@@ -222,8 +220,76 @@ test('Operación de otra persona, precio en cuotas, anulación de Caja y cierre 
   await flow.observeByCaja({ actorEmail, opportunityId: b.id, reportId: observed.report_id, note: 'No coincide' });
   await opportunities.patchCommercial(b.id, { observation: 'Ya hablé' }, { actorEmail, isCoordinator: false });
   assert.equal((await read(b.id)).nextActionType, 'observacion_caja');
+  // Curso de interés: se cambia sin reportar pago y el anterior se conserva; cerrado el ciclo ya no.
+  await opportunities.patchCommercial(b.id, { interestCourse: 'Ballet', interestSede: 'Surco' }, { actorEmail, isCoordinator: false });
+  await opportunities.patchCommercial(b.id, { interestCourse: 'Guitarra' }, { actorEmail, isCoordinator: false });
+  const interest = await read(b.id);
+  assert.deepEqual([interest.interestCourse, interest.interestSede, (interest.interestOptions as object[]).at(-1)],
+    ['Guitarra', 'Surco', { course: 'Ballet', sede: 'Surco' }]);
   await opportunities.patchCommercial(b.id, { stageSlug: 'no_interesado' }, { actorEmail, isCoordinator: false });
+  await assert.rejects(opportunities.patchCommercial(b.id, { interestCourse: 'Canto' }, { actorEmail, isCoordinator: false }), /cerrado/);
   const closed = await read(b.id);
   assert.deepEqual([closed.closeReason, closed.sales[0].status, closed.sales[0].paymentReports[0].status],
     ['no_interesado', 'cancelled', 'discarded']);
+});
+
+test('El asesor confirma o descarta un pago que no cuadra, con el ciclo cerrado o abierto', async t => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  const flow = new EducacionPaymentFlowService(db as never);
+  const key = `claro${randomInt(10000000, 90000000)}`;
+  const actorEmail = `${key}@example.test`;
+  let wa = randomInt(100000000, 900000000);
+  const closed = { closedAt: new Date(), closeReason: 'inactividad', stageSlug: 'inactividad' };
+  t.after(async () => {
+    await db.educacionSale.deleteMany({ where: { id: { startsWith: key } } });
+    await db.educacionOpportunity.deleteMany({ where: { id: { startsWith: key } } });
+    await db.educacionPerson.deleteMany({ where: { name: key } });
+    await db.$disconnect();
+  });
+  const make = async (name: string, opp: Partial<Prisma.EducacionOpportunityUncheckedCreateInput>, code: string | null, personId?: string) => {
+    const id = `${key}_${name}`;
+    const person = personId ?? (await db.educacionPerson.create({ data: { name: key } })).id;
+    await db.educacionOpportunity.create({ data: {
+      id, personId: person, channel: 'manual', externalId: id, category: 'ca', advisorEmail: actorEmail, waCycleId: ++wa, ...opp,
+    } });
+    // Como las ventas de mali-whatsapp: solo con el ciclo de WA, sin vínculo directo.
+    if (code) await db.educacionSale.create({ data: { id, waCycleId: wa, amountAgreed: 890, reportedTxnCode: code } });
+    return { id, personId: person };
+  };
+  const resolve = (id: string, paid: boolean, note?: string, actor = actorEmail) =>
+    flow.resolveUnclear({ opportunityId: id, paid, note, actorEmail: actor, isCoordinator: false });
+  const opp = (id: string) => db.educacionOpportunity.findUniqueOrThrow({ where: { id }, include: { sales: true, activities: true } });
+  const unclear = async (id: string) => (await flow.reconciliation()).some(row => row.opportunity_id === id && row.with_advisor);
+
+  const paid = await make('pago', closed, `${key}-1`);
+  assert.equal(await unclear(paid.id), true);
+  await assert.rejects(resolve(paid.id, true, undefined, 'otro@example.test'), /Solo el asesor/);
+  await assert.rejects(resolve(paid.id, false), /motivo/);
+  assert.equal((await resolve(paid.id, true)).reopened, true);
+  const reopened = await opp(paid.id);
+  assert.equal(reopened.closedAt, null);
+  assert.equal(reopened.stageSlug, 'promesa_de_compra');
+  assert.equal(reopened.sales.length, 1);
+  assert.deepEqual(reopened.activities.map(row => row.notes), [`El cliente sí pagó · operación ${key}-1 · S/ 890.00`]);
+  assert.equal(await unclear(paid.id), true); // sigue pendiente hasta reportarlo a Caja
+
+  const other = await make('repetido', closed, `${key}-2`, paid.personId);
+  await assert.rejects(resolve(other.id, true), /otro ciclo abierto/);
+  await resolve(other.id, false, 'Se reportó en el otro ciclo');
+  assert.equal((await db.educacionSale.findUniqueOrThrow({ where: { id: other.id } })).status, 'cancelled');
+  assert.ok((await opp(other.id)).closedAt);
+  assert.match((await opp(other.id)).activities.map(row => row.notes).join(), /Pago descartado.*890/);
+  assert.equal(await unclear(other.id), false);
+  await assert.rejects(resolve(other.id, false, 'otra vez'), /ya no está por confirmar/);
+
+  const open = await make('abierto', { stageSlug: 'pago_reportado', paymentReviewPending: true }, `${key}-3`);
+  await resolve(open.id, false, 'No depositó');
+  const after = await opp(open.id);
+  assert.deepEqual([after.stageSlug, after.paymentReviewPending, after.sales[0]?.status, after.sales[0]?.reportedTxnCode],
+    ['promesa_de_compra', false, 'open', null]);
+  assert.deepEqual(after.activities.map(row => row.notes), [`Pago descartado · operación ${key}-3 · S/ 890.00 · No depositó`]);
+  assert.equal(await unclear(open.id), false);
 });

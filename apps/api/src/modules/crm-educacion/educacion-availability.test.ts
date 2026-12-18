@@ -7,12 +7,9 @@ describe('disponibilidad de asesores', () => {
   it('sin filas, todos disponibles; available=false excluye', async () => {
     const day = limaDayKey();
     const prisma = {
+      educacionAdvisorShift: { findMany: async () => [] },
       educacionAdvisorAvailability: {
-        findMany: async () => [{ advisorEmail: 'ausente@mali.pe' }],
-        findUnique: async ({ where }: { where: { advisorEmail_dayKey: { advisorEmail: string } } }) => {
-          const email = where.advisorEmail_dayKey.advisorEmail;
-          return email === 'ausente@mali.pe' ? { available: false } : null;
-        },
+        findMany: async () => [{ advisorEmail: 'ausente@mali.pe', dayKey: day, available: false }],
       },
     };
     const service = new EducacionShiftService(prisma as never);
@@ -24,15 +21,30 @@ describe('disponibilidad de asesores', () => {
     assert.equal(await service.isAvailable('ausente@mali.pe', day), false);
   });
 
+  it('el día sin turno es descanso, salvo que el calendario diga lo contrario', async () => {
+    // 2026-12-21 es lunes y 2026-12-22 martes.
+    const prisma = {
+      educacionAdvisorShift: { findMany: async () => [
+        { advisorEmail: 'ana@mali.pe', weekday: 2 }, { advisorEmail: 'beto@mali.pe', weekday: 2 }, { advisorEmail: 'caro@mali.pe', weekday: 1 },
+      ] },
+      educacionAdvisorAvailability: { findMany: async () => [
+        { advisorEmail: 'beto@mali.pe', dayKey: '2026-12-21', available: true },
+        { advisorEmail: 'caro@mali.pe', dayKey: '2026-12-21', available: false },
+      ] },
+    };
+    const service = new EducacionShiftService(prisma as never);
+    const all = ['ana@mali.pe', 'beto@mali.pe', 'caro@mali.pe', 'sinhorario@mali.pe'];
+    assert.deepEqual(await service.filterAvailable(all, '2026-12-21'), ['beto@mali.pe', 'sinhorario@mali.pe']);
+    assert.deepEqual(await service.filterAvailable(all, '2026-12-22'), ['ana@mali.pe', 'beto@mali.pe', 'sinhorario@mali.pe']);
+  });
+
   it('cobertura temporal: titular ausente → nextActionOwnerEmail sin tocar advisorEmail', async () => {
     const updates: unknown[] = [];
     const ownership: unknown[] = [];
     const prisma = {
+      educacionAdvisorShift: { findMany: async () => [] },
       educacionAdvisorAvailability: {
-        findUnique: async ({ where }: { where: { advisorEmail_dayKey: { advisorEmail: string } } }) => (
-          where.advisorEmail_dayKey.advisorEmail === 'titular@mali.pe' ? { available: false } : null
-        ),
-        findMany: async () => [{ advisorEmail: 'titular@mali.pe' }],
+        findMany: async () => [{ advisorEmail: 'titular@mali.pe', dayKey: limaDayKey(), available: false }],
       },
       educacionOpportunity: {
         findUnique: async () => ({
@@ -72,8 +84,9 @@ describe('disponibilidad de asesores', () => {
   it('titular disponible restaura cobertura previa', async () => {
     const updates: unknown[] = [];
     const prisma = {
+      educacionAdvisorShift: { findMany: async () => [] },
       educacionAdvisorAvailability: {
-        findUnique: async () => null,
+        findMany: async () => [],
       },
       educacionOpportunity: {
         findUnique: async () => ({

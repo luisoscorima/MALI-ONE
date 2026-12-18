@@ -37,7 +37,9 @@ secretos de producción a la máquina local.
 | `educacion-sale-data.ts` | Datos mínimos para reportar un pago |
 | `educacion-family.service.ts` | Familia y participantes |
 | `educacion-lead-entry.service.ts` | Añadir lead por teléfono e importar plantilla |
-| `educacion-access.ts` | Roles (`EDUCACION_ROLES_ACTIVE = false`, `isEducacionCoordinator`) |
+| `educacion-access.ts` | Qué vista abre cada rol (`educacionAccessOf`, `isEducacionCoordinator`) |
+| `educacion-role.guard.ts` | Rutas que abren el asesor (`ADVISOR_ROUTES`) y el cajero (`CASHIER_ROUTES`). Una ruta nueva queda cerrada para ellos hasta agregarla |
+| `educacion-members.service.ts` | Copia de los usuarios de mali-whatsapp (`EducacionMember`), cada minuto y al abrir «Asesores disponibles». Les da el módulo `crm_educacion` y lo quita a quien sale de mali-whatsapp |
 | `educacion-live.service.ts`, `educacion-sync-listener.service.ts`, `pg-listen.ts` | Avisos en vivo (pg_notify → SSE y colas) |
 | `prospectia/` | Importación, webhook, etapa hacia Prospectia, mapeo de atributos |
 | `anura/` | Webhook e importación de llamadas |
@@ -45,13 +47,12 @@ secretos de producción a la máquina local.
 | `../widgets/educacion/educacion-leads.service.ts` | Ficha web; crea el ciclo en ONE y no copia a mali-whatsapp |
 
 Web: `apps/web/src/pages/crm-educacion-page.tsx`, `crm-educacion-cola-panel.tsx` (cola y ficha), `crm-educacion-caja-panel.tsx`,
-`crm-educacion-family-panel.tsx`, `crm-educacion-owner-review-panel.tsx` (Coordinador → Titulares),
-`crm-educacion-availability-panel.tsx` (Coordinador → Gestión de WhatsApp → disponibilidad). Ruta `/admin/crm-educacion`
+`crm-educacion-family-panel.tsx`, `crm-educacion-owner-review-panel.tsx` (Coordinador → Conflictos de asesores; lo masivo llama caso por caso a `owner-review/:id` o cierra el ciclo),
+`crm-educacion-availability-panel.tsx` (Coordinador → Asesores disponibles). Ruta `/admin/crm-educacion`
 (`?ciclo=<id>` abre una ficha).
 
 **Titulares inconsistentes:** `GET /api/crm-educacion/owner-review`, `POST /api/crm-educacion/owner-review/:id`,
-`POST /api/crm-educacion/owner-review/batch` (`dry_run: true|false`). Exigen `hasEducacionCoordinatorRole` (módulo
-`crm_educacion_coordinator` o admin), no el permiso provisional de roles apagados. mali-whatsapp expone
+`POST /api/crm-educacion/owner-review/batch` (`dry_run: true|false`). Exigen `isEducacionCoordinator`. mali-whatsapp expone
 `POST /api/crm/education/cycles/owner-review` y valida `review_version` en `PATCH .../assignee`.
 
 **mali-whatsapp** (`api/src/leads/`):
@@ -109,6 +110,9 @@ Trigger `enqueue_educacion_wa_stage` → `EducacionWaStageSync` → `PATCH /api/
 mali-whatsapp (30 por vuelta, aviso inmediato). mali-whatsapp no reabre ciclos cerrados. Se activa con `WA_STAGE_SYNC_ENABLED=1`
 (en local está apagado). El alta o vínculo de una oportunidad ya asignada también encola el envío. Los rechazos de
 asesor quedan en `lastError` para reintento. El valor explícito `advisor_email: null` libera la asignación.
+Con un pago en revisión y sin beneficiario (el cliente es el alumno), la misma cola envía `PATCH .../cycles/:id/contact`
+(`reportPayment` encola aunque la etapa no cambie).
+`missingReportData` es lo exigido al reportar; Caja valida con `missingSaleData`, para no bloquear reportes anteriores.
 Actualizar primero la API de WhatsApp para que acepte ese contrato. Antes de conciliar, revisar el plan sin `apply`.
 
 ### Prospectia
@@ -277,7 +281,7 @@ volúmenes. No revertir migraciones aplicadas.
 
 - 4 oportunidades sin conversación quedan para siempre en la cola de Prospectia (no causan errores).
 - El @username de contactos de Prospectia importados hace tiempo puede faltar hasta que se reimporten.
-- En ONE el cambio de asesor solo se limita en pantalla mientras los roles estén apagados.
+- El módulo `crm_educacion_coordinator` ya no da permisos: cuenta el rol de mali-whatsapp.
 
 ### Toques y pago por participante (2026-12-15)
 
@@ -285,7 +289,7 @@ El resumen de ciclo para WhatsApp incluye payment_data. El POST interno payments
 
 ### Familia y Caja
 
-Aplicar 20261215160000_educacion_family_role y regenerar Prisma. El campo familyRole de EducacionPerson es nullable y se limpia al desvincular a la persona. El endpoint additional-cycle admite member_id y conserva el ID del contacto. POST persons/:id/family/payment crea las ventas y EducacionPaymentPool con estado family y sus asignaciones dentro de una sola transacción serializable. La primera confirmación de Caja vincula el proveedor y la operación. Las demás verifican esa referencia, el importe total y el asignado. El código de operación es único en el registro de depósitos compartidos.
+Aplicar 20261215160000_educacion_family_role y regenerar Prisma. El campo familyRole de EducacionPerson es nullable y se limpia al desvincular a la persona. El endpoint additional-cycle admite member_id y conserva el ID del contacto. POST persons/:id/family/payment crea las ventas y EducacionPaymentPool con estado family y sus asignaciones dentro de una sola transacción serializable. Cada `share` admite `price_total` e `item` o `lines`; el cuerpo admite `without_treasury_method`, comprobante, imagen y `caja_note`, como report-payment. Sin Tesorería, las validaciones comparten `providerPaymentId = sin_operacion:<pool>`. La primera confirmación de Caja vincula el proveedor y la operación. Las demás verifican esa referencia, el importe total y el asignado. El código de operación es único en el registro de depósitos compartidos.
 
 ## 13. Backlog producto 16/12 (mapa de código)
 
@@ -301,7 +305,7 @@ Estado del flujo: [../crm-educacion.md](../crm-educacion.md#pedidos-de-producto-
 | 5 | **Hecho local:** fecha flotante en `InboxMessageScroller` + `data-chat-date` |
 | 6 | **Hecho local:** `PAYMENT_METHODS_WITHOUT_TREASURY` (12 medios); API exige N° ≥4; UI ONE/WA sin «opcional» |
 | 7 | **Hecho local:** ONE y WA permiten elegir o crear participante y enviar datos del catálogo a Caja. **UI:** un solo «Reportar pago» en ficha (`lookup` + `report-payment`; sin CTA Asociar ni dependencia de `waCycleId` para el botón) |
-| 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id`; los pagos anteriores se recuperan con la migración `20261216183000` y lo dudoso se lista en `GET payments/reconciliation` |
+| 8 | **Hecho local:** `EducacionPaymentReport` + migración `20261216120000`; `listCaja`/`confirm`/`observe` por `report_id`; los pagos anteriores se recuperan con la migración `20261216183000` y lo dudoso sale en `issues` de `GET payments/pending` (lo del asesor, que resuelve con `POST opportunities/:id/unclear-payment`) y en `GET payments/data-issues` (fallos de datos) |
 | 9 | **Hecho local:** Pendientes prioriza reportes observados incluso en ciclos cerrados. `correctedFromId` enlaza una única corrección al original |
 | 10 | **Hecho local:** banner `observacion_caja` + auto tab Pago + `showPayment` |
 | 11 | **Hecho local:** `proofMessageId` → WA verifica conversación y lee S3 → ONE guarda `EducacionPaymentProof`. Caja usa `GET payments/:id/proof` |

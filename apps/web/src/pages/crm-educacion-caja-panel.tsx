@@ -3,7 +3,7 @@ import { Copy, Download, Eye, Minus, Plus, X } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import {
-  api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPendingPayment, type CrmEducationSaleOptions,
+  api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPaymentIssue, type CrmEducationPendingPayment, type CrmEducationSaleOptions,
 } from '@/lib/api';
 import {
   Badge, Button, Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input, Label, Pagination, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -54,41 +54,6 @@ function billingText(item: CrmEducationPendingPayment) {
   ].filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`).join('\n');
 }
 
-function Reconciliation({ reload }: { reload: number }) {
-  const [page, setPage] = useState(1);
-  const [result, setResult] = useState<Awaited<ReturnType<typeof api.getCrmEducationReconciliation>>>();
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    let active = true;
-    setError(false);
-    void api.getCrmEducationReconciliation(page).then(data => {
-      if (!active) return;
-      if (!data.items.length && page > 1) setPage(1);
-      else setResult(data);
-    }).catch(() => { if (active) setError(true); });
-    return () => { active = false; };
-  }, [page, reload]);
-  if (error) return <AlertBanner variant="error">No se pudo comprobar la conciliación. Pulsa Actualizar.</AlertBanner>;
-  if (!result?.total) return null;
-  return <details className="rounded-lg border p-3 text-sm">
-    <summary className="cursor-pointer font-medium">Por resolver ({result.total})</summary>
-    <p className="my-2 text-muted-foreground">Pagos y ventas que no cuadran, sin filtros. Abre la ficha para revisarlos antes de validar.</p>
-    <ul className="divide-y">
-      {result.items.map(item => <li key={item.sale_id || item.opportunity_id} className="py-2">
-        <p className="font-medium">{item.reason}</p>
-        <p className="break-words text-muted-foreground">{[
-          item.person || 'Persona sin identificar', item.amount != null && money(item.amount),
-          item.code && 'Operación ' + item.code, item.advisor || 'Sin asesor',
-        ].filter(Boolean).join(' · ')}
-          {item.opportunity_id && <a className="ml-2 text-primary underline" target="_blank" rel="noreferrer"
-            href={'?ciclo=' + encodeURIComponent(item.opportunity_id)}>Abrir ficha</a>}
-        </p>
-      </li>)}
-    </ul>
-    <Pagination page={page} totalPages={Math.ceil(result.total / result.limit)} onPageChange={setPage} />
-  </details>;
-}
-
 /** Vista Caja: tabs + tabla densa; cada pago se valida en un modal. */
 export function CrmEducacionCajaPanel() {
   const [tab, setTab] = useState<CajaTab>('pending');
@@ -105,6 +70,7 @@ export function CrmEducacionCajaPanel() {
     return () => clearTimeout(timer);
   }, [search, q]);
   const [items, setItems] = useState<CrmEducationPendingPayment[]>();
+  const [issues, setIssues] = useState<CrmEducationPaymentIssue[]>([]);
   const [options, setOptions] = useState<CrmEducationSaleOptions>();
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -120,6 +86,7 @@ export function CrmEducacionCajaPanel() {
         setCounts(data.counts);
         setPage(data.page);
         setItems(data.items);
+        setIssues(data.issues);
         setOptions(catalog);
         setOpenId(null);
       })
@@ -142,7 +109,6 @@ export function CrmEducacionCajaPanel() {
       <Button type="button" variant="outline" onClick={refresh}>Actualizar</Button>
     </div>
 
-    <Reconciliation reload={reload} />
     <div className="flex flex-wrap items-end gap-3">
       <Label className="grid min-w-52 flex-1 gap-1">Buscar
         <Input type="search" placeholder="Nombre, DNI o código de operación" value={search} onChange={e => setSearch(e.target.value)} />
@@ -165,7 +131,7 @@ export function CrmEducacionCajaPanel() {
       <TabsContent value={tab} className="mt-3 space-y-2">
         {error ? <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={refresh}>Reintentar</Button></AlertBanner>
           : !items || !options ? <TableShellSkeleton rows={6} cols={9} density="compact" />
-            : !items.length ? <EmptyState title="Sin reportes" description="No hay pagos en este filtro." />
+            : !items.length && !issues.length ? <EmptyState title="Sin reportes" description="No hay pagos en este filtro." />
               : <div className="overflow-x-auto rounded-md border">
                 <table className="w-full min-w-[720px] text-left text-sm">
                   <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
@@ -215,6 +181,19 @@ export function CrmEducacionCajaPanel() {
                           </td>
                         </tr>;
                     })}
+                    {issues.map(issue => <tr key={issue.sale_id || issue.opportunity_id} className="border-b">
+                      <td className="px-2 py-1.5">{issue.person || 'Sin nombre'}</td>
+                      <td className="px-2 py-1.5">{issue.document_id || '—'}</td>
+                      <td className="px-2 py-1.5" colSpan={2}>{issue.reason}</td>
+                      <td className="px-2 py-1.5">{issue.amount == null ? '—' : money(issue.amount)}</td>
+                      <td className="px-2 py-1.5">{issue.code || '—'}</td>
+                      <td className="px-2 py-1.5"><StatusBadge status="observed" /></td>
+                      <td className="px-2 py-1.5 text-xs text-muted-foreground whitespace-nowrap">{when(issue.date)}</td>
+                      <td className="px-2 py-1.5 text-xs text-muted-foreground">
+                        Lo tiene el asesor
+                        {issue.advisor && <span className="block">{issue.advisor}</span>}
+                      </td>
+                    </tr>)}
                   </tbody>
                 </table>
               </div>}
@@ -379,9 +358,9 @@ export function Choice({ label, options, value, onChange, disabled }: {
 export function initialItem(item: Pick<CrmEducationPendingPayment, 'item' | 'interest_course' | 'interest_sede'>, options: CrmEducationSaleOptions, ep: boolean) {
   const sold = item.item;
   const byInterest = ep
-    ? options.programas.find(row => same(row.nombre, item.interest_course))
-    : options.cursos.find(row => same(row.nombre, item.interest_course));
-  const catalogRef = sold?.catalog_ref ?? (byInterest ? `${ep ? 'programa' : 'curso'}:${byInterest.id}` : '');
+    ? options.ep?.find(row => same(row.ref.startsWith('programa:') ? row.grupos[0] : row.nombre, item.interest_course))?.ref
+    : options.cursos.filter(row => same(row.nombre, item.interest_course)).map(row => `curso:${row.id}`)[0];
+  const catalogRef = sold?.catalog_ref ?? byInterest ?? '';
   const curso = options.cursos.find(row => `curso:${row.id}` === catalogRef);
   return {
     catalogRef,
@@ -396,7 +375,8 @@ function PendingDetail({ item, options, onDone }: {
   item: CrmEducationPendingPayment; options: CrmEducationSaleOptions; onDone: () => void;
 }) {
   const toast = useToast();
-  const ep = item.category === 'ep';
+  // Manda lo que se reportó; sin artículo, la línea del ciclo.
+  const ep = item.item?.catalog_ref ? Boolean(options.ep?.some(row => row.ref === item.item?.catalog_ref)) : item.category === 'ep';
   const reportedWithout = Boolean(item.reported_method);
   const usable = item.candidates.filter(hit => hit.settlement_kind !== 'negative' && hit.settlement_kind !== 'unknown' && hit.available > 0.009);
   const [choice, setChoice] = useState(usable[0]?.provider_payment_id ?? (reportedWithout ? SIN_OPERACION : ''));
@@ -473,7 +453,7 @@ function PendingDetail({ item, options, onDone }: {
         1. Operación en Tesorería {item.reported_txn_code ? `reportada: ${item.reported_txn_code}` : 'sin código'}
         {item.reported_method ? ` · ${METHOD_LABELS[item.reported_method] ?? item.reported_method}` : ''}
       </legend>
-      {item.family_share && <p className="text-sm font-medium">Pago familiar · Aplicar {money(item.family_share.amount, item.currency)} de {money(item.family_share.total, item.currency)} a este ciclo.</p>}
+      {item.family_share && <p className="text-sm font-medium">Pago de varios alumnos · Aplicar {money(item.family_share.amount, item.currency)} de {money(item.family_share.total, item.currency)} a este ciclo.</p>}
       {item.without_treasury_note && <p className="text-sm text-muted-foreground">{item.without_treasury_note}</p>}
       {item.candidates.length === 0 && item.reported_txn_code
         && <p className="text-sm text-muted-foreground">Ese código todavía no aparece en Tesorería.</p>}
@@ -541,6 +521,30 @@ function PendingDetail({ item, options, onDone }: {
 
 
 export type Sold = ReturnType<typeof initialItem>;
+/** Extensión Profesional: programa (o línea) → curso → versión → modalidad. */
+export function EpFields({ options, sold, setSold, busy, onlyCrm }: {
+  options: CrmEducationSaleOptions; sold: Sold; setSold: React.Dispatch<React.SetStateAction<Sold>>; busy: boolean;
+  /** El asesor solo ofrece lo encendido «En CRM»; Caja ve todo. */
+  onlyCrm?: boolean;
+}) {
+  const [picked, setPicked] = useState('');
+  const rows = (options.ep ?? []).filter(row => !onlyCrm || row.crm || row.ref === sold.catalogRef);
+  const current = rows.find(row => row.ref === sold.catalogRef);
+  const group = picked || current?.grupos[0] || '';
+  const set = (key: keyof Sold) => (value: string) => setSold(before => ({ ...before, [key]: value }));
+  return <>
+    <Choice label="Programa" options={[...new Set(rows.flatMap(row => row.grupos))].map(name => [name, name])} value={group} disabled={busy}
+      onChange={value => { setPicked(value); if (!current?.grupos.includes(value)) set('catalogRef')(''); }} />
+    <Choice label="Curso" options={rows.filter(row => row.grupos.includes(group)).map(row => [row.ref, row.nombre])}
+      value={sold.catalogRef} onChange={set('catalogRef')} disabled={busy || !group} />
+    {/* Los Cursos Libres no llevan número de versión: su código usa el mes y año de inicio. */}
+    <Label className="grid gap-1">{current?.linea === 'ACL' ? 'Inicio (MMAA)' : 'Versión'}
+      <Input value={sold.version} placeholder={current?.linea === 'ACL' ? 'Ej. 0926' : 'Ej. 54'} maxLength={80} disabled={busy}
+        onChange={event => set('version')(event.target.value)} /></Label>
+    <Choice label="Modalidad" options={MODALITIES} value={sold.modality} onChange={set('modality')} disabled={busy} />
+  </>;
+}
+
 export function SoldFields({ ep, options, sold, setSold, busy, legend = 'Lo vendido' }: {
   ep: boolean; options: CrmEducationSaleOptions; sold: Sold; setSold: React.Dispatch<React.SetStateAction<Sold>>; busy: boolean;
   legend?: string;
@@ -550,12 +554,7 @@ export function SoldFields({ ep, options, sold, setSold, busy, legend = 'Lo vend
     <fieldset className="space-y-2">
       <legend className="text-sm font-medium">{legend}</legend>
       <div className="flex flex-wrap items-end gap-2">
-        {ep ? <>
-          <Choice label="Programa" options={options.programas.map(row => [`programa:${row.id}`, row.nombre])}
-            value={sold.catalogRef} onChange={setSoldField('catalogRef')} disabled={busy} />
-          <Label className="grid gap-1">Versión<Input value={sold.version} onChange={event => setSoldField('version')(event.target.value)} disabled={busy} /></Label>
-          <Choice label="Modalidad" options={MODALITIES} value={sold.modality} onChange={setSoldField('modality')} disabled={busy} />
-        </> : <>
+        {ep ? <EpFields {...{ options, sold, setSold, busy }} /> : <>
           <Choice label="Curso" options={options.cursos.map(row => [`curso:${row.id}`, row.nombre])}
             value={sold.catalogRef} disabled={busy}
             onChange={value => setSold(current => ({

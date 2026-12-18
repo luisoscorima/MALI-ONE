@@ -2,6 +2,46 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-18] — Roles, equipos y horario (local, sin commit)
+
+- Cada rol abre su vista: asesor, su bandeja; cajero, Caja; los demás, las tres. El servidor lo revisa por ruta.
+- «Asesores disponibles» muestra correo, rol, equipo, área, categorías, líneas y horario. Rol y equipo se guardan en mali-whatsapp (`GET/PATCH /crm-educacion/team`); el resto es de solo lectura.
+- Los usuarios de mali-whatsapp reciben el módulo CRM Educación. En «Accesos MALI ONE» ese módulo ya no se edita.
+- Horario semanal sembrado para 10 asesores; el día de descanso no entra al reparto.
+- Migración `20261218180000_educacion_miembros_y_horario`. Necesita la versión de mali-whatsapp con `GET /api/crm/education/users`: publicarla antes.
+
+## [2026-12-18] — Un pago para varios alumnos (local, sin commit)
+
+- «Reportar pago» tiene «+ Agregar otro alumno»: cada uno en su ciclo, con su curso e importe; operación y comprobante una sola vez. Reemplaza «Reportar pago familiar», que no enviaba el curso ni el comprobante a Caja.
+- También con pagos que no están en Tesorería. Caja puede usar el mismo N° de comprobante para todos.
+- Corrige el reparto reportado con el número de pago de Mercado Pago cuando la operación tiene además referencia externa.
+- Prueba nueva en `educacion-family.integration.test.ts`.
+
+## [2026-12-18] — Qué compra según la línea (local, sin commit)
+
+- Ficha → Datos del ciclo: «Editar curso de interés» cambia curso y sede sin reportar pago (`PATCH opportunities/:id` acepta `interest_sede`). El interés anterior queda en `interestOptions`; un ciclo cerrado no se edita.
+- Extensión Profesional: programa → curso → versión → modalidad. Los Cursos Libres piden inicio (MMAA) en vez de versión.
+- Caja también ve los cursos de Extensión Profesional, no solo los programas.
+- Cursos de Arte: sede → períodos → curso → horarios, con la fecha de la última copia de SIGE.
+- mali-whatsapp usa el mismo formulario y el mismo carrito: `internal/payments/options` acepta `sede_id` y devuelve `ep`; `internal/payments/associate` acepta `lines`.
+
+## [2026-12-18] — Bandeja y ficha por cliente (local, sin commit)
+
+- La ficha es del cliente: una tarjeta por ciclo abierto (se despliega una a la vez) y los cerrados en «Historial de ciclos». Muestra todos sus ciclos, también los de otro asesor.
+- Cada ciclo tiene Resumen (con su alumno), Pagos y Actividad. La actividad es solo la de ese ciclo.
+- «Alumnos y pagos» pasa a «Familia», arriba. «Otro curso o alumno» abre otro ciclo.
+- Un ciclo ganado muestra «Reportar pago» a su asesor, para las cuotas.
+- Corrige el error 500 al ordenar la bandeja por fecha de llegada.
+- La bandeja muestra una fila por cliente, ordenada por su ciclo más urgente, y las tarjetas cuentan clientes (`by_client=1` en `GET /crm-educacion/queue`). Cerrados: solo clientes sin ciclos abiertos en esa cartera y programa.
+- El Tablero y los filtros siguen trabajando por ciclo: un cliente entra si uno de sus ciclos cumple todos los filtros.
+- Prueba nueva: `educacion-client-queue.integration.test.ts`.
+
+## [2026-12-18] — Contacto y alumno en «Reportar pago» (local, sin commit)
+
+- Reportar exige tipo de documento y género también en el servidor, desde ONE y desde mali-whatsapp.
+- Un alumno nuevo con un documento que ya tiene ficha responde `document_exists`; se usa esa ficha solo si el asesor confirma, sin pisar sus datos. Editar una ficha tampoco acepta el documento de otra persona.
+- Si el cliente es el alumno, sus datos van al contacto de mali-whatsapp por la cola `EducacionWaStageSync`.
+
 ## [2026-12-17] — Bandeja rápida (local, sin commit)
 
 - **PostgreSQL:** se desactiva JIT en la base de ONE (migración `20261217200000_disable_jit`). Compilaba ~1 s por consulta de la bandeja; sin JIT salen en ~30 ms.

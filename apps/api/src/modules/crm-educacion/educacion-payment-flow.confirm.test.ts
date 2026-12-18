@@ -42,7 +42,7 @@ type OppRow = {
   beneficiary?: Record<string, string | null> | null;
 };
 
-const fullPerson = { id: 'p-1', name: 'Ana', lastName: 'Pérez', documentId: '72921560', phone: '+51999999999', email: 'ana@mail.pe' };
+const fullPerson = { id: 'p-1', name: 'Ana', lastName: 'Pérez', documentId: '72921560', phone: '+51999999999', email: 'ana@mail.pe', documentType: 'dni', gender: 'femenino' };
 
 function makeService(opts: {
   sale: SaleRow | null;
@@ -58,6 +58,7 @@ function makeService(opts: {
   const personUpdates: Array<{ data: Record<string, unknown> }> = [];
   const saleCreates: Array<{ data: Record<string, unknown> }> = [];
   const oppUpdates: Array<{ data: Record<string, unknown> }> = [];
+  const waQueued: unknown[] = [];
   const depositSum = opts.depositApplied ?? 0;
 
   const withReports = (sale: SaleRow | null) => sale && {
@@ -70,8 +71,10 @@ function makeService(opts: {
   const tx = {
     $queryRaw: async () => [],
     $executeRaw: async () => 1,
-    educacionPaymentPool: { findUnique: async () => null, update: async () => ({}) },
-    educacionPaymentAllocation: { update: async () => ({}) },
+    educacionWaStageSync: { upsert: async () => { waQueued.push(1); } },
+    educacionPaymentPool: { count: async () => 0, update: async () => ({}) },
+    // count: 1 = otro alumno del reparto ya validado, que fija la operación.
+    educacionPaymentAllocation: { count: async () => 1, update: async () => ({}) },
     educacionPaymentReport: {
       create: async (q: { data: Record<string, unknown> }) => ({ id: 'rpt-new', ...q.data }),
       update: async () => ({}),
@@ -142,6 +145,7 @@ function makeService(opts: {
     itemUpdates,
     personUpdates,
     saleItems,
+    waQueued,
   };
 }
 
@@ -344,18 +348,20 @@ describe('reportPayment · un solo camino', () => {
     const tx = {
       educacionOpportunity: { findFirst: async () => ({
         person: { ...fullPerson, email: null },
-        beneficiary: { ...fullPerson, id: 'hijo', name: 'Luis', documentId: null, email: null, phone: null },
+        beneficiary: { ...fullPerson, id: 'hijo', name: 'Luis', documentId: null, email: null, phone: null, documentType: null, gender: null },
       }) },
       educacionPerson: { findFirst: async () => null, update: async (data: unknown) => writes.push(data) },
     };
     const service = new EducacionPaymentFlowService({ $transaction: (fn: Function) => fn(tx) } as never);
-    const input = { waCycleId: 77, participantId: 'hijo', name: 'Otro', documentId: 'ce123456', email: 'ANA@mail.pe' };
+    const input = { waCycleId: 77, participantId: 'hijo', name: 'Otro', documentId: 'ce123456', email: 'ANA@mail.pe', documentType: 'ce', gender: 'masculino' };
     await assert.rejects(service.completePaymentData({ ...input, participantId: 'otro' }), /participante cambió/);
     await assert.rejects(service.completePaymentData({ ...input, documentId: '123' }), /documento/);
+    await assert.rejects(service.completePaymentData({ ...input, gender: undefined }), /género/);
+    await assert.rejects(service.completePaymentData({ ...input, documentType: 'dni' }), /DNI tiene 8/);
     assert.equal(writes.length, 0);
     await service.completePaymentData(input);
     assert.deepEqual(writes, [
-      { where: { id: 'hijo' }, data: { documentId: 'CE123456' } },
+      { where: { id: 'hijo' }, data: { documentId: 'CE123456', documentType: 'ce', gender: 'masculino' } },
       { where: { id: 'p-1' }, data: { email: 'ana@mail.pe' } },
     ]);
   });
@@ -363,6 +369,15 @@ describe('reportPayment · un solo camino', () => {
   it('no atribuye un pago a otro participante si se cambia la ficha', async () => {
     const { service } = makeService({ sale: null, opp });
     await assert.rejects(report(service, { participantId: 'hijo' }), /participante cambió/);
+  });
+
+  it('avisa a mali-whatsapp solo si el cliente es el alumno', async () => {
+    const own = makeService({ sale: null, opp });
+    await report(own.service);
+    assert.equal(own.waQueued.length, 1);
+    const child = makeService({ sale: null, opp: { ...opp, beneficiary: { ...fullPerson, id: 'hijo' } } });
+    await report(child.service);
+    assert.equal(child.waQueued.length, 0);
   });
 
   it('exige el importe acordado', async () => {

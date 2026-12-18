@@ -1,10 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { findPersonIdsByPhone, phoneKey } from './educacion-person-phone';
 import { rememberSignals } from './educacion-person-identity';
-import { DOCUMENT_PATTERN } from './educacion-sale-data';
+import { DOCUMENT_PATTERN, documentProblem } from './educacion-sale-data';
 import { prospectiaConversationUrl, whatsappConversationUrl } from './educacion-cycle.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 
@@ -58,7 +58,11 @@ export class EducacionFamilyService {
   async setParticipant(opportunityId: string, input: {
     sameAsContact?: boolean;
     personId?: string;
-    person?: { name?: string; lastName?: string; documentId?: string };
+    person?: {
+      name?: string; lastName?: string; documentId?: string; documentType?: string; gender?: string;
+      /** El asesor confirmó usar la ficha que ya tiene ese documento. */
+      useExisting?: boolean;
+    };
   }, actorEmail: string) {
     return this.prisma.$transaction(async (tx) => {
       const opp = await tx.educacionOpportunity.findUnique({
@@ -82,14 +86,22 @@ export class EducacionFamilyService {
         const documentId = input.person.documentId?.trim().toUpperCase() || null;
         if (!name) throw new BadRequestException('Indica el nombre del participante');
         if (documentId && !DOCUMENT_PATTERN.test(documentId)) throw new BadRequestException('Documento: 8 a 12 letras o números');
+        const problem = documentProblem(input.person.documentType, documentId);
+        if (problem) throw new BadRequestException(problem);
         // Mismo DNI = mismo participante, aunque esta vez escriba otro familiar.
         const known = documentId
           ? await tx.educacionPerson.findFirst({
-            where: { documentId: { equals: documentId, mode: 'insensitive' } }, orderBy: { createdAt: 'asc' }, select: { id: true },
+            where: { documentId: { equals: documentId, mode: 'insensitive' } }, orderBy: { createdAt: 'asc' },
+            select: { id: true, name: true, lastName: true },
           })
           : null;
+        if (known && !input.person.useExisting) throw new ConflictException({
+          code: 'document_exists',
+          message: `Ya existe una ficha con el documento ${documentId}: ${personName(known) ?? 'Sin nombre'}. ¿Usar esa ficha?`,
+        });
         participantId = known?.id ?? (await tx.educacionPerson.create({
-          data: { id: randomUUID(), name, lastName: input.person.lastName?.trim() || null, documentId },
+          data: { id: randomUUID(), name, lastName: input.person.lastName?.trim() || null, documentId,
+            documentType: input.person.documentType, gender: input.person.gender },
           select: { id: true },
         })).id;
         if (known) await rememberSignals(tx, known.id, { name, lastName: input.person.lastName, documentId });

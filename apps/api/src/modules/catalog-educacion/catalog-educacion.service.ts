@@ -99,7 +99,8 @@ export class CatalogEducacionService {
 
   /**
    * Lo vendible en el CRM. `cursos` incluye los de SIGE aunque estén inactivos en la web (Caja debe poder elegirlos).
-   * `ep`: programas y cursos de Extensión Profesional; `crm` dice si el asesor puede ofrecerlo (interruptor).
+   * `ep`: programas y cursos de Extensión Profesional; `crm` dice si el asesor puede ofrecerlo (interruptor) y
+   * `grupos` dónde se busca: un curso de un programa sale en su línea y también en el programa.
    */
   async saleOptions() {
     const [base, cursos, programas, cursosEp] = await Promise.all([
@@ -114,15 +115,23 @@ export class CatalogEducacionService {
       }),
       this.prisma.educacionCatalogCurso.findMany({
         where: { OR: [{ activo: true }, { crmDisponible: true }], area: { codigo: { in: ['DCC', 'ACL'] } } },
-        orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }], select: { id: true, nombre: true, crmDisponible: true },
+        orderBy: [{ sortOrder: 'asc' }, { nombre: 'asc' }], select: {
+          id: true, nombre: true, crmDisponible: true, area: { select: { codigo: true, nombre: true } },
+          programas: { select: { programa: { select: { nombre: true } } } },
+        },
       }),
     ]);
     return {
       ...base,
       cursos,
       ep: [
-        ...programas.map(row => ({ ref: `programa:${row.id}`, nombre: row.nombre, crm: row.crmDisponible })),
-        ...cursosEp.map(row => ({ ref: `curso:${row.id}`, nombre: row.nombre, crm: row.crmDisponible })),
+        ...programas.map(row => ({
+          ref: `programa:${row.id}`, nombre: 'Programa completo', crm: row.crmDisponible, linea: 'ACP', grupos: [row.nombre],
+        })),
+        ...cursosEp.map(row => ({
+          ref: `curso:${row.id}`, nombre: row.nombre, crm: row.crmDisponible, linea: row.area?.codigo ?? null,
+          grupos: [row.area?.codigo === 'ACL' ? 'Cursos Libres' : row.area?.nombre ?? 'Otros', ...row.programas.map(link => link.programa.nombre)],
+        })),
       ],
     };
   }

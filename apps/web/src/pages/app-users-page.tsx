@@ -374,6 +374,8 @@ export function AppUsersPage() {
                   const checked = selectedIsAdmin
                     ? true
                     : selectedDraft.includes(mod.id);
+                  // Lo asigna la sincronización con mali-whatsapp, según los usuarios de Educación.
+                  const synced = mod.id === 'crm_educacion';
                   const inputId = `module-${selectedUser.id}-${mod.id}`;
 
                   return (
@@ -382,7 +384,7 @@ export function AppUsersPage() {
                         htmlFor={inputId}
                         className={cn(
                           'flex cursor-pointer items-start gap-3 px-5 py-3.5 transition-colors',
-                          selectedIsAdmin
+                          selectedIsAdmin || synced
                             ? 'cursor-default opacity-80'
                             : 'hover:bg-muted/40',
                         )}
@@ -390,7 +392,7 @@ export function AppUsersPage() {
                         <Checkbox
                           id={inputId}
                           checked={checked}
-                          disabled={selectedIsAdmin || saving}
+                          disabled={selectedIsAdmin || saving || synced}
                           onCheckedChange={() => toggleModule(mod.id)}
                           className="mt-0.5"
                           aria-label={mod.label}
@@ -403,7 +405,9 @@ export function AppUsersPage() {
                             {mod.label}
                           </Label>
                           <p className="mt-0.5 text-xs text-muted-foreground">
-                            {mod.description}
+                            {synced
+                              ? 'Se gestiona en CRM Educación > Coordinador > Asesores disponibles.'
+                              : mod.description}
                           </p>
                         </span>
                       </label>

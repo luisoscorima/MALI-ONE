@@ -139,7 +139,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.ok((detail.inactive_days as number) >= 0);
   });
 
-  it('«Ver como» muestra la cartera del asesor elegido aunque quien consulta no sea coordinador', async () => {
+  it('«Ver como» ignora el asesor seleccionado si quien consulta no es coordinador', async () => {
     const wheres: unknown[] = [];
     const prisma = { educacionOpportunity: {
       count: async ({ where }: { where: unknown }) => { wheres.push(where); return 0; },
@@ -151,8 +151,8 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       view: 'portfolio', actorEmail: 'bgalarza@mali.pe', advisorEmail: 'darias@mali.pe', isCoordinator: false,
     });
     const filter = JSON.stringify(wheres);
-    assert.match(filter, /darias@mali\.pe/);
-    assert.doesNotMatch(filter, /bgalarza@mali\.pe/);
+    assert.doesNotMatch(filter, /darias@mali\.pe/);
+    assert.match(filter, /bgalarza@mali\.pe/);
   });
 
   it('agrupa beneficiarios por contacto aunque sus ciclos estén fuera de la página', async () => {
@@ -161,7 +161,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     });
     const prisma = { educacionOpportunity: {
       count: async () => 3,
-      groupBy: async () => [{ personId: 'contacto', _count: { _all: 3 } }],
+      groupBy: async () => [{ personId: 'contacto', _count: { _all: 3, closedAt: 1 } }],
       findMany: async ({ select }: { select?: unknown }) => isQueueSelect(select)
         ? [oneRow('ciclo', { person: { id: 'contacto', name: 'ciclo', lastName: null, phone: null, email: null, waContactId: null } })]
         : [relation('contacto', 'Ana'), relation('contacto', 'Ana'), relation('contacto', 'Luis'), relation('otro', 'Rosa')],
@@ -170,6 +170,17 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     const queue = await service.listQueue({ view: 'all_cycles', system: 'one', limit: 1, isCoordinator: true });
     assert.deepEqual(queue.items[0].contact_beneficiaries.map(person => person.name), ['Ana', 'Luis']);
     assert.equal(queue.items[0].contact_cycles, 3);
+    assert.equal(queue.items[0].contact_open_cycles, 2);
+  });
+
+  it('ordena por llegada sin `nulls`, que Prisma rechaza en createdAt', async () => {
+    const orders: unknown[] = [];
+    const prisma = { educacionOpportunity: {
+      count: async () => 0, groupBy: async () => [],
+      findMany: async ({ orderBy }: { orderBy?: unknown }) => { orders.push(orderBy); return []; },
+    } };
+    await new EducacionCycleService(prisma as never).listQueue({ view: 'all_cycles', contactId: 'contacto', sort: 'created' });
+    assert.deepEqual(orders[0], [{ createdAt: 'desc' }, { id: 'asc' }]);
   });
 
   it('totalsOnly solo cuenta: sin filas ni lectura de página', async () => {
@@ -194,7 +205,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.equal(reads, 0);
   });
 
-  it('Pendientes usa el asesor seleccionado y conserva por separado los ciclos por revisar', async () => {
+  it('Pendientes usa al asesor autenticado y conserva por separado los ciclos por revisar', async () => {
     const queries: unknown[] = [];
     const prisma = {
       educacionOpportunity: {
@@ -217,7 +228,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       isCoordinator: false,
     });
     const where = (queries[0] as { where: { AND: unknown[] } }).where;
-    const advisor = { equals: 'otro@mali.pe', mode: 'insensitive' };
+    const advisor = { equals: 'asesor@mali.pe', mode: 'insensitive' };
     assert.deepEqual(where.AND[0], { OR: [
       { nextActionOwnerEmail: advisor },
       { nextActionOwnerEmail: null, advisorEmail: advisor },
@@ -229,7 +240,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     });
   });
 
-  it('un asesor puede ver la cola de Equipo sin permiso para asignar', async () => {
+  it('pedir la cola de Equipo como asesor mantiene el filtro de titular y cobertura', async () => {
     const queries: unknown[] = [];
     const prisma = {
       educacionOpportunity: {
@@ -247,11 +258,14 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       isCoordinator: false,
     });
     const where = (queries[0] as { where: Record<string, unknown> }).where;
-    assert.deepEqual(where, { AND: [{ closedAt: null }] });
+    const own = { equals: 'asesor@mali.pe', mode: 'insensitive' };
+    assert.deepEqual(where, { AND: [{ closedAt: null }, { OR: [
+      { advisorEmail: own }, { closedAt: null, nextActionOwnerEmail: own },
+    ] }] });
     assert.equal(queue.can_assign, false);
   });
 
-  it('asesor ve tarea que cubre (cover_task) en detalle', async () => {
+  it('asesor ve el detalle durante una cobertura activa', async () => {
     const prisma = {
       educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
@@ -268,7 +282,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
           advisorEmail: 'titular@mali.pe',
           nextActionType: 'contacto_acordado',
           nextActionAt: null,
-          nextActionOwnerEmail: null,
+          nextActionOwnerEmail: 'cubre@mali.pe',
           paymentReportedAt: null,
           paymentReviewPending: false,
           paymentModality: null,
@@ -301,7 +315,7 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
     assert.equal(detail.id, 'opp-cover');
   });
 
-  it('asesor con acceso al CRM ve el detalle de un ciclo ajeno', async () => {
+  it('asesor con acceso al CRM no ve el detalle de un ciclo ajeno', async () => {
     const prisma = {
       educacionCrmActivity: { findMany: async () => [] },
       educacionOpportunity: {
@@ -337,11 +351,10 @@ describe('listQueue / getCycleDetail · alcance por rol', () => {
       },
     };
     const service = new EducacionCycleService(prisma as never);
-    const detail = await service.getCycleDetail('opp-ajeno', {
+    await assert.rejects(service.getCycleDetail('opp-ajeno', {
       actorEmail: 'asesor@mali.pe',
       isCoordinator: false,
-    });
-    assert.equal(detail.id, 'opp-ajeno');
+    }), /bandeja/);
   });
 
   it('coordinador puede ver detalle de cualquier ciclo del equipo', async () => {

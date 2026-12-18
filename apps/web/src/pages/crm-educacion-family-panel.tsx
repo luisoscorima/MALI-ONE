@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from 'react';
-import { Plus, UserRoundPlus, UsersRound } from 'lucide-react';
+import { UsersRound } from 'lucide-react';
 import { AlertBanner } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import { api, type CrmEducationFamily, type CrmEducationFamilyMember } from '@/lib/api';
@@ -14,14 +14,13 @@ const money = (amount: number) => new Intl.NumberFormat('es-PE', { style: 'curre
 const PAY_STATUS: Record<string, string> = { pending: 'En Caja', observed: 'Observado por Caja', confirmed: 'Validado' };
 
 /**
- * Familia del contacto: quién participa en este ciclo, quiénes son de la familia (aunque escriban desde
- * otros números) y el historial de cada participante con quién lo matriculó, pagos y comprobantes.
+ * Familia del cliente: quiénes son (aunque escriban desde otros números) y los pagos de cada alumno.
+ * Con `adding` muestra solo el formulario para abrir otro ciclo (otro curso o alumno).
  */
-export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, stageLabel, onChanged }: {
+export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLabel, onChanged }: {
   opportunityId: string;
   contactId: string;
-  /** null = el participante es el mismo contacto. */
-  participantId: string | null;
+  adding: boolean;
   canEdit: boolean;
   stageLabel: (slug: string) => string;
   onChanged: () => void;
@@ -31,17 +30,12 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [choice, setChoice] = useState(participantId ?? contactId);
+  const [choice, setChoice] = useState('');
   const [draft, setDraft] = useState({ name: '', last_name: '', document_id: '' });
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<CrmEducationFamilyMember[]>();
-  const [extra, setExtra] = useState(false);
   const [course, setCourse] = useState('');
   const [sede, setSede] = useState('');
-  const [paying, setPaying] = useState(false);
-  const [amounts, setAmounts] = useState<Record<string, string>>({});
-  const [code, setCode] = useState('');
-  const [total, setTotal] = useState('');
   const [joining, setJoining] = useState(false);
 
   useEffect(() => {
@@ -52,7 +46,6 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
       .catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la familia.'); });
     return () => { cancelled = true; };
   }, [contactId, reload]);
-  useEffect(() => setChoice(participantId ?? contactId), [participantId, contactId]);
 
   async function run(action: () => Promise<unknown>, message: string) {
     setBusy(true);
@@ -83,7 +76,6 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
   const memberIds = new Set(members.map(member => member.id));
   const contact = members.find(member => member.id === contactId);
   const others = members.filter(member => member.id !== contactId);
-  const current = participantId ?? contactId;
   // Sin familia: la persona pregunta para sí misma (o aún no trajo a nadie). La ficha se queda simple.
   const solo = members.length === 1;
   const titular = members.find(member => member.titular) ?? members[0];
@@ -142,77 +134,41 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
     .filter(group => group.cycles.length);
 
   const active = family.cycles.find(c => c.id === opportunityId);
-  const available = family.cycles.filter(c => !c.closed_at && !c.payment_pending &&
-    memberIds.has(c.contact.id) && memberIds.has(c.participant.id));
-  const paid = (cycle: typeof available[number]) => cycle.payments.reduce((n, p) => n + p.amount, 0);
-  const agreedTotal = available.reduce((n, c) => n + (c.amount_agreed ?? 0), 0);
-  const paidTotal = available.reduce((n, c) => n + paid(c), 0);
-  const shares = available.filter(c => Number(amounts[c.id]) > 0).map(c => ({
-    cycleId: c.id, participantId: c.participant.id, amount: Number(amounts[c.id]),
-  }));
-  const difference = Math.round(Number(total) * 100) - shares.reduce((n, s) => n + Math.round(s.amount * 100), 0);
   const addCycle = () => run(async () => {
     await api.additionalFamilyCycle(contactId, {
       category: active!.category, interest_course: course.trim(), interest_sede: sede.trim() || undefined,
       ...(choice === NEW ? { beneficiary: draft } : { member_id: choice }),
     });
-    setExtra(false);
-    setChoice(current);
-    setDraft({ name: '', last_name: '', document_id: '' });
-    setCourse('');
-    setSede('');
-  }, 'Ciclo creado. El participante original se conserva.');
-  const saveParticipant = () => run(() => api.setCrmEducationParticipant(opportunityId,
-    choice === NEW
-      ? { person: { name: draft.name.trim(), last_name: draft.last_name.trim() || undefined, document_id: draft.document_id.trim() || undefined } }
-      : choice === contactId ? { same_as_contact: true } : { person_id: choice },
-  ), 'Participante guardado. Quedó en la familia del contacto.');
+  }, 'Ciclo creado. Los demás ciclos no cambian.');
+  if (adding) return <form className="space-y-4" onSubmit={event => { event.preventDefault(); void addCycle(); }}>
+    <fieldset className="space-y-2" disabled={!canEdit || busy}>
+      <legend className="text-sm font-medium">¿Quién estudia?</legend>
+      {[contact ?? { id: contactId, name: null, last_name: null, document_id: null }, ...others].map(member => (
+        <label key={member.id} className="flex items-center gap-2 text-sm">
+          <input type="radio" name="participant" required checked={choice === member.id} onChange={() => setChoice(member.id)} />
+          {fullName(member)}{member.id === contactId ? ' (el mismo cliente)' : ''}
+          {member.document_id ? <span className="text-muted-foreground">· Doc. {member.document_id}</span> : null}
+        </label>
+      ))}
+      <label className="flex items-center gap-2 text-sm">
+        <input type="radio" name="participant" required checked={choice === NEW} onChange={() => setChoice(NEW)} /> Otra persona
+      </label>
+      {choice === NEW && <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-3">
+        <Label className="grid gap-1">Nombres<Input required value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></Label>
+        <Label className="grid gap-1">Apellidos<Input value={draft.last_name} onChange={event => setDraft({ ...draft, last_name: event.target.value })} /></Label>
+        <Label className="grid gap-1">DNI u otro documento
+          <Input value={draft.document_id} maxLength={12} onChange={event => setDraft({ ...draft, document_id: event.target.value })} />
+        </Label>
+      </div>}
+    </fieldset>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Label className="grid gap-1">Curso ({active?.category.toUpperCase()})<Input required value={course} onChange={e => setCourse(e.target.value)} /></Label>
+      <Label className="grid gap-1">Sede (opcional)<Input value={sede} onChange={e => setSede(e.target.value)} /></Label>
+    </div>
+    <Button type="submit" disabled={!canEdit || !active || busy || !choice || !course.trim() || (choice === NEW && !draft.name.trim())}>Crear ciclo</Button>
+  </form>;
 
   return <div className="space-y-6">
-    <section className="space-y-3" aria-labelledby="participant-title">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 id="participant-title" className="font-semibold">{extra ? 'Nuevo ciclo · ' + active?.category.toUpperCase() : 'Participante de este ciclo'}</h4>
-        {canEdit && <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant={choice === NEW ? 'secondary' : 'outline'} disabled={busy}
-            onClick={() => setChoice(choice === NEW ? current : NEW)}>
-            <UserRoundPlus aria-hidden="true" /> Otra persona
-          </Button>
-          {active && <Button type="button" size="sm" variant={extra ? 'secondary' : 'outline'} disabled={busy} onClick={() => {
-            setChoice(extra ? current : NEW);
-            setExtra(!extra);
-          }}>
-            <Plus aria-hidden="true" /> {extra ? 'Cancelar' : 'Otro ciclo'}
-          </Button>}
-        </div>}
-      </div>
-      <fieldset className="space-y-2" disabled={!canEdit || busy}>
-        <legend className="sr-only">Participante</legend>
-        {[contact ?? { id: contactId, name: null, last_name: null, document_id: null }, ...others].map(member => (
-          <label key={member.id} className="flex items-center gap-2 text-sm">
-            <input type="radio" name="participant" checked={choice === member.id} onChange={() => setChoice(member.id)} />
-            {fullName(member)}{member.id === contactId ? ' (el mismo contacto)' : ''}
-            {member.document_id ? <span className="text-muted-foreground">· Doc. {member.document_id}</span> : null}
-          </label>
-        ))}
-        {choice === NEW && <div className="flex flex-wrap items-end gap-2 rounded-md border p-3">
-          <Label className="grid gap-1">Nombres<Input value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></Label>
-          <Label className="grid gap-1">Apellidos<Input value={draft.last_name} onChange={event => setDraft({ ...draft, last_name: event.target.value })} /></Label>
-          <Label className="grid gap-1">DNI u otro documento
-            <Input value={draft.document_id} maxLength={12} onChange={event => setDraft({ ...draft, document_id: event.target.value })} />
-          </Label>
-        </div>}
-      </fieldset>
-      {extra && <div className="flex flex-wrap gap-3">
-        <Label>Curso<Input value={course} onChange={e => setCourse(e.target.value)} /></Label>
-        <Label>Sede (opcional)<Input value={sede} onChange={e => setSede(e.target.value)} /></Label>
-        <Button type="button" disabled={busy || !course.trim() || (choice === NEW && !draft.name.trim())}
-          onClick={() => void addCycle()}>Crear ciclo</Button>
-      </div>}
-      {canEdit && !extra && <Button type="button" disabled={busy || choice === current || (choice === NEW && !draft.name.trim())}
-        onClick={() => void saveParticipant()}>Guardar participante</Button>}
-      {!canEdit && <p className="text-sm text-muted-foreground">El participante se cambia mientras el ciclo esté abierto y en ONE.</p>}
-    </section>
-
     {solo ? <section className="space-y-2">
       <p className="text-sm text-muted-foreground">Sin familia registrada aún.</p>
       {!joining ? <Button type="button" variant="outline" size="sm" onClick={() => setJoining(true)}>
@@ -264,38 +220,5 @@ export function FamilyPanel({ opportunityId, contactId, participantId, canEdit, 
         </ol>
       </div>)}
     </section>
-
-    {!solo && <>
-    {canEdit && available.length >= 2 && <section className="space-y-3 rounded-lg border p-4">
-      <p className="text-sm">Ciclos abiertos disponibles · Acordado {money(agreedTotal)} · Validado {money(paidTotal)} · Saldo {money(agreedTotal - paidTotal)}</p>
-      <Button type="button" variant="outline" disabled={busy} onClick={() => setPaying(!paying)}>
-        {paying ? 'Cerrar reparto' : 'Reportar pago familiar'}
-      </Button>
-      {paying && <form className="space-y-3" onSubmit={event => {
-        event.preventDefault();
-        void run(async () => {
-          await api.reportFamilyPayment(contactId, { code, total: Number(total), shares });
-          setPaying(false);
-          setAmounts({});
-          setCode('');
-          setTotal('');
-        }, 'Reparto enviado a Caja para validación.');
-      }}>
-        <p className="text-sm">Completa al menos dos ciclos. Deja en blanco los demás. El importe cubre el saldo del ciclo o fija su precio si aún no se acordó.</p>
-        <div className="flex flex-wrap gap-3">
-          <Label>Operación<Input required minLength={4} value={code} onChange={e => setCode(e.target.value)} /></Label>
-          <Label>Depósito total (S/)<Input required type="number" min="0.01" step="0.01" value={total} onChange={e => setTotal(e.target.value)} /></Label>
-        </div>
-        {available.map(c => <Label key={c.id} className="flex items-center justify-between gap-2">
-          {c.participant.name} · {c.interest_course || 'Por definir'} · {c.category.toUpperCase()} · {day(c.created_at)}
-          {c.amount_agreed != null && ' · Saldo ' + money(c.amount_agreed - paid(c))}
-          <Input className="w-32" type="number" min="0.01" step="0.01" placeholder="S/" value={amounts[c.id] ?? ''}
-            onChange={e => setAmounts({ ...amounts, [c.id]: e.target.value })} />
-        </Label>)}
-        <p aria-live="polite">{difference < 0 ? 'Exceso ' : 'Por repartir '}{money(Math.abs(difference) / 100)}</p>
-        <Button disabled={busy || shares.length < 2 || difference !== 0 || code.trim().length < 4} type="submit">Enviar reparto a Caja</Button>
-      </form>}
-    </section>}
-    </>}
   </div>;
 }

@@ -1,11 +1,16 @@
-import { AppModule, UserRole, type User } from '@prisma/client';
-import { userHasModule } from '../../core/permissions/user-modules';
+import { UserRole, type AppModule, type User } from '@prisma/client';
+
+/** full: las tres vistas · advisor: solo su bandeja · cashier: solo Caja · none: sin rol, no entra. */
+export type EducacionAccess = 'full' | 'advisor' | 'cashier' | 'none';
 
 export type EducacionAuthUser = User & {
   isBootstrapAdmin?: boolean;
   isSuperAdmin?: boolean;
   moduleAccess?: { module: AppModule }[];
   modules?: AppModule[];
+  /** Los pone EducacionRoleGuard según el rol de la persona. */
+  educacionAccess?: EducacionAccess;
+  educacionRole?: string | null;
 };
 
 export function isEducacionBootstrap(user: EducacionAuthUser): boolean {
@@ -16,21 +21,22 @@ export function isEducacionBootstrap(user: EducacionAuthUser): boolean {
   );
 }
 
-/**
- * shortcut: sin roles aún, todo usuario de CRM Educación hace lo del coordinador.
- * Para activar los roles, pasar a true: entonces solo cuenta hasEducacionCoordinatorRole.
- */
-export const EDUCACION_ROLES_ACTIVE = false;
+/** Roles de mali-whatsapp: coordinador, supervisor, gestor, analista y master ven las tres vistas. */
+export function educacionAccessOf(role: string | null | undefined): EducacionAccess {
+  if (!role) return 'none';
+  if (role === 'asesor_comercial') return 'advisor';
+  if (role === 'cajero') return 'cashier';
+  return ['coordinador', 'supervisor', 'gestor', 'analista', 'master'].includes(role) ? 'full' : 'none';
+}
 
-/** Rol real de coordinador / jefe: módulo crm_educacion_coordinator o administrador. */
-export function hasEducacionCoordinatorRole(user: EducacionAuthUser): boolean {
-  if (isEducacionBootstrap(user)) return true;
-  return userHasModule(user, AppModule.crm_educacion_coordinator);
+/** Cambia roles y equipos: solo coordinación, no todo el que ve las tres vistas. */
+export function canManageEducacionTeam(user: EducacionAuthUser): boolean {
+  return user.educacionRole === 'coordinador' || user.educacionRole === 'master';
 }
 
 /** Puede asignar, reasignar, mover etapas ajenas, importar y revisar vínculos. */
-export function isEducacionCoordinator(user: EducacionAuthUser, rolesActive = EDUCACION_ROLES_ACTIVE): boolean {
-  return rolesActive ? hasEducacionCoordinatorRole(user) : true;
+export function isEducacionCoordinator(user: EducacionAuthUser): boolean {
+  return user.educacionAccess === 'full' || (user.educacionAccess === undefined && isEducacionBootstrap(user));
 }
 
 export function educacionActorEmail(user: EducacionAuthUser): string {

@@ -58,6 +58,32 @@ describe('sincronización de etapa ONE → mali-whatsapp', () => {
     assert.equal(writes[0][0], 'retry');
   });
 
+  it('envía los datos del contacto solo con pago reportado y si el cliente es el alumno', async () => {
+    const person = { name: 'Ana', lastName: 'Pérez', email: 'ana@mail.pe', documentId: '72921560' };
+    const sent: unknown[] = [];
+    const publish = async (extra: object) => {
+      const tx = {
+        $queryRaw: async () => [{ acquired: true }],
+        educacionWaStageSync: {
+          findUnique: async () => ({ revision: 1, attempts: 0, nextAttemptAt: new Date(0), opportunity: {
+            waCycleId: 7, stageSlug: 'pago_reportado', closeReason: null, closedAt: null, advisorEmail: null, activities: [], person, ...extra,
+          } }),
+          deleteMany: async () => null,
+        },
+      };
+      await new EducacionWaStageSyncService({ $transaction: async (fn: (t: typeof tx) => unknown) => fn(tx) } as never, {
+        setEducationCycleStage: async () => null,
+        setEducationCycleAssignee: async () => ({ changed: true }),
+        setEducationCycleContact: async (...args: unknown[]) => { sent.push(args); },
+      } as never, {} as never).publish('opp-1');
+    };
+    await publish({ paymentReviewPending: false, beneficiaryPersonId: null });
+    await publish({ paymentReviewPending: true, beneficiaryPersonId: 'hijo' });
+    assert.deepEqual(sent, []);
+    await publish({ paymentReviewPending: true, beneficiaryPersonId: null });
+    assert.deepEqual(sent, [[7, person]]);
+  });
+
   it('asesores: deja para revisión cuando solo WA tiene asesor y en conflicto conserva el de ONE (solo el coordinador transfiere)', async () => {
     const opps = [
       { id: 'vacio-wa', waCycleId: 1, advisorEmail: 'a@mali.pe' },

@@ -2,10 +2,32 @@ import { useState } from 'react';
 import { DOCUMENT_TYPES, GENDERS, LIMA_DISTRICTS, MIN_PARTICIPANT_AGE_YEARS, PERU_DEPARTMENTS, type DocumentType, type Gender } from '@mali-one/shared';
 import { AlertBanner } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
-import { api, type CrmEducationSalePerson } from '@/lib/api';
+import { useConfirm } from '@/hooks/use-confirm';
+import { api, ApiRequestError, type CrmEducationSalePerson } from '@/lib/api';
 import { Button, Input, Label } from '@/components/ui';
 
 const OTHER_PLACE = '__otro';
+
+type NewParticipant = NonNullable<Parameters<typeof api.setCrmEducationParticipant>[1]['person']>;
+
+/** Crea el alumno del ciclo. Si su documento ya tiene ficha, pregunta antes de usarla; null = el asesor no quiso. */
+export function useCreateParticipant() {
+  const confirm = useConfirm();
+  return async (opportunityId: string, person: NewParticipant) => {
+    try {
+      const { participant_id } = await api.setCrmEducationParticipant(opportunityId, { person });
+      return { id: participant_id, existing: false };
+    } catch (cause) {
+      if (!(cause instanceof ApiRequestError) || cause.code !== 'document_exists') throw cause;
+      const ok = await confirm({
+        title: 'Ese documento ya tiene ficha', description: cause.message, confirmLabel: 'Usar esa ficha', cancelLabel: 'Corregir documento',
+      });
+      if (!ok) return null;
+      const { participant_id } = await api.setCrmEducationParticipant(opportunityId, { person: { ...person, use_existing: true } });
+      return { id: participant_id, existing: true };
+    }
+  };
+}
 
 /** Datos del participante que Caja necesita para boletear. Celular y correo pueden ser del contacto. */
 export function SaleDataForm({ participant, isContact, missing, disabled, onSaved, createFor }: {
@@ -19,6 +41,7 @@ export function SaleDataForm({ participant, isContact, missing, disabled, onSave
   createFor?: string;
 }) {
   const toast = useToast();
+  const createParticipant = useCreateParticipant();
   const saved = participant.district ?? '';
   const savedDepartment = participant.department ?? '';
   // Sin distrito pero con departamento: vive fuera de Lima Metropolitana.
@@ -56,9 +79,19 @@ export function SaleDataForm({ participant, isContact, missing, disabled, onSave
     try {
       let id = participant.id;
       if (!id && createFor) {
-        id = (await api.setCrmEducationParticipant(createFor, { person: {
+        const result = await createParticipant(createFor, {
           name: draft.name.trim(), last_name: draft.last_name.trim() || undefined, document_id: draft.document_id.trim() || undefined,
-        } })).participant_id;
+          document_type: (draft.document_type || undefined) as DocumentType | undefined,
+          gender: (draft.gender || undefined) as Gender | undefined,
+        });
+        if (!result) return;
+        // La ficha que ya existía no se pisa con lo escrito aquí: se muestra para revisarla.
+        if (result.existing) {
+          toast.success('Alumno elegido. Revisa sus datos.');
+          onSaved();
+          return;
+        }
+        id = result.id;
         created = true;
       }
       await api.patchCrmEducationPerson(id, {

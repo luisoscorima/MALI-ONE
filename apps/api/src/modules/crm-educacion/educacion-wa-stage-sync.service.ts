@@ -155,7 +155,8 @@ export class EducacionWaStageSyncService {
         where: { opportunityId },
         include: { opportunity: { select: {
           waCycleId: true, stageSlug: true, closeReason: true, closedAt: true, advisorEmail: true,
-          nextActionOwnerEmail: true,
+          nextActionOwnerEmail: true, paymentReviewPending: true, beneficiaryPersonId: true,
+          person: { select: { name: true, lastName: true, email: true, documentId: true } },
           activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { actorEmail: true } },
         } } },
       });
@@ -168,6 +169,10 @@ export class EducacionWaStageSyncService {
       }
       try {
         await this.wa.setEducationCycleStage(cycle.waCycleId, waStageFor(cycle), cycle.activities[0]?.actorEmail);
+        // Solo con un pago reportado y el cliente como alumno: los datos de otro alumno nunca van al contacto.
+        if (cycle.paymentReviewPending && !cycle.beneficiaryPersonId) {
+          await this.wa.setEducationCycleContact(cycle.waCycleId, cycle.person);
+        }
         // Cobertura temporal: el chat WA sigue a nextActionOwnerEmail si cubre; el titular en ONE no cambia.
         if (!cycle.closedAt) {
           const assignee = (cycle.nextActionOwnerEmail || cycle.advisorEmail || '').trim().toLowerCase() || null;

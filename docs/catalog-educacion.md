@@ -10,6 +10,17 @@ CRUD de áreas, cursos, programas, sedes, distritos y **estados de lead** usados
 
 El admin mantiene catálogos en Postgres; opciones se exponen a otros módulos. **Destino:** catálogo de etapas comerciales en ONE como verdad (`GET /api/crm-educacion/commercial-stages`), con sync/espejo hacia mali-whatsapp mientras WA siga escribiendo etapas (facade UX). Hoy el CRUD operativo de `estados-lead` aún se refleja desde WA; ONE ya publica el listado destino para bandeja/ficha.
 
+## Cómo se distribuyen los cursos
+
+| Línea | Código | Qué tiene | Disponibilidad |
+|-------|--------|-----------|----------------|
+| Cursos de Arte | `CAC-XXXX-M-MMAA` | 48 cursos | SIGE (copia cada 15 min; si SIGE no conecta se usa la última) |
+| EP · Diseño y Comunicaciones | `DCC-XXXX-M-VVVV` | 37 cursos, con versión | Interruptor «En CRM» |
+| EP · Cursos Libres (área «Arte y Cultura») | `ACL-XXXX-M-MMAA` | 25 cursos, con mes y año de inicio | Interruptor «En CRM» |
+| EP · Programa de Gestión Cultural | `ACP-PEGC-M-VVVV` | El programa agrupa 13 de los Cursos Libres | Interruptor «En CRM» |
+
+Un curso del programa vendido por separado es un Curso Libre (`ACL`).
+
 ## Código
 
 - `apps/api/src/modules/catalog-educacion/`

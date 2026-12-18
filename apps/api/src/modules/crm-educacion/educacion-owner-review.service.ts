@@ -16,7 +16,7 @@ type Remote = Awaited<ReturnType<WhatsappCrmClientService['reviewEducationOwners
 const fields = {
   id: true, personId: true, category: true, waCycleId: true, waContactId: true, advisorEmail: true,
   stageSlug: true, assignedAt: true, updatedAt: true, paymentReportedAt: true, paymentReviewPending: true,
-  requiresReview: true, nextActionOwnerEmail: true,
+  requiresReview: true, nextActionOwnerEmail: true, createdAt: true, lastInteractionAt: true,
   person: { select: { name: true, lastName: true } },
   sales: { select: { id: true }, take: 1 },
   attemptLogs: { where: { platform: { not: 'masivo' } }, orderBy: { createdAt: 'desc' },
@@ -87,7 +87,10 @@ export class EducacionOwnerReviewService {
       const wa = details.get(row.waCycleId!);
       if (!wa || email(row.advisorEmail) === email(wa.owner)) return [];
       const group = rows.filter(x => x.personId === row.personId && x.category === row.category);
-      return [reviewCase(row,wa,group,advisorsForCategory(advisors,row.category))];
+      // Como el cierre automático: la última interacción de cualquier lado, o la creación si no hay ninguna.
+      const activity = [row.lastInteractionAt, remote.get(wa.id)?.last_interaction_at].map(at => at ? +new Date(at) : 0);
+      return [{ ...reviewCase(row,wa,group,advisorsForCategory(advisors,row.category)),
+        last_activity: new Date(Math.max(...activity) || row.createdAt).toISOString() }];
     }).sort((a,b) => Number(b.payment)-Number(a.payment) || a.cycle-b.cycle);
   }
 

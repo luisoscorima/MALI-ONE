@@ -11,7 +11,7 @@ const nameOf = (row: { name: string | null; last_name?: string | null } | null |
   [row?.name, row?.last_name].filter(Boolean).join(' ') || 'Sin nombre';
 
 /**
- * Elegir o crear el alumno dentro del reporte de pago (sin ir a Familia), con tarjetas en vez de radios.
+ * Elegir o crear el alumno del ciclo, con tarjetas en vez de radios.
  * Reutiliza PUT .../participant.
  */
 export function PaymentParticipantPicker({
@@ -86,4 +86,22 @@ export function PaymentParticipantPicker({
     {choice === NEW && <SaleDataForm participant={EMPTY} isContact={false} missing={[]} disabled={disabled || busy}
       createFor={opportunityId} onSaved={onChanged} />}
   </fieldset>;
+}
+
+/** Alumno del ciclo: elegirlo o crearlo y editar sus datos. Se usa en la ficha y en «Reportar pago». */
+export function StudentEditor({ detail, disabled, canChoose, onChanged }: {
+  detail: Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
+  disabled: boolean;
+  canChoose: boolean;
+  onChanged: () => void;
+}) {
+  const [creating, setCreating] = useState(false);
+  const student = detail.beneficiary ?? detail.person;
+  return <>
+    <PaymentParticipantPicker opportunityId={detail.id} contactId={detail.person.id}
+      participantId={detail.beneficiary?.id ?? null} disabled={disabled || !canChoose} onChanged={onChanged}
+      onCreatingChange={setCreating} />
+    {!creating && <SaleDataForm key={JSON.stringify(student)} participant={student} isContact={!detail.beneficiary}
+      missing={detail.missing_fields ?? []} disabled={disabled} onSaved={onChanged} />}
+  </>;
 }

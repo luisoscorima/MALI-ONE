@@ -27,6 +27,8 @@ import { EducacionSyncListenerService } from './educacion-sync-listener.service'
 import { EducacionLiveService } from './educacion-live.service';
 import { CatalogEducacionModule } from '../catalog-educacion/catalog-educacion.module';
 import { EducacionFamilyService } from './educacion-family.service';
+import { EducacionMembersService } from './educacion-members.service';
+import { EducacionRoleGuard } from './educacion-role.guard';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 
 @Module({
@@ -36,6 +38,8 @@ import { EducacionCaptacionService } from './educacion-captacion.service';
     CrmEducacionService,
     EducacionFamilyService,
     EducacionCaptacionService,
+    EducacionMembersService,
+    EducacionRoleGuard,
     EducacionActivityService,
     EducacionSaleService,
     EducacionChannelEventService,

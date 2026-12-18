@@ -19,10 +19,10 @@ Estado al 15 de diciembre de 2026. Ruta en la web: `/admin/crm-educacion`.
 | Tramo | Qué pasa | Estado |
 | --- | --- | --- |
 | 1. Captación | Cada llegada (formulario, anuncio, botón, enlace, mensaje, ficha web, Prospectia, registro, importación) crea o une un ciclo en ONE con Fuente, Medio y Campaña | **Hecho y en producción** (fases 2 a 4, 13/12). Los 21.253 ciclos de mali-whatsapp ya están en ONE |
-| 2. Asignación | ONE reparte los ciclos sin asesor («por carga» o «equitativo»); un asesor por persona y programa; «Para reasignar» a los 3 días | **Hecho** (fase 5). Falta encender los roles |
+| 2. Asignación | ONE reparte los ciclos sin asesor («por carga» o «equitativo»); un asesor por persona y programa; «Para reasignar» a los 3 días | **Hecho** (fase 5). Roles encendidos en local (18/12) |
 | 3. Negociación | Toques por canal y día, etapas automáticas, observación con fecha, Pendientes, cierres por Sin respuesta e Inactividad, etapa sincronizada con mali-whatsapp y Prospectia, bloque «En MALI ONE» junto al chat | **Hecho** (fase 5, cerrada el 15/12) |
 | 4. Venta | Promesa de compra → el asesor reporta el pago con datos mínimos → Pago reportado | **Hecho** |
-| 5. Validación | Caja aplica la operación de Treasury (o «sin operación»), registra el comprobante y cierra en Venta exitosa; puede observar; depósitos compartidos | **Hecho**. Falta el rol de Caja |
+| 5. Validación | Caja aplica la operación de Treasury (o «sin operación»), registra el comprobante y cierra en Venta exitosa; puede observar; depósitos compartidos | **Hecho**. Rol Cajero en local (18/12) |
 | 6. Postventa | Comprobante («boleteado») y matrícula | Comprobante **hecho**; matrícula **sin construir** |
 
 La fase 5 está publicada salvo la ficha web sin copia a mali-whatsapp (en local). Para publicar, ver
@@ -44,11 +44,13 @@ En orden. Cada bloque se puede publicar solo.
   60 días, de 609 fichas web, un asesor escribió primero por mali-whatsapp en 3 y un envío masivo llegó primero en 10: eso ya no
   es posible para quien no escribió. Si la persona escribe, mali-whatsapp crea el contacto y su llegada se une al ciclo de ONE.
 
-### 2. Encender los roles (regla final de asignación)
+### 2. Roles (regla final de asignación): hecho en local el 18/12, sin publicar
 
-- Definir quién es coordinador y quién es Caja, y encender `EDUCACION_ROLES_ACTIVE`.
-- Cerrar lo que hoy está abierto a todos: «Ver como», ver ciclos ajenos, familia y participante sin revisión en el servidor,
-  validar pagos sin rol de Caja, y reasignar asesor limitado solo en pantalla.
+- El rol viene de mali-whatsapp y decide la vista: asesor, su bandeja; cajero, Caja; los demás, las tres. El servidor lo revisa en cada ruta
+  ([técnico](./crm-educacion/tecnico.md), `educacion-role.guard.ts`).
+- Rol y equipo se cambian en Coordinador → «Asesores disponibles» o en mali-whatsapp, y quedan iguales en los dos.
+- **Publicar primero mali-whatsapp y después ONE.** Hasta que ONE lea a las personas por primera vez, solo entran los administradores.
+- **Antes de publicar:** repartir los chats sin asesor (los asesores dejan de verlos) y dar rol a quien no lo tenga.
 - WhatsApp no toma leads por lectura, respuesta o plantilla. Puente hasta el corte: el coordinador (lista completa) y el asesor
   (solo claim si está libre) pueden asignar desde el chat; la escritura va a ONE y sync de vuelta. Tras el corte se puede apagar
   el claim o el picker si la cola de ONE es la única UI.
@@ -57,7 +59,7 @@ En orden. Cada bloque se puede publicar solo.
 
 - Auditoría del 15/12: 489 ciclos con titular distinto; 189 sincronizables (146 ONE→WhatsApp + 43 reconocimiento
   WhatsApp→ONE) y el resto a coordinación.
-- **Hecho en local:** bandeja Coordinador → «Titulares» (`GET/POST /api/crm-educacion/owner-review*`) con permiso real
+- **Hecho en local:** bandeja Coordinador → «Conflictos de asesores», con decisión individual o masiva (`GET/POST /api/crm-educacion/owner-review*`) con permiso real
   `crm_educacion_coordinator`/admin; lote cerrado de 189 huellas con `POST owner-review/batch` (`dry_run` primero);
   la conciliación antigua ya no escribe asesores (`reconcile/wa-advisors` solo planifica y exige la bandeja).
 - **Pendiente de autorización:** aplicar el lote en el entorno acordado (`dry_run: false`). No se tocó producción.
@@ -84,7 +86,7 @@ En orden. Cada bloque se puede publicar solo.
     captaciones», sin el botón «Ingestar Prospectia» (la sincronización corre sola).
   - Códigos de cursos del Generador y sede por línea de WhatsApp ([negocio §4](./crm-educacion/negocio.md#4-captación)).
   - Fase 2: ofertas vigentes de Cursos de Arte copiadas de SIGE cada 15 minutos (2.401 en local) e interruptor «En CRM»
-    para Extensión Profesional. Para producción falta poner las variables `SIGE_MYSQL_*` en la EC2 (host de RDS, 3306).
+    para Extensión Profesional. Las variables `SIGE_MYSQL_*` ya están en producción; falta comprobar ahí la copia.
   - Fase 3a: «Reportar pago» es un modal en 4 pasos (Alumno, Qué compra, Pago, Resumen) y las 3 etapas de la ficha se
     ven como semáforo. El alumno se elige con tarjetas y guarda tipo de documento, género y dirección. Cursos de Arte se
     venden desde las ofertas de SIGE (sede → período → curso → horario, sin vacantes = no se elige); Extensión
@@ -94,19 +96,25 @@ En orden. Cada bloque se puede publicar solo.
     por curso), el reporte guarda su alumno y la pestaña Familia pasa a «Alumnos y pagos» con cada pago (En Caja,
     Observado, Validado), su boleta o factura y sus cursos, también para clientes sin familia. El precio por curso no se
     pide: el importe de la venta se reparte en partes iguales entre sus cursos.
-  - Fase 4: cada fila de la bandeja dice «Cliente con N ciclos» cuando el cliente tiene más de uno, y la ficha muestra el
-    botón «Historial de ciclos (N)» con todos sus ciclos (abiertos y cerrados), contados con el mismo alcance de la
-    cartera. La bandeja sigue siendo una fila por ciclo: Pendientes y Activos cuentan ciclos que atender. El cliente que
+  - Fase 4: la bandeja es una fila por cliente, con su ciclo más urgente; Pendientes, Activos y Cerrados cuentan clientes
+    (Cerrados: sin ningún ciclo abierto en esa cartera). La ficha es del cliente: una tarjeta por ciclo abierto y «Historial
+    de ciclos (N)» con los cerrados, también los de otro asesor. El Tablero sigue por ciclo. El cliente que
     vuelve con su ciclo cerrado ya abría un ciclo nuevo en Por contactar ([negocio §4](./crm-educacion/negocio.md#4-captación)).
-  - Fase 5: en Caja cada pago se abre en un modal (botón «Validar» o «Ver», o clic en la fila). «Revisar conciliación»
-    pasa a «Por resolver» y muestra persona, importe, operación y asesor en vez de ids, con «Abrir ficha» (abre la
-    bandeja del equipo sin cambiar la vista guardada de Caja). La fecha de boleteo la pone el sistema al validar: se ve
+  - Fase 5: en Caja cada pago se abre en un modal (botón «Validar» o «Ver», o clic en la fila). Lo que no
+    cuadra ya no tiene sección aparte: lo tiene el asesor en Pendientes («Completar pago» o «Confirmar si pagó») y
+    Caja lo ve en «Observados». En la ficha elige «Sí pagó: reportar» (reabre el ciclo si estaba cerrado) o «No pagó» con
+    motivo. Los fallos de datos que nadie puede corregir salen en Herramientas del CRM, solo si hay alguno. Caja no abre fichas.
+    «Revisión de reingresos» salió de Coordinador: mali-whatsapp ya no marca conflictos (ciclo cerrado → ciclo nuevo;
+    abierto → sigue el mismo). «Herramientas del CRM» solo aparece en la vista Coordinador. La fecha de boleteo la pone el sistema al validar: se ve
     como «Boleteado …» y va en «Copiar datos»; la fecha de pago sin Treasury parte de la del reporte.
   - Ajustes de «Reportar pago»: «+ Nuevo alumno» pide los mismos datos que el cliente (Caja boletea con los del
     alumno); en «Qué compra» los períodos son casillas y se pueden marcar varios; al corregir un pago observado el
     carrito vuelve con los horarios reportados (mismo curso y horario de SIGE, si siguen con vacantes). En mali-whatsapp
     el asesor asignado al ciclo ya ve «Reportar pago» (estado, imágenes del chat) y el panel de ONE sin el permiso de
     leads (ver `LEADS-CHANGELOG.md` de mali-whatsapp).
+  - Datos del alumno nivelados entre ONE y mali-whatsapp, aviso si el documento ya tiene ficha y envío de los datos del
+    cliente a su contacto de WhatsApp cuando él mismo es el alumno ([negocio §7](./crm-educacion/negocio.md#7-de-la-promesa-a-la-venta)).
+    **Publicar los dos repos a la vez.** Falta: varios alumnos en un solo «Reportar pago».
 - Confirmaciones de marketing (pauta detenida en noviembre, formularios de Meta, enlaces de TikTok). Ver
   [negocio §10](./crm-educacion/negocio.md#10-decisiones-pendientes).
 

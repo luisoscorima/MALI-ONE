@@ -1169,7 +1169,24 @@ model EducacionAttemptLog {
   @@index([dayKey, kind])
 }
 
-/// Calendario semanal de turnos Educación.
+/// Copia de los usuarios de mali-whatsapp: con su rol se decide qué vista del CRM Educación abre cada persona.
+model EducacionMember {
+  email        String   @id
+  waUserId     Int
+  name         String
+  /// Rol de mali-whatsapp; vacío = sin rol, no entra al CRM
+  role         String?
+  area         String
+  extraAreas   String[]
+  categories   String[]
+  includeLines String[]
+  excludeLines String[]
+  /// Pertenece a Educación y no es Master: su rol y equipo se cambian desde ONE
+  editable     Boolean  @default(false)
+  updatedAt    DateTime @updatedAt
+}
+
+/// Horario semanal del asesor. Con horario, el día sin turno es descanso y no entra al reparto.
 model EducacionAdvisorShift {
   id           String   @id @default(cuid())
   createdAt    DateTime @default(now())
@@ -1180,6 +1197,10 @@ model EducacionAdvisorShift {
   /// HH:mm local Lima
   startTime    String
   endTime      String
+  lunchStart   String?
+  lunchEnd     String?
+  /// Ese día trabaja remoto
+  remote       Boolean  @default(false)
   active       Boolean  @default(true)
 
   @@index([weekday, active])

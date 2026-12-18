@@ -65,25 +65,40 @@ export class EducacionShiftService {
   }
 
   /**
-   * Correos marcados no disponibles ese día. Sin fila = disponible.
-   * shortcut: solo ausencias explícitas; si nadie marcó nada, todos cuentan.
+   * Quién no trabaja cada día. Manda lo marcado en el calendario; sin marca, descansa quien tiene horario
+   * semanal y ningún turno ese día. Sin horario ni marca = disponible.
    */
+  private async daysOff(dayKeys: string[]): Promise<Map<string, Set<string>>> {
+    const [marks, shifts] = await Promise.all([
+      this.prisma.educacionAdvisorAvailability.findMany({
+        where: { dayKey: { in: dayKeys } }, select: { advisorEmail: true, dayKey: true, available: true },
+      }),
+      this.prisma.educacionAdvisorShift.findMany({ where: { active: true }, select: { advisorEmail: true, weekday: true } }),
+    ]);
+    const weekdays = new Map<string, Set<number>>();
+    for (const shift of shifts) {
+      const email = shift.advisorEmail.toLowerCase();
+      weekdays.set(email, (weekdays.get(email) ?? new Set<number>()).add(shift.weekday));
+    }
+    return new Map(dayKeys.map((dayKey) => {
+      const weekday = new Date(`${dayKey}T12:00:00Z`).getUTCDay();
+      const off = new Set([...weekdays].filter(([, days]) => !days.has(weekday)).map(([email]) => email));
+      for (const mark of marks.filter((m) => m.dayKey === dayKey)) {
+        if (mark.available) off.delete(mark.advisorEmail.toLowerCase());
+        else off.add(mark.advisorEmail.toLowerCase());
+      }
+      return [dayKey, off] as const;
+    }));
+  }
+
   async unavailableEmails(dayKey = limaDayKey()): Promise<Set<string>> {
-    const rows = await this.prisma.educacionAdvisorAvailability.findMany({
-      where: { dayKey, available: false },
-      select: { advisorEmail: true },
-    });
-    return new Set(rows.map((r) => r.advisorEmail.toLowerCase()));
+    return (await this.daysOff([dayKey])).get(dayKey)!;
   }
 
   async isAvailable(advisorEmail: string, dayKey = limaDayKey()): Promise<boolean> {
     const email = advisorEmail.trim().toLowerCase();
     if (!email) return false;
-    const row = await this.prisma.educacionAdvisorAvailability.findUnique({
-      where: { advisorEmail_dayKey: { advisorEmail: email, dayKey } },
-      select: { available: true },
-    });
-    return row?.available !== false;
+    return !(await this.unavailableEmails(dayKey)).has(email);
   }
 
   /** Filtra candidatos quitando ausencias del día. */
@@ -97,18 +112,12 @@ export class EducacionShiftService {
   async listAvailability(input?: { from?: Date; days?: number; emails?: string[] }) {
     const dayKeys = this.dayKeysFrom(input?.from, input?.days ?? AVAILABILITY_HORIZON_DAYS);
     const emails = [...new Set((input?.emails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean))].sort();
-    const rows = await this.prisma.educacionAdvisorAvailability.findMany({
-      where: {
-        dayKey: { in: dayKeys },
-        ...(emails.length ? { advisorEmail: { in: emails } } : {}),
-      },
-    });
-    const byKey = new Map(rows.map((r) => [`${r.advisorEmail.toLowerCase()}|${r.dayKey}`, r.available]));
+    const off = await this.daysOff(dayKeys);
     return {
       day_keys: dayKeys,
       advisors: emails.map((email) => ({
         email,
-        days: Object.fromEntries(dayKeys.map((day) => [day, byKey.get(`${email}|${day}`) !== false])),
+        days: Object.fromEntries(dayKeys.map((day) => [day, !off.get(day)!.has(email)])),
       })),
     };
   }

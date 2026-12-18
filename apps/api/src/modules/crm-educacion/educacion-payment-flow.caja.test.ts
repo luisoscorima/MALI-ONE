@@ -9,6 +9,7 @@ const person = {
 describe('listCaja · compatibilidad legacy', () => {
   it('leer Caja no crea ventas ni reportes a partir de una marca de revisión', async () => {
     const service = new EducacionPaymentFlowService({
+      $queryRaw: async () => [],
       educacionPaymentReport: { groupBy: async () => [], findMany: async () => [] },
     } as never);
     assert.deepEqual((await service.listCaja('pending')).items, []);
@@ -55,6 +56,7 @@ describe('listCaja · compatibilidad legacy', () => {
       sale,
     };
     const prisma = {
+      $queryRaw: async () => [],
       educacionOpportunity: {
         findMany: async (q: { where?: { id?: { in: string[] }; paymentReviewPending?: boolean } }) => {
           if (q.where?.paymentReviewPending) {
@@ -111,6 +113,7 @@ describe('listCaja · compatibilidad legacy', () => {
         opportunityId: 'opp-3', sale },
     ];
     const prisma = {
+      $queryRaw: async () => [],
       educacionOpportunity: { findMany: async () => [] },
       educacionPaymentReport: {
         groupBy: async () => [],
@@ -129,5 +132,22 @@ describe('listCaja · compatibilidad legacy', () => {
     assert.deepEqual((await service.listCaja('confirmed')).items.map(i => i.report_id), ['r2']);
     assert.deepEqual((await service.listCaja('observed')).items.map(i => i.report_id), ['r3']);
     assert.equal((await service.listCaja('all')).items.length, 3);
+  });
+
+  it('lo que completa el asesor sale en Observados después de los reportes; lo del coordinador no', async () => {
+    const issue = (n: number) => ({ reason: 'Sin venta', sale_id: null, opportunity_id: `o${n}`, code: null, advisor: 'a@mali.pe',
+      person: n ? 'Ana Pérez' : 'Luis Soto', document_id: null, amount: null, date: new Date('2026-12-12T10:00:00Z'), with_advisor: true });
+    const service = new EducacionPaymentFlowService({
+      $queryRaw: async () => [{ ...issue(99), with_advisor: false }, ...Array.from({ length: 30 }, (_, n) => issue(n))],
+      educacionPaymentReport: { groupBy: async () => [{ status: 'observed', _count: { _all: 20 } }], findMany: async () => [] },
+    } as never);
+    const first = await service.listCaja('observed');
+    const second = await service.listCaja('observed', { page: 2 });
+    assert.deepEqual(first.counts, { pending: 0, confirmed: 0, observed: 50, all: 50 });
+    assert.deepEqual([...first.issues, ...second.issues].map(i => i.opportunity_id), Array.from({ length: 30 }, (_, n) => `o${n}`));
+    assert.equal(first.issues.length, 5); // 20 reportes + 5 = una página
+    assert.deepEqual((await service.listCaja('pending')).issues, []);
+    assert.equal((await service.listCaja('observed', { q: 'soto luis' })).counts.observed, 21);
+    assert.equal((await service.listCaja('observed', { from: '2026-12-13' })).counts.observed, 20);
   });
 });

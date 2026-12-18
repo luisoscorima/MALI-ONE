@@ -264,6 +264,7 @@ export function CatalogEducacionPage() {
           <OfertaPanel
             kind="cursos"
             rows={cursos}
+            programas={programas}
             loading={loading}
             showArea
             onCreate={() => setOfertaEdit({ kind: 'cursos', item: null })}
@@ -807,9 +808,22 @@ function SigeOfertasPanel({ sedes }: { sedes: Sede[] }) {
   );
 }
 
+const fold = (text: string) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const isEp = (row: Oferta) => row.area?.parentNombre === 'Extensión Profesional';
+
+function FilterSelect({ label, value, onChange, options }: {
+  label: string; value: string; onChange: (value: string) => void; options: [string, string][];
+}) {
+  return <Select value={value} onValueChange={onChange}>
+    <SelectTrigger className="w-60" aria-label={label}><SelectValue /></SelectTrigger>
+    <SelectContent>{options.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}</SelectContent>
+  </Select>;
+}
+
 function OfertaPanel({
   kind,
-  rows,
+  rows: allRows,
+  programas = [],
   loading,
   showArea = false,
   showCursos = false,
@@ -820,6 +834,8 @@ function OfertaPanel({
 }: {
   kind: OfertaKind;
   rows: Oferta[];
+  /** Para filtrar los cursos que pertenecen a un programa. */
+  programas?: Oferta[];
   loading: boolean;
   showArea?: boolean;
   showCursos?: boolean;
@@ -829,17 +845,44 @@ function OfertaPanel({
   onToggleCrm: (item: Oferta, value: boolean) => void;
 }) {
   const label = kind === 'cursos' ? 'curso' : 'programa';
+  const [query, setQuery] = useState('');
+  const [group, setGroup] = useState('all');
+  const [offer, setOffer] = useState('all');
+  const [status, setStatus] = useState('all');
+  const programasDe = (id: string) => programas.filter((programa) => programa.cursos?.some((curso) => curso.id === id));
+  const areas = new Map(allRows.flatMap((row) => (row.area ? [[row.area.id, row.area] as const] : [])));
+  const words = fold(query.trim()).split(/\s+/);
+  const rows = allRows.filter((row) => words.every((word) => fold(`${row.codigo ?? ''} ${row.nombre}`).includes(word))
+    && (group === 'all' || (group === 'ep' ? isEp(row) : row.area?.id === group || programasDe(row.id).some((programa) => programa.id === group)))
+    && (offer === 'all' || (offer === 'sige' ? !isEp(row) : isEp(row) && Boolean(row.crmDisponible) === (offer === 'on')))
+    && (status === 'all' || row.activo === (status === 'active')));
   return (
     <Card className="mt-4 overflow-hidden p-0">
-      <div className="flex justify-end border-b border-border px-4 py-3">
-        <Button type="button" onClick={onCreate}>
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+        {kind === 'cursos' && <>
+          <Input type="search" aria-label="Buscar curso" placeholder="Nombre o código" className="w-56" value={query}
+            onChange={(event) => setQuery(event.target.value)} />
+          <FilterSelect label="Línea o programa" value={group} onChange={setGroup} options={[
+            ['all', 'Todas las líneas'], ['ep', 'Extensión Profesional (todo)'],
+            ...[...areas.values()].map((area): [string, string] => [area.id, area.parentNombre ? `EP · ${area.nombre}` : area.nombre]),
+            ...programas.map((programa): [string, string] => [programa.id, `Cursos de: ${programa.nombre}`]),
+          ]} />
+          <FilterSelect label="Disponibilidad en el CRM" value={offer} onChange={setOffer} options={[
+            ['all', 'Cualquier disponibilidad'], ['on', 'EP encendidos en CRM'], ['off', 'EP apagados en CRM'], ['sige', 'Según SIGE'],
+          ]} />
+          <FilterSelect label="Estado en la web" value={status} onChange={setStatus} options={[
+            ['all', 'Activos e inactivos'], ['active', 'Activos'], ['inactive', 'Inactivos'],
+          ]} />
+          <span className="text-sm text-muted-foreground" role="status">{rows.length} de {allRows.length}</span>
+        </>}
+        <Button type="button" className="ml-auto" onClick={onCreate}>
           <Plus className="size-4" /> {kind === 'cursos' ? 'Nuevo curso' : 'Nuevo programa'}
         </Button>
       </div>
       {loading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
       ) : rows.length === 0 ? (
-        <EmptyState title={`Sin ${kind}`} description={`Agrega el primer ${label}.`} />
+        <EmptyState title={`Sin ${kind}`} description={allRows.length ? 'Prueba con otros filtros.' : `Agrega el primer ${label}.`} />
       ) : (
         <TableShell>
           <Table>
@@ -869,6 +912,7 @@ function OfertaPanel({
                           ? `${row.area.parentNombre} · ${row.area.nombre}`
                           : row.area.nombre
                         : '—'}
+                      {programasDe(row.id).map((programa) => <span key={programa.id} className="block text-xs">Parte de: {programa.nombre}</span>)}
                     </TableCell>
                   ) : null}
                   {showCursos ? (
@@ -882,7 +926,7 @@ function OfertaPanel({
                   <TableCell>{row.activo ? 'Activo' : 'Inactivo'}</TableCell>
                   <TableCell>
                     {/* Cursos de Arte: la disponibilidad viene de las ofertas de SIGE. */}
-                    {kind === 'cursos' && row.area?.parentNombre !== 'Extensión Profesional'
+                    {kind === 'cursos' && !isEp(row)
                       ? <span className="text-xs text-muted-foreground">SIGE</span>
                       : <Switch checked={Boolean(row.crmDisponible)} aria-label={`Disponible en CRM: ${row.nombre}`}
                           onCheckedChange={(value) => onToggleCrm(row, value)} />}

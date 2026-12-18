@@ -11,14 +11,16 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  IsBoolean, IsEmail, IsInt, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested,
+  ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsObject, IsOptional, IsString, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { DOCUMENT_TYPES, GENDERS } from '@mali-one/shared';
 import { Public } from '../../core/guards/public.decorator';
 import { EducacionSaleService } from './educacion-sale.service';
 import { CatalogEducacionService } from '../catalog-educacion/catalog-educacion.service';
+import { SigeOfertasService } from '../catalog-educacion/sige-ofertas.service';
 import { EducacionFamilyService } from './educacion-family.service';
-import { AssociatePaymentBody, ParticipantBody, SoldItemBody } from './crm-educacion.controller';
+import { AssociatePaymentBody, newParticipant, ParticipantBody, SaleLineBody, SoldItemBody } from './crm-educacion.controller';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 import { EducacionChannelEventService } from './educacion-channel-event.service';
@@ -39,17 +41,23 @@ class CompletePaymentDataBody extends WaContactSnapshot {
   @IsString() @MaxLength(120) participantId!: string;
   @IsOptional() @IsString() @MaxLength(20) phone?: string;
   @IsOptional() @IsEmail() @MaxLength(180) declare email?: string;
+  @IsOptional() @IsIn(Object.keys(DOCUMENT_TYPES)) documentType?: string;
+  @IsOptional() @IsIn(Object.keys(GENDERS)) gender?: string;
 }
 
 class PaymentOptionsBody extends ParticipantBody {
   @IsInt() @Min(1) waCycleId!: number;
   @IsOptional() @IsString() actorEmail?: string;
+  /** Solo los horarios de Cursos de Arte de esa sede (copia de SIGE). */
+  @IsOptional() @IsString() @MaxLength(64) sede_id?: string;
 }
 
 class InternalAssociateBody extends AssociatePaymentBody {
   @IsOptional() @IsString() @MaxLength(120) correctedFromId?: string;
   @IsOptional() @IsString() @MaxLength(11200000) proofImage?: string;
   @IsOptional() @ValidateNested() @Type(() => SoldItemBody) item?: SoldItemBody;
+  /** Carrito: varios horarios de una sede en un mismo pago. */
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => SaleLineBody) lines?: SaleLineBody[];
   @IsOptional() @IsString() @MaxLength(120) participantId?: string;
   @IsOptional() @IsString() @MaxLength(200) actorEmail?: string;
   /** Datos del contacto en mali-whatsapp para completar los vacíos en ONE. */
@@ -102,6 +110,7 @@ export class CrmEducacionInternalController {
     private readonly cycles: EducacionCycleService,
     private readonly catalog: CatalogEducacionService,
     private readonly families: EducacionFamilyService,
+    private readonly sigeOfertas: SigeOfertasService,
   ) {}
 
   private assertServiceToken(headerToken?: string, authorization?: string): void {
@@ -156,6 +165,7 @@ export class CrmEducacionInternalController {
   async paymentOptions(@Body() body: PaymentOptionsBody,
     @Headers('x-crm-educacion-service-token') token?: string) {
     this.assertServiceToken(token);
+    if (body.sede_id) return this.sigeOfertas.list({ sedeId: body.sede_id });
     const cycle = await this.cycles.summaryForWaCycle(body.waCycleId);
     if (!cycle) throw new UnauthorizedException('Ciclo de ONE no disponible');
     const { members } = await this.families.family(cycle.payment_data.contactId);
@@ -163,10 +173,10 @@ export class CrmEducacionInternalController {
       if (body.person_id && !members.some(m => m.id === body.person_id)) throw new UnauthorizedException();
       return this.families.setParticipant(cycle.opportunity_id, {
         sameAsContact: body.same_as_contact, personId: body.person_id,
-        person: body.person && { name: body.person.name, lastName: body.person.last_name, documentId: body.person.document_id },
+        person: newParticipant(body.person),
       }, body.actorEmail || 'mali-whatsapp@system');
     }
-    return { ...await this.catalog.options(), observed: await this.paymentFlow.observedPayments(cycle.opportunity_id),
+    return { ...await this.catalog.saleOptions(), observed: await this.paymentFlow.observedPayments(cycle.opportunity_id),
       contactId: cycle.payment_data.contactId,
       members: members.map(m => ({ id: m.id, name: [m.name, m.last_name].filter(Boolean).join(' ') })) };
   }
@@ -190,6 +200,9 @@ export class CrmEducacionInternalController {
       correctedFromId: body.correctedFromId,
       proofImage: body.proofImage,
       item: body.item && { ...body.item, catalogRef: body.item.catalog_ref },
+      lines: body.lines?.map(line => ({
+        offerId: line.offer_id, item: line.item && { ...line.item, catalogRef: line.item.catalog_ref },
+      })),
       contact: body.contact,
       participantId: body.participantId,
       actorEmail: body.actorEmail?.trim().toLowerCase() || 'mali-whatsapp@system',

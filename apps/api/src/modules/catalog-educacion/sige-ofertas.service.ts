@@ -110,7 +110,8 @@ export class SigeOfertasService {
 
   async list(params: { sedeId?: string; periodo?: string }) {
     const rows = await this.prisma.educacionCatalogOferta.findMany({
-      where: { vigente: true, ...(params.sedeId ? { sedeId: params.sedeId } : {}), ...(params.periodo ? { periodo: params.periodo } : {}) },
+      // fechaFin: si SIGE no conecta, la copia no sigue ofreciendo horarios que ya terminaron (fecha de Lima).
+      where: { vigente: true, fechaFin: { gte: day(new Date(Date.now() - 5 * 3600000).toISOString()) }, ...(params.sedeId ? { sedeId: params.sedeId } : {}), ...(params.periodo ? { periodo: params.periodo } : {}) },
       orderBy: [{ fechaInicio: 'asc' }, { cursoNombre: 'asc' }, { horario: 'asc' }],
       include: {
         curso: { select: { nombre: true, codigo: true, area: { select: { codigo: true } } } },

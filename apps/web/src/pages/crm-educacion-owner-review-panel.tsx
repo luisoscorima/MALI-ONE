@@ -1,17 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
-import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
 import { api, ApiRequestError } from '@/lib/api';
-import { hasModule } from '@/lib/user-modules';
 import { stages } from './crm-educacion-cola-panel';
 import {
-  Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+  Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
   Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui';
 
 type Item = Awaited<ReturnType<typeof api.listCrmEducationOwnerReview>>[number];
-type Filter = 'review' | 'automatic' | 'all';
+type Action = 'one' | 'latest' | 'other' | 'pick' | 'close';
+
+const ACTIONS: Record<Action, { label: string; help: string; reason: string }> = {
+  one: { label: 'Conservar el asesor de ONE', help: 'WhatsApp pasa a tener el mismo asesor que ONE.', reason: 'Se conserva el asesor de ONE' },
+  latest: { label: 'Dejar al último asesor asignado', help: 'Gana la asignación más reciente, sea de ONE o de WhatsApp, y se copia al otro.', reason: 'Se conserva la última asignación' },
+  other: { label: 'Usar el asesor de WhatsApp', help: 'ONE pasa a tener el mismo asesor que WhatsApp.', reason: 'Se conserva el asesor de WhatsApp' },
+  pick: { label: 'Elegir otro asesor', help: 'El asesor que elijas queda en ONE y en WhatsApp.', reason: '' },
+  close: { label: 'Cerrar por inactividad', help: 'Cierra el ciclo en ONE y en WhatsApp. Si el cliente vuelve, se abre un ciclo nuevo.', reason: 'Ciclo antiguo sin actividad' },
+};
 
 const dates = new Intl.DateTimeFormat('es-PE', {
   timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short',
@@ -23,212 +29,259 @@ function fmt(value?: string | null) {
   return Number.isNaN(+date) ? value : dates.format(date);
 }
 
-function canCoordinate(user: ReturnType<typeof useAuth>['user']) {
-  if (!user) return false;
-  if (user.isSuperAdmin || user.role === 'admin') return true;
-  return hasModule(user, 'crm_educacion_coordinator');
+function targetOf(item: Item, action: Action, picked: string) {
+  if (action === 'one') return item.one;
+  if (action === 'other') return item.other;
+  if (action === 'pick') return picked;
+  if (!item.one || !item.other) return item.one || item.other;
+  return Date.parse(item.assignedWa ?? '') > Date.parse(item.assigned ?? '') ? item.other : item.one;
 }
 
+/** Por qué un caso no entra en la acción elegida; null si se puede aplicar. */
+function blockedBy(item: Item, action: Action, picked: string, many: boolean) {
+  if (item.payment && action === 'close') return 'Tiene un pago reportado';
+  if (item.payment && many) return 'Con pago reportado, se decide uno por uno';
+  if (action === 'close') return null;
+  if (!item.linked) return 'Vínculo incompatible con WhatsApp';
+  const to = targetOf(item, action, picked);
+  if (!to) return action === 'pick' ? 'Falta elegir el asesor' : 'Sin asesor en ese lado';
+  return item.eligible.includes(to) ? null : 'Asesor sin habilitación en el programa';
+}
+
+const tally = (values: string[]) => Object.entries(values.reduce<Record<string, number>>((acc, value) => {
+  acc[value] = (acc[value] ?? 0) + 1;
+  return acc;
+}, {})).sort((a, b) => b[1] - a[1]);
+
 export function CrmEducacionOwnerReviewPanel() {
-  const { user } = useAuth();
   const toast = useToast();
-  const allowed = canCoordinate(user);
   const [items, setItems] = useState<Item[]>();
   const [error, setError] = useState('');
-  const [filter, setFilter] = useState<Filter>('review');
-  const [selected, setSelected] = useState<Item | null>(null);
-  const [advisor, setAdvisor] = useState('');
+  const [motive, setMotive] = useState('all');
+  const [age, setAge] = useState('0');
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [deciding, setDeciding] = useState<Item[]>([]);
+  const [action, setAction] = useState<Action>('one');
+  const [picked, setPicked] = useState('');
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [batchPreview, setBatchPreview] = useState<Awaited<ReturnType<typeof api.batchCrmEducationOwnerReview>> | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [failures, setFailures] = useState<string[]>([]);
+  const stop = useRef(false);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
-    if (!allowed) return;
     let alive = true;
     setError('');
     setItems(undefined);
+    setChecked(new Set());
     void api.listCrmEducationOwnerReview()
       .then(rows => { if (alive) setItems(rows); })
       .catch(err => {
         if (!alive) return;
-        setError(err instanceof ApiRequestError ? err.message : 'No se pudo cargar la bandeja');
+        setError(err instanceof ApiRequestError ? err.message : 'No se pudo cargar la lista');
       });
     return () => { alive = false; };
-  }, [allowed, reload]);
+  }, [reload]);
 
-  const visible = useMemo(() => {
-    if (!items) return [];
-    if (filter === 'automatic') return items.filter(item => item.automatic);
-    if (filter === 'review') return items.filter(item => !item.automatic);
-    return items;
-  }, [items, filter]);
+  const aged = useMemo(() => {
+    const limit = Date.now() - Number(age) * 86_400_000;
+    return (items ?? []).filter(item => age === '0' || Date.parse(item.last_activity) <= limit);
+  }, [items, age]);
+  const motives = tally(aged.map(item => item.reason));
+  const visible = motive === 'all' ? aged : aged.filter(item => item.reason === motive);
+  const chosen = visible.filter(item => checked.has(item.id));
 
-  const counts = useMemo(() => ({
-    all: items?.length ?? 0,
-    automatic: items?.filter(item => item.automatic).length ?? 0,
-    review: items?.filter(item => !item.automatic).length ?? 0,
-  }), [items]);
-
-  if (!allowed) {
-    return <AlertBanner variant="error">
-      Solo coordinación o administración puede revisar titulares inconsistentes.
-    </AlertBanner>;
+  function open(rows: Item[], next: Action) {
+    setDeciding(rows);
+    setAction(next);
+    setPicked('');
+    setReason(ACTIONS[next].reason);
   }
 
-  async function dryRunBatch() {
-    setBusy(true);
-    try {
-      const result = await api.batchCrmEducationOwnerReview({ dry_run: true });
-      setBatchPreview(result);
-      toast.success(`Simulación: ${result.total} casos`);
-    } catch (err) {
-      toast.error(err instanceof ApiRequestError ? err.message : 'No se pudo simular el lote');
-    } finally {
-      setBusy(false);
-    }
-  }
+  const many = deciding.length > 1;
+  const ready = deciding.filter(item => !blockedBy(item, action, picked, many));
+  const blocked = tally(deciding.flatMap(item => blockedBy(item, action, picked, many) ?? []));
+  const result = action === 'close' ? [] : tally(ready.map(item => targetOf(item, action, picked)));
+  const recent = action === 'close'
+    ? ready.filter(item => Date.now() - Date.parse(item.last_activity) < 30 * 86_400_000).length : 0;
+  const busy = progress !== null;
 
-  async function resolveSelected() {
-    if (!selected || !advisor || !reason.trim()) return;
-    setBusy(true);
-    try {
-      await api.resolveCrmEducationOwnerReview(selected.id, {
-        advisor_email: advisor, version: selected.version, reason: reason.trim(),
-      });
-      toast.success(`Ciclo ${selected.cycle} asignado a ${advisor}`);
-      setSelected(null);
-      setAdvisor('');
-      setReason('');
-      setReload(value => value + 1);
-    } catch (err) {
-      toast.error(err instanceof ApiRequestError ? err.message : 'No se pudo guardar la decisión');
-    } finally {
-      setBusy(false);
+  async function apply() {
+    stop.current = false;
+    const failed: string[] = [];
+    let done = 0;
+    // Uno a uno: cada caso revalida su evidencia en el servidor y queda en el historial del ciclo.
+    for (const item of ready) {
+      if (stop.current) break;
+      setProgress(done + failed.length);
+      try {
+        if (action === 'close') {
+          await api.patchCrmEducationOpportunity(item.id, { stage_slug: 'inactividad', close: true, note: reason.trim() });
+        } else {
+          await api.resolveCrmEducationOwnerReview(item.id, {
+            advisor_email: targetOf(item, action, picked), version: item.version, reason: reason.trim(),
+          });
+        }
+        done += 1;
+      } catch (err) {
+        failed.push(`#${item.cycle}: ${err instanceof ApiRequestError ? err.message : 'No se pudo guardar'}`);
+      }
     }
+    setProgress(null);
+    setFailures(failed);
+    setDeciding([]);
+    setReload(value => value + 1);
+    if (done) toast.success(`${done} ${done === 1 ? 'conflicto resuelto' : 'conflictos resueltos'}`);
   }
 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div>
-        <h3 className="text-lg font-semibold">Titulares inconsistentes</h3>
+        <h3 className="text-lg font-semibold">Conflictos de asesores</h3>
         <p className="text-sm text-muted-foreground">
-          ONE y WhatsApp no coinciden. Coordinación decide quién conserva el lead.
+          ONE y WhatsApp tienen un asesor distinto en el mismo ciclo. Decide uno por uno o marca varios y resuélvelos juntos.
         </p>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={busy} onClick={() => setReload(value => value + 1)}>
-          Actualizar
-        </Button>
-        <Button type="button" variant="outline" disabled={busy || !counts.automatic} onClick={() => void dryRunBatch()}>
-          Simular lote ({counts.automatic})
-        </Button>
-      </div>
+      <Button type="button" variant="outline" onClick={() => setReload(value => value + 1)}>Actualizar</Button>
     </div>
 
-    <div className="flex flex-wrap gap-2">
-      {([
-        ['review', `A revisión (${counts.review})`],
-        ['automatic', `Automáticos (${counts.automatic})`],
-        ['all', `Todos (${counts.all})`],
-      ] as const).map(([id, label]) => (
-        <Button key={id} type="button" size="sm" variant={filter === id ? 'default' : 'outline'}
-          onClick={() => setFilter(id)}>{label}</Button>
+    {items && <div className="flex flex-wrap items-center gap-2">
+      {[['all', aged.length] as [string, number], ...motives].map(([id, count]) => (
+        <Button key={id} type="button" size="sm" variant={motive === id ? 'default' : 'outline'} aria-pressed={motive === id}
+          onClick={() => setMotive(id)}>{id === 'all' ? 'Todos' : id} ({count})</Button>
       ))}
-    </div>
+      <Select value={age} onValueChange={value => { setAge(value); setMotive('all'); }}>
+        <SelectTrigger aria-label="Antigüedad" className="ml-auto w-60"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="0">Con cualquier actividad</SelectItem>
+          {[7, 15, 30, 60].map(days => <SelectItem key={days} value={String(days)}>Sin actividad hace {days} días o más</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>}
 
-    {batchPreview && <p className="text-sm text-muted-foreground">
-      Última simulación: {batchPreview.total} listos
-      ({batchPreview.one_to_wa} ONE→WhatsApp, {batchPreview.wa_to_one} WhatsApp→ONE).
-      Para aplicar el lote usa el endpoint con dry_run=false cuando se autorice.
-    </p>}
+    {chosen.length > 0 && <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3">
+      <span className="mr-2 text-sm font-medium">{chosen.length} {chosen.length === 1 ? 'marcado' : 'marcados'}</span>
+      <Button type="button" size="sm" onClick={() => open(chosen, 'one')}>Conservar el de ONE</Button>
+      <Button type="button" size="sm" variant="outline" onClick={() => open(chosen, 'latest')}>Dejar al último asignado</Button>
+      <Button type="button" size="sm" variant="outline" onClick={() => open(chosen, 'close')}>Cerrar ciclos</Button>
+      <Button type="button" size="sm" variant="outline" onClick={() => open(chosen, 'pick')}>Elegir otro asesor</Button>
+      <Button type="button" size="sm" variant="ghost" onClick={() => setChecked(new Set())}>Quitar marcas</Button>
+    </div>}
 
+    {failures.length > 0 && <AlertBanner variant="error">
+      {failures.length} sin resolver. Siguen en la lista si el conflicto continúa.
+      <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-5">{failures.map(text => <li key={text}>{text}</li>)}</ul>
+    </AlertBanner>}
     {error && <AlertBanner variant="error">{error}</AlertBanner>}
     {!error && !items && <TableShellSkeleton rows={6} />}
-    {!error && items && !visible.length && <EmptyState title="Sin inconsistencias en este filtro" />}
+    {!error && items && !visible.length && <EmptyState title="Sin conflictos en este filtro" />}
     {!error && visible.length > 0 && <div className="overflow-x-auto rounded-lg border">
       <table className="min-w-full text-sm">
         <thead className="bg-muted/40 text-left text-muted-foreground">
           <tr>
+            <th className="px-3 py-2">
+              <Checkbox aria-label="Marcar todos los de este filtro"
+                checked={chosen.length === visible.length ? true : chosen.length ? 'indeterminate' : false}
+                onCheckedChange={value => setChecked(new Set(value === true ? visible.map(item => item.id) : []))} />
+            </th>
             <th className="px-3 py-2 font-medium">Ciclo</th>
             <th className="px-3 py-2 font-medium">Persona</th>
-            <th className="px-3 py-2 font-medium">ONE</th>
-            <th className="px-3 py-2 font-medium">WhatsApp</th>
+            <th className="px-3 py-2 font-medium">Asesor en ONE</th>
+            <th className="px-3 py-2 font-medium">Asesor en WhatsApp</th>
             <th className="px-3 py-2 font-medium">Motivo</th>
             <th className="px-3 py-2 font-medium">Evidencia</th>
-            <th className="px-3 py-2 font-medium" />
+            <th className="px-3 py-2 font-medium"><span className="sr-only">Acción</span></th>
           </tr>
         </thead>
         <tbody>
           {visible.map(item => <tr key={item.id} className="border-t">
             <td className="px-3 py-2 align-top">
+              <Checkbox aria-label={`Marcar ciclo ${item.cycle}`} checked={checked.has(item.id)}
+                onCheckedChange={value => setChecked(current => {
+                  const next = new Set(current);
+                  if (value === true) next.add(item.id); else next.delete(item.id);
+                  return next;
+                })} />
+            </td>
+            <td className="px-3 py-2 align-top">
               <div className="font-medium">#{item.cycle}</div>
               <div className="text-muted-foreground">{item.program.toUpperCase()} · {stages[item.stage] || item.stage}</div>
-              {item.automatic && <Badge variant="outline" className="mt-1">Automático</Badge>}
             </td>
             <td className="px-3 py-2 align-top">{item.name || '—'}</td>
             <td className="px-3 py-2 align-top">
-              <div>{item.one || 'Sin titular'}</div>
+              <div>{item.one || 'Sin asesor'}</div>
               <div className="text-muted-foreground">{fmt(item.assigned)}</div>
             </td>
             <td className="px-3 py-2 align-top">
-              <div>{item.other || 'Sin titular'}</div>
+              <div>{item.other || 'Sin asesor'}</div>
               <div className="text-muted-foreground">{fmt(item.assignedWa)}</div>
             </td>
-            <td className="px-3 py-2 align-top">
-              {item.reason}
-              {item.payment && <div className="text-amber-700 dark:text-amber-400">Pago reportado</div>}
-            </td>
+            <td className="px-3 py-2 align-top">{item.reason}</td>
             <td className="px-3 py-2 align-top text-muted-foreground">
+              <div>Última actividad: {fmt(item.last_activity)}</div>
               <div>Toma: {item.claimant || '—'} · {fmt(item.claim)}</div>
               <div>Último envío: {item.sender || '—'} · {fmt(item.reply)}</div>
               <div>Toque ONE: {item.touch?.by || '—'} · {fmt(item.touch?.at)}</div>
             </td>
             <td className="px-3 py-2 align-top">
-              <Button type="button" size="sm" onClick={() => {
-                setSelected(item);
-                setAdvisor(item.one || item.other || item.eligible[0] || '');
-                setReason(item.automatic ? 'Lote sincronizables 15/12/2026' : '');
-              }}>Decidir</Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => open([item], item.one ? 'one' : 'other')}>Decidir</Button>
             </td>
           </tr>)}
         </tbody>
       </table>
     </div>}
 
-    <Dialog open={Boolean(selected)} onOpenChange={open => { if (!open) setSelected(null); }}>
+    <Dialog open={deciding.length > 0} onOpenChange={value => { if (!value && !busy) setDeciding([]); }}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Quién conserva el lead #{selected?.cycle}</DialogTitle>
+          <DialogTitle>{many ? `Resolver ${deciding.length} conflictos` : `Resolver el ciclo #${deciding[0]?.cycle}`}</DialogTitle>
           <DialogDescription>
-            La decisión se escribe en ONE y se refleja en WhatsApp. Motivo obligatorio.
+            {many ? 'La misma decisión se aplica a todos los marcados.'
+              : `ONE: ${deciding[0]?.one || 'sin asesor'} · WhatsApp: ${deciding[0]?.other || 'sin asesor'} · ${deciding[0]?.reason}`}
           </DialogDescription>
         </DialogHeader>
-        {selected && <div className="grid gap-3">
-          <p className="text-sm text-muted-foreground">
-            ONE: {selected.one || 'sin titular'} · WhatsApp: {selected.other || 'sin titular'} · {selected.reason}
-          </p>
+        <div className="grid gap-3">
           <div className="grid gap-1.5">
-            <Label htmlFor="owner-advisor">Asesor titular</Label>
-            <Select value={advisor} onValueChange={setAdvisor}>
-              <SelectTrigger id="owner-advisor"><SelectValue placeholder="Elegir asesor" /></SelectTrigger>
-              <SelectContent>
-                {[...new Set([selected.one, selected.other, ...selected.eligible].filter(Boolean))].map(email => (
-                  <SelectItem key={email} value={email!}>{email}</SelectItem>
-                ))}
-              </SelectContent>
+            <Label htmlFor="owner-action">Qué hacer</Label>
+            <Select value={action} disabled={busy} onValueChange={value => {
+              setAction(value as Action);
+              setReason(ACTIONS[value as Action].reason);
+            }}>
+              <SelectTrigger id="owner-action"><SelectValue /></SelectTrigger>
+              <SelectContent>{Object.entries(ACTIONS).map(([id, item]) => <SelectItem key={id} value={id}>{item.label}</SelectItem>)}</SelectContent>
             </Select>
+            <p className="text-xs text-muted-foreground">{ACTIONS[action].help}</p>
           </div>
+          {action === 'pick' && <div className="grid gap-1.5">
+            <Label htmlFor="owner-advisor">Asesor</Label>
+            <Select value={picked} disabled={busy} onValueChange={setPicked}>
+              <SelectTrigger id="owner-advisor"><SelectValue placeholder="Elegir asesor" /></SelectTrigger>
+              <SelectContent>{[...new Set(deciding.flatMap(item => item.eligible))].sort().map(email =>
+                <SelectItem key={email} value={email}>{email}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>}
           <div className="grid gap-1.5">
             <Label htmlFor="owner-reason">Motivo</Label>
-            <Input id="owner-reason" value={reason} onChange={event => setReason(event.target.value)}
-              placeholder="Ej. Conserva quien tomó el lead" />
+            <Input id="owner-reason" value={reason} disabled={busy} maxLength={500} onChange={event => setReason(event.target.value)}
+              placeholder="Queda en el historial del ciclo" />
           </div>
-        </div>}
+          <div className="space-y-1 rounded-md border bg-muted/20 p-3 text-sm" role="status">
+            <p className="font-medium">{busy ? `Resolviendo ${progress + 1} de ${ready.length}…`
+              : action === 'close' ? `Se ${ready.length === 1 ? 'cerrará 1 ciclo' : `cerrarán ${ready.length} ciclos`}`
+                : `Se ${ready.length === 1 ? 'resolverá 1 conflicto' : `resolverán ${ready.length} conflictos`}`}</p>
+            {result.length > 0 && <p className="break-words text-muted-foreground">Quedan con: {result.map(([email, count]) => `${email} (${count})`).join(', ')}</p>}
+            {recent > 0 && <p className="text-amber-700 dark:text-amber-400">
+              Ojo: {recent} {recent === 1 ? 'tuvo' : 'tuvieron'} actividad en los últimos 30 días. Usa el filtro de antigüedad para dejar solo los antiguos.</p>}
+            {blocked.length > 0 && <p className="text-amber-700 dark:text-amber-400">
+              Fuera de esta acción: {blocked.map(([text, count]) => `${text} (${count})`).join(', ')}</p>}
+          </div>
+        </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => setSelected(null)}>Cancelar</Button>
-          <Button type="button" disabled={busy || !advisor || !reason.trim()} onClick={() => void resolveSelected()}>
-            Confirmar titular
+          {busy ? <Button type="button" variant="outline" onClick={() => { stop.current = true; }}>Detener</Button>
+            : <Button type="button" variant="outline" onClick={() => setDeciding([])}>Cancelar</Button>}
+          <Button type="button" variant={action === 'close' ? 'destructive' : 'default'}
+            disabled={busy || !ready.length || !reason.trim()} onClick={() => void apply()}>
+            {action === 'close' ? 'Cerrar' : 'Resolver'} {many ? ready.length : ''}
           </Button>
         </DialogFooter>
       </DialogContent>

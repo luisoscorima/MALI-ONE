@@ -128,6 +128,11 @@ export type EducationLeadStatusDefinition = {
   updated_at: string;
 };
 
+export type WaEducationUser = {
+  id: number; email: string; name: string; role: string | null; area: string; extra_areas: string[];
+  categories: string[]; include_lines: string[]; exclude_lines: string[]; editable: boolean;
+};
+
 @Injectable()
 export class WhatsappCrmClientService {
   private readonly logger = new Logger(WhatsappCrmClientService.name);
@@ -697,6 +702,16 @@ export class WhatsappCrmClientService {
     );
   }
 
+  /** Cliente que también es el alumno: nombre confirmado; correo y documento solo llenan vacíos en WA. */
+  setEducationCycleContact(id: number, person: {
+    name: string | null; lastName: string | null; email: string | null; documentId: string | null;
+  }) {
+    return this.request<{ data: { changed: boolean; reason?: string } }>(
+      'PATCH', `/api/crm/education/cycles/${id}/contact`,
+      { name: person.name, last_name: person.lastName, email: person.email, dni: person.documentId },
+    );
+  }
+
   fetchEducationQueueSnapshot(after: number) {
     return this.request<{ items: WaEducationQueueCycle[]; next: number | null }>(
       'GET', `/api/crm/education/queue-snapshot?after=${after}`,
@@ -739,12 +754,25 @@ export class WhatsappCrmClientService {
 
   private advisorCache?: { at: number; rows: Awaited<ReturnType<WhatsappCrmClientService["fetchEducationManagementCatalogs"]>>["advisors"] };
 
-  /** Asesores de WA (etiqueta «Primer nombre Primer apellido» y correo), guardados 10 min. */
+  /** Asesores de WA (etiqueta «Primer nombre Primer apellido» y correo), guardados 1 min. */
   async educationAdvisorDirectory() {
-    if (!this.advisorCache || Date.now() - this.advisorCache.at > 10 * 60_000) {
+    if (!this.advisorCache || Date.now() - this.advisorCache.at > 60_000) {
       this.advisorCache = { at: Date.now(), rows: (await this.fetchEducationManagementCatalogs()).advisors ?? [] };
     }
     return this.advisorCache.rows;
+  }
+
+  clearEducationAdvisorDirectory() {
+    this.advisorCache = undefined;
+  }
+
+  /** Usuarios de mali-whatsapp con su rol y acceso en Educación. */
+  fetchEducationUsers() {
+    return this.request<WaEducationUser[]>('GET', '/api/crm/education/users');
+  }
+
+  updateEducationUser(id: number, body: { role_slug?: string; team?: 'ca' | 'ep'; actor_email: string }) {
+    return this.request<WaEducationUser>('PATCH', `/api/crm/education/users/${id}`, body);
   }
 
   fetchEducationManagementCatalogs(readOnly = false) {

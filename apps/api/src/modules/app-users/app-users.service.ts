@@ -42,10 +42,13 @@ export class AppUsersService {
       );
     }
 
-    const uniqueModules = [...new Set(modules)];
+    // El directorio del CRM mantiene estos permisos, incluso si el formulario
+    // de Accesos se abrió antes de la última sincronización.
+    const managed: AppModule[] = [AppModule.crm_educacion, AppModule.crm_educacion_coordinator];
+    const uniqueModules = [...new Set(modules)].filter(module => !managed.includes(module));
 
     await this.prisma.$transaction([
-      this.prisma.userModuleAccess.deleteMany({ where: { userId } }),
+      this.prisma.userModuleAccess.deleteMany({ where: { userId, module: { notIn: managed } } }),
       ...(uniqueModules.length
         ? [
             this.prisma.userModuleAccess.createMany({

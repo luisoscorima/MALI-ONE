@@ -292,7 +292,9 @@ export class EducacionSaleService {
         data: { status: 'pending', applicationId: null, confirmedAt: null },
       });
       await tx.educacionPaymentAllocation.updateMany({
-        where: { saleId: app.saleId, confirmedByCaja: true, pool: { transactionCode: app.transactionCode } },
+        where: { saleId: app.saleId, confirmedByCaja: true, pool: { OR: [
+          { transactionCode: app.transactionCode }, { provider: app.provider, providerPaymentId: app.providerPaymentId },
+        ] } },
         data: { confirmedByCaja: false, confirmedAt: null, confirmedByEmail: null },
       });
       const opp = app.sale.opportunityId

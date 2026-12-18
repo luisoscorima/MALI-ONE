@@ -484,10 +484,24 @@ export type CrmEducationSaleOptions = {
   programas: Array<{ id: string; nombre: string }>;
   sedes: Array<{ id: string; nombre: string; slug: string }>;
   /** Extensión Profesional: programas y cursos; `crm` = el asesor puede ofrecerlo. */
-  ep?: Array<{ ref: string; nombre: string; crm: boolean }>;
+  ep?: Array<{
+    ref: string; nombre: string; crm: boolean;
+    /** ACL Cursos Libres · DCC Diseño y Comunicaciones · ACP programa. */
+    linea: string | null;
+    /** Dónde se busca: su línea y, si es de un programa, también el programa. */
+    grupos: string[];
+  }>;
 };
 
 /** Un reporte de pago de Caja (varios por ciclo). */
+/** Pago o venta que no cuadra: no tiene reporte que validar. */
+export type CrmEducationPaymentIssue = {
+  reason: string; sale_id: string | null; opportunity_id: string | null; code: string | null; advisor: string | null;
+  person: string | null; document_id: string | null; amount: number | null; date: string;
+  /** true: el asesor lo confirma o descarta (Caja lo ve en Observados). false: fallo de datos para sistemas. */
+  with_advisor: boolean;
+};
+
 export type CrmEducationPendingPayment = {
   receipt_number?: string | null;
   /** Validación de Caja de este reporte (para anularla). */
@@ -518,6 +532,15 @@ export type CrmEducationPendingPayment = {
     settlement_kind: 'positive' | 'authorized' | 'in_progress' | 'negative' | 'unknown';
     available: number; customer_name: string | null; transacted_at: string | null;
   }>;
+};
+
+/** full: las tres vistas · advisor: su bandeja · cashier: Caja · none: sin rol. */
+export type CrmEducationAccess = 'full' | 'advisor' | 'cashier' | 'none';
+export type CrmEducationMember = {
+  email: string; name: string; role: string | null; team: 'ca' | 'ep' | 'ambos' | null;
+  area: string; extra_areas: string[]; categories: string[]; include_lines: string[]; exclude_lines: string[];
+  editable: boolean;
+  shifts: Array<{ weekday: number; start: string; end: string; lunch_start: string | null; lunch_end: string | null; remote: boolean }>;
 };
 
 export const api = {
@@ -1122,16 +1145,14 @@ export const api = {
   }) => request<CrmEducationReportedPayment>('/api/crm-educacion/payments/associate', {
     method: 'POST', body: JSON.stringify(body),
   }),
-  getCrmEducationReconciliation: (page: number) => request<{
-    total: number; limit: number; items: Array<{
-      reason: string; sale_id: string | null; opportunity_id: string | null;
-      wa_cycle_id: number | null; code: string | null; advisor: string | null;
-      person: string | null; amount: number | null;
-    }>;
-  }>(`/api/crm-educacion/payments/reconciliation?page=${page}`),
+  listCrmEducationPaymentDataIssues: () => request<CrmEducationPaymentIssue[]>('/api/crm-educacion/payments/data-issues'),
+  resolveCrmEducationUnclearPayment: (id: string, body: { paid: boolean; note?: string }) =>
+    request<{ opportunity_id: string; reopened: boolean }>(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/unclear-payment`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
   listCrmEducationPendingPayments: (status: 'pending' | 'confirmed' | 'observed' | 'all', filters: {
     page: number; limit: number; q: string; from: string; to: string;
-  }) => request<{ items: CrmEducationPendingPayment[]; counts: Record<typeof status, number>; page: number; total: number }>(
+  }) => request<{ items: CrmEducationPendingPayment[]; issues: CrmEducationPaymentIssue[]; counts: Record<typeof status, number>; page: number; total: number }>(
     `/api/crm-educacion/payments/pending?${new URLSearchParams({ status, ...filters, page: String(filters.page), limit: String(filters.limit) })}`,
   ),
   confirmCrmEducationPayment: (body: {
@@ -1164,11 +1185,18 @@ export const api = {
       { method: 'PUT', body: JSON.stringify({ role }) }),
   additionalFamilyCycle: (contact: string, body: {
     category: string; member_id?: string; beneficiary?: { name: string; last_name: string; document_id: string };
-    interest_course: string; interest_sede?: string;
-  }) => request('/api/crm-educacion/persons/' + encodeURIComponent(contact) + '/additional-cycle',
+    interest_course?: string; interest_sede?: string;
+  }) => request<{ opportunity: { id: string } }>('/api/crm-educacion/persons/' + encodeURIComponent(contact) + '/additional-cycle',
     { method: 'POST', body: JSON.stringify(body) }),
   reportFamilyPayment: (contact: string, body: {
-    code: string; total: number; shares: { cycleId: string; participantId: string; amount: number }[];
+    code: string; total: number;
+    shares: Array<{
+      cycleId: string; participantId: string; amount: number; price_total?: number;
+      item?: { catalog_ref: string; schedule?: string; sede?: string; modality?: string; version?: string };
+      lines?: Array<{ offer_id: string }>;
+    }>;
+    without_treasury_method?: CrmEducationPaymentMethod; proof_image?: string;
+    receipt_type?: ReceiptType; invoice_ruc?: string; invoice_name?: string; caja_note?: string;
   }) => request('/api/crm-educacion/persons/' + encodeURIComponent(contact) + '/family/payment',
     { method: 'POST', body: JSON.stringify(body) }),
   joinCrmEducationFamily: (personId: string, otherPersonId: string) =>
@@ -1178,7 +1206,11 @@ export const api = {
   leaveCrmEducationFamily: (personId: string) =>
     request<{ ok: true }>(`/api/crm-educacion/persons/${encodeURIComponent(personId)}/family/leave`, { method: 'POST', body: '{}' }),
   setCrmEducationParticipant: (opportunityId: string, body: {
-    same_as_contact?: boolean; person_id?: string; person?: { name: string; last_name?: string; document_id?: string };
+    same_as_contact?: boolean; person_id?: string; person?: {
+      name: string; last_name?: string; document_id?: string; document_type?: DocumentType; gender?: Gender;
+      /** Usar la ficha que ya tiene ese documento (tras el aviso document_exists). */
+      use_existing?: boolean;
+    };
   }) => request<{ participant_id: string }>(`/api/crm-educacion/opportunities/${encodeURIComponent(opportunityId)}/participant`, {
     method: 'PUT', body: JSON.stringify(body),
   }),
@@ -1199,7 +1231,7 @@ export const api = {
     }>('/api/crm-educacion/commercial-stages'),
   patchCrmEducationOpportunity: (id: string, body: {
     stage_slug?: string; note?: string; advisor_email?: string | null;
-    interest_course?: string | null; close?: boolean; observation?: string;
+    interest_course?: string | null; interest_sede?: string | null; close?: boolean; observation?: string;
     /** Fecha opcional de la observación: ese día el ciclo aparece en Pendientes. */
     observation_at?: string;
     /** Coordinación cierra la alerta de posible duplicado. */
@@ -1227,8 +1259,11 @@ export const api = {
     ciclo?: string;
     /** Solo el total (tarjetas KPI); sin filas. */
     totalsOnly?: boolean;
+    /** Una fila y un total por cliente, no por ciclo. */
+    byClient?: boolean;
   }) => {
     const qs = new URLSearchParams();
+    if (params?.byClient) qs.set('by_client', '1');
     if (params?.categoria) qs.set('categoria', params.categoria);
     if (params?.ciclo) qs.set('ciclo', params.ciclo);
     if (params?.page) qs.set('page', String(params.page));
@@ -1253,7 +1288,7 @@ export const api = {
         origin: 'one' | 'wa'; wa_cycle_id: number | null;
         source_label: string | null; interest_course: string | null;
         interest_sede: string | null; advisor_email?: string | null;
-        next_action_type: string | null; next_action_at: string | null;
+        next_action_type: string | null; next_action_at: string | null; next_action_owner_email?: string | null;
         closed_at: string | null; close_reason: string | null; requires_review_for_action: boolean;
         payment_incomplete?: boolean; payment_review_pending?: boolean; total_attempts?: number;
         created_at: string;
@@ -1262,14 +1297,17 @@ export const api = {
         /** El chat de mali-whatsapp tiene mensajes sin leer. */
         unread?: boolean;
         requires_review?: boolean;
+        /** El asesor debe confirmar si el cliente pagó (pestaña Pendientes). */
+        payment_unclear?: boolean;
         captacion?: CrmCaptacion | null;
         person: {
           id: string; name: string | null; last_name: string | null;
           phone: string | null; email: string | null;
         };
         contact_beneficiaries?: Array<{ id: string; name: string | null; last_name: string | null }>;
-        /** Ciclos del cliente (abiertos y cerrados) en tu alcance. */
+        /** Ciclos del cliente (abiertos y cerrados). */
         contact_cycles?: number;
+        contact_open_cycles?: number;
         beneficiary: { id: string; name: string | null; last_name: string | null } | null;
       }>;
       total: number; page: number; limit: number; can_assign: boolean;
@@ -1324,6 +1362,8 @@ export const api = {
       person: CrmEducationSalePerson;
       beneficiary: CrmEducationSalePerson | null;
       payment_incomplete?: boolean;
+      /** Pago o venta sin reporte: el asesor dice si el cliente pagó. */
+      payment_unclear?: { amount: number | null; code: string | null } | null;
       missing_fields?: string[];
       interest_course: string | null; interest_sede: string | null;
       /** Última interacción (nuestro lado o del lead); si no hay, created_at. */
@@ -1365,7 +1405,7 @@ export const api = {
       participants: string[]; payment: boolean; alert: boolean; linked: boolean;
       reason: string; eligible: string[]; automatic: boolean;
       affected: Array<{ id: string; cycle: number | null; owner: string | null; stage: string }>;
-      version: string;
+      version: string; last_activity: string;
     }>>('/api/crm-educacion/owner-review'),
   resolveCrmEducationOwnerReview: (id: string, body: {
     advisor_email: string; version: string; reason: string;
@@ -1373,13 +1413,6 @@ export const api = {
     `/api/crm-educacion/owner-review/${encodeURIComponent(id)}`,
     { method: 'POST', body: JSON.stringify(body) },
   ),
-  batchCrmEducationOwnerReview: (body: { dry_run: boolean; reason?: string }) =>
-    request<{
-      dry_run: boolean; total: number; applied?: number; skipped?: number;
-      one_to_wa: number; wa_to_one: number;
-      items: Array<{ id: string; cycle: number; advisor_email?: string | null; direction: string; version?: string }>;
-      errors?: Array<{ id: string; cycle: number; error: string }>;
-    }>('/api/crm-educacion/owner-review/batch', { method: 'POST', body: JSON.stringify(body) }),
   assignCrmEducationOpportunity: (id: string, body: {
     advisor_email: string; reason?: string;
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/assign`, {
@@ -1395,6 +1428,8 @@ export const api = {
   paymentProof: (id: string) => request<{ image: string }>(`/api/crm-educacion/payments/${id}/proof`),
   reportCrmEducationPayment: (id: string, body: {
     correctedFromId?: string; participantId?: string;
+    /** Carrito: varios horarios de SIGE de una misma sede. */
+    lines?: Array<{ offer_id: string }>;
     item?: { catalog_ref: string; schedule?: string; sede?: string; modality?: string; version?: string };
     transaction_code?: string;
     /** Importe de este pago. */
@@ -1486,6 +1521,14 @@ export const api = {
   distributeCrmEducation: (params: { categoria: EducationCategoryScope; channel?: string; q?: string; modo?: 'carga' | 'equitativo' }) =>
     request<{ assigned: number; by_area: Array<{ area: string; assigned: number }>; conflicts: number }>(
       '/api/crm-educacion/distribute', { method: 'POST', body: JSON.stringify(params) }),
+  getCrmEducationMe: () =>
+    request<{ access: CrmEducationAccess; role: string | null; can_manage_team: boolean }>('/api/crm-educacion/me'),
+  listCrmEducationTeam: () =>
+    request<{ stale: boolean; members: CrmEducationMember[] }>('/api/crm-educacion/team'),
+  updateCrmEducationMember: (email: string, change: { role?: string; team?: 'ca' | 'ep' }) =>
+    request<Omit<CrmEducationMember, 'shifts'>>(`/api/crm-educacion/team/${encodeURIComponent(email)}`, {
+      method: 'PATCH', body: JSON.stringify(change),
+    }),
   getCrmEducationAvailability: () =>
     request<{
       day_keys: string[];

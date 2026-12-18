@@ -11,9 +11,9 @@ import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedba
 import { CopyableValue } from '@/components/copyable-value';
 import { useToast } from '@/contexts/toast-context';
 import {
-  api, ApiRequestError, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPaymentMethod, type EducationArea, type EducationCatalog, type EducationCategoryScope,
+  api, ApiRequestError, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationAccess, type CrmEducationPaymentMethod, type EducationArea, type EducationCatalog, type EducationCategoryScope,
   type EducationContact, type EducationCycle, type EducationCycleCounts, type EducationCycleView,
-  type EducationLead, type EducationManagementCatalog, type EducationPaymentLink,
+  type EducationLead, type EducationManagementCatalog, type CrmEducationPaymentIssue, type EducationPaymentLink,
   type EducationSlaReport,
 } from '@/lib/api';
 import { ANURA_DISPOSITION_LABELS, label } from '@/lib/crm-educacion-labels';
@@ -200,10 +200,27 @@ type DraftContact = Pick<EducationContact, 'name' | 'last_name' | 'opt_in_email'
   email: string; dni: string;
 };
 
+/** Abre las vistas según el rol de la persona en CRM Educación. */
 export function CrmEducacionPage() {
+  const [me, setMe] = useState<Awaited<ReturnType<typeof api.getCrmEducationMe>>>();
+  const [error, setError] = useState('');
+  const load = useCallback(() => {
+    setError('');
+    void api.getCrmEducationMe().then(setMe)
+      .catch(err => setError(err instanceof Error ? err.message : 'No se pudo abrir el CRM'));
+  }, []);
+  useEffect(load, [load]);
+  if (error) return <AlertBanner variant="error">{error} <Button type="button" variant="ghost" onClick={load}>Reintentar</Button></AlertBanner>;
+  if (!me) return <TableShellSkeleton />;
+  if (me.access === 'none') return <EmptyState title="Todavía no tienes un rol en CRM Educación"
+    description="Pide a coordinación que te asigne uno en «Asesores disponibles»." />;
+  return <CrmEducacionWorkspace access={me.access} canManageTeam={me.can_manage_team} />;
+}
+
+function CrmEducacionWorkspace({ access, canManageTeam }: { access: Exclude<CrmEducationAccess, 'none'>; canManageTeam: boolean }) {
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = parseCrmTab(searchParams.get('tab'));
+  const tab = access === 'full' ? parseCrmTab(searchParams.get('tab')) : 'cola';
   const setTab = useCallback((value: string) => {
     const next = new URLSearchParams(searchParams);
     const parsed = parseCrmTab(value);
@@ -225,6 +242,12 @@ export function CrmEducacionPage() {
   const needsCatalogs = tab === 'contacts' || tab === 'opportunities';
   const needsContacts = tab === 'contacts';
   const [teamWork, setTeamWork] = useState(false);
+  const [coordinator, setCoordinator] = useState(false);
+  const [dataIssues, setDataIssues] = useState<CrmEducationPaymentIssue[]>([]);
+  const [dataIssuesOpen, setDataIssuesOpen] = useState(false);
+  useEffect(() => {
+    if (coordinator) void api.listCrmEducationPaymentDataIssues().then(setDataIssues).catch(() => undefined);
+  }, [coordinator]);
   const needsTeamWork = tab === 'cola' && teamWork;
   const needsOpportunities = tab === 'opportunities';
   const needsProspectiaStatus = tab === 'opportunities';
@@ -398,7 +421,7 @@ export function CrmEducacionPage() {
     setReviewEntryError('');
     try {
       const data = await api.listCrmEducationLeads({
-        categoria, channel: needsTeamWork ? '' : channel, q: needsTeamWork ? '' : debouncedOpportunityQ, view: 'conflict',
+        categoria, channel, q: debouncedOpportunityQ, view: 'conflict',
         page: reviewEntryPage, limit: PAGE_SIZE,
       }, signal);
       if (signal?.aborted || requestId !== reviewEntryRequestId.current) return;
@@ -412,13 +435,13 @@ export function CrmEducacionPage() {
         setReviewEntryLoading(false);
       }
     }
-  }, [categoria, channel, debouncedOpportunityQ, reviewEntryPage, needsTeamWork]);
+  }, [categoria, channel, debouncedOpportunityQ, reviewEntryPage]);
   useEffect(() => {
-    if (!needsOpportunities && !needsTeamWork) return;
+    if (!needsOpportunities) return;
     const ac = new AbortController();
     void loadReviewEntries(ac.signal);
     return () => ac.abort();
-  }, [needsOpportunities, needsTeamWork, loadReviewEntries]);
+  }, [needsOpportunities, loadReviewEntries]);
 
   const seedSaleReadyPrompt = useCallback((
     contactId: number,
@@ -547,9 +570,9 @@ export function CrmEducacionPage() {
     try {
       await api.reviewCrmEducationLead(lead.id, { area: EDUCATION_AREA, action });
       toast.success('Conflicto resuelto');
-      await (needsTeamWork ? loadReviewEntries() : Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]));
+      await Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]);
     } catch (error) { toast.error(error instanceof Error ? error.message : 'No se pudo revisar el conflicto'); }
-  }, [needsTeamWork, loadContacts, loadCycles, loadReviewEntries, toast]);
+  }, [loadContacts, loadCycles, loadReviewEntries, toast]);
 
   useEffect(() => {
     if (!needsProspectiaStatus) return;
@@ -624,9 +647,9 @@ export function CrmEducacionPage() {
   async function distributeLeads(modo: 'carga' | 'equitativo') {
     setDistributing(modo);
     try {
-      const result = await api.distributeCrmEducation(needsTeamWork ? { categoria, modo } : { categoria, channel, q: debouncedOpportunityQ, modo });
+      const result = await api.distributeCrmEducation({ categoria, channel, q: debouncedOpportunityQ, modo });
       toast.success(`${result.assigned} ciclos asignados${result.conflicts ? ` · ${result.conflicts} grupos requieren revisión` : ""}`);
-      await (needsTeamWork ? Promise.all([loadSla(), loadReviewEntries()]) : Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]));
+      await Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]);
     } catch (error) { toast.error(error instanceof Error ? error.message : 'No se pudieron asignar los leads'); }
     finally { setDistributing(null); }
   }
@@ -1029,18 +1052,33 @@ export function CrmEducacionPage() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <Dialog open={dataIssuesOpen} onOpenChange={setDataIssuesOpen}>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Pagos con fallos de datos</DialogTitle>
+          <DialogDescription>No se corrigen desde el CRM. Envía esta lista a sistemas.</DialogDescription>
+        </DialogHeader>
+        <ul className="divide-y text-sm">{dataIssues.map(issue => <li key={issue.sale_id || issue.opportunity_id} className="py-2">
+          <p className="font-medium">{issue.reason}</p>
+          <p className="break-words text-muted-foreground">{[issue.person || 'Sin nombre', issue.amount != null && `S/ ${issue.amount.toFixed(2)}`,
+            issue.code && `Operación ${issue.code}`, issue.advisor || 'Sin asesor', `Ref. ${issue.sale_id || issue.opportunity_id}`].filter(Boolean).join(' · ')}</p>
+        </li>)}</ul>
+      </DialogContent>
+    </Dialog>
     <PageHeader
       title="CRM Educación"
       actions={<>
         {tab !== 'cola' && <Button variant="outline" onClick={() => setTab('cola')}>Volver al CRM</Button>}
-        <DropdownMenu>
+        {/* Solo en la vista Coordinador, o dentro de una herramienta ya abierta. */}
+        {(tab !== 'cola' || coordinator) && <DropdownMenu>
           <DropdownMenuTrigger asChild><Button type="button" variant="outline">
             <Ellipsis className="size-4" aria-hidden="true" /> Herramientas del CRM
           </Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {CRM_UTILITIES.map(id => <DropdownMenuItem key={id} onSelect={() => setTab(id)}>{CRM_TOOL_LABELS[id]}</DropdownMenuItem>)}
+            {dataIssues.length > 0 && <DropdownMenuItem onSelect={() => setDataIssuesOpen(true)}>Pagos con fallos de datos ({dataIssues.length})</DropdownMenuItem>}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </>}
     />
     {tab !== 'cola' && <h2 className="text-xl font-semibold">{CRM_TOOL_LABELS[tab]}</h2>}
@@ -1060,23 +1098,12 @@ export function CrmEducacionPage() {
     </div>}
     <Tabs value={tab} onValueChange={(value) => setTab(value)}>
       <TabsContent value="cola" className="space-y-4">
-        <CrmEducacionColaPanel categoria="all"
-          onTeamWorkChange={setTeamWork} teamWorkContent={<div className="space-y-6">
-            <CrmEducacionAvailabilityPanel />
+        <CrmEducacionColaPanel categoria="all" access={access}
+          onTeamWorkChange={setTeamWork} onCoordinatorChange={setCoordinator} teamWorkContent={<div className="space-y-6">
+            <CrmEducacionAvailabilityPanel canManage={canManageTeam} />
             <div className="space-y-4">
               <h3 className="font-semibold">Tiempos de primera respuesta en WhatsApp</h3>
               {slaSummary}
-              <div className="flex flex-wrap gap-2">
-                <Button disabled={!!distributing} onClick={() => void distributeLeads('carga')}
-                  title="Cada lead va al asesor con menos ciclos abiertos">
-                  {distributing === 'carga' ? 'Asignando…' : 'Repartir por carga'}
-                </Button>
-                <Button variant="outline" disabled={!!distributing} onClick={() => void distributeLeads('equitativo')}
-                  title="La misma cantidad de leads a cada asesor, sin mirar lo que ya tiene">
-                  {distributing === 'equitativo' ? 'Asignando…' : 'Repartir equitativamente'}
-                </Button>
-              </div>
-              {reentries}
             </div>
           </div>} />
       </TabsContent>

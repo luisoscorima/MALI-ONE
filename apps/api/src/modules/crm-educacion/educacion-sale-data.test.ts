@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { cartShares, documentProblem, invoiceProblem, missingSaleData, personPlace } from './educacion-sale-data';
+import { cartShares, documentProblem, invoiceProblem, missingReportData, missingSaleData, personPlace } from './educacion-sale-data';
 
 const complete = { name: 'Ana', lastName: 'Pérez', documentId: '72921560', phone: '+51999999999', email: 'ana@mail.pe' };
 
@@ -22,6 +22,14 @@ describe('missingSaleData', () => {
 
   it('marca celular y correo faltantes', () => {
     assert.deepEqual(missingSaleData({ ...complete, phone: ' ', email: 'sin-arroba' }), ['celular', 'correo']);
+  });
+});
+
+describe('missingReportData', () => {
+  it('pide además tipo de documento y género del alumno, no los del contacto', () => {
+    const contact = { ...complete, documentType: 'dni', gender: 'femenino' };
+    assert.deepEqual(missingReportData(contact), []);
+    assert.deepEqual(missingReportData(contact, { ...contact, documentType: null, gender: null }), ['tipo de documento', 'género']);
   });
 });
 

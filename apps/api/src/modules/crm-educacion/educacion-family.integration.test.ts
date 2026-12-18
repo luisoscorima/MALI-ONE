@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { PrismaClient } from '@prisma/client';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
 import { EducacionFamilyService } from './educacion-family.service';
+import { EducacionSaleService } from './educacion-sale.service';
+import { EducacionOpportunityService } from './prospectia/educacion-opportunity.service';
 import { EducacionIntakeService, type IntakeCaptureInput } from './educacion-intake.service';
 
 /**
@@ -65,7 +67,11 @@ test('familia: papá y mamá escriben desde números distintos y matriculan a lo
   assert.equal(lucia2.person.id, mama);
   assert.equal(lucia2.beneficiary?.id, lucia, 'mismo DNI = misma participante');
   const mateo2 = await capture({ phone: `9${run + 1}`, interestCourse: 'Escultura' });
-  await families.setParticipant(mateo2.id, { person: { name: 'Mateo', documentId: `m${run}` } }, 'asesor@example.test');
+  const repetido = { name: 'Otro', documentId: `m${run}` };
+  await assert.rejects(families.setParticipant(mateo2.id, { person: repetido }, 'asesor@example.test'), /Ya existe una ficha.*Mateo/);
+  await families.setParticipant(mateo2.id, { person: { ...repetido, useExisting: true } }, 'asesor@example.test');
+  assert.equal((await prisma.educacionPerson.findUniqueOrThrow({ where: { id: mateo } })).name, 'Mateo', 'no pisa la ficha');
+  await assert.rejects(new EducacionOpportunityService(prisma as never).patchPerson(papa, { documentId: `m${run}` }), /ya es de Mateo/);
   assert.equal((await prisma.educacionOpportunity.findUniqueOrThrow({ where: { id: mateo2.id } })).beneficiaryPersonId, mateo);
 
   // Una sola familia: papá, mamá, Lucía, Mateo y también Pedro (venía con la familia de la mamá).
@@ -112,7 +118,7 @@ test('familia: papá y mamá escriben desde números distintos y matriculan a lo
   assert.equal((await families.family(papa)).members.find(m => m.id === lucia)?.family_role, 'Hija');
   await assert.rejects(families.setRole(papa, abuela, 'Madre'), /no pertenece/);
   await prisma.educacionPerson.update({ where: { id: papa }, data: { email: 'papa' + run + '@example.test' } });
-  await prisma.educacionPerson.updateMany({ where: { id: { in: [lucia, mateo] } }, data: { lastName: 'Prueba' } });
+  await prisma.educacionPerson.updateMany({ where: { id: { in: [lucia, mateo] } }, data: { lastName: 'Prueba', documentType: 'ce', gender: 'otro' } });
   const add = (memberId: string) => intake.openAdditionalCycle({ personId: papa, memberId, category: 'general', interestCourse: 'Arte' });
   await assert.rejects(add(abuela), /no pertenece/);
   const first = (await add(lucia)).opportunity;
@@ -135,4 +141,90 @@ test('familia: papá y mamá escriben desde números distintos y matriculan a lo
   // Buscar para unir: teléfono escrito de otra forma, DNI o nombre.
   assert.ok((await families.search(`+51 9${run + 2}`)).some((row) => row.id === abuela));
   assert.ok((await families.search(`l${run}`)).some((row) => row.id === lucia));
+});
+
+test('un solo pago para varios alumnos: cada uno lleva su curso a Caja y comparten operación y comprobante', async t => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  const intake = new EducacionIntakeService(db as never);
+  const flow = new EducacionPaymentFlowService(db as never);
+  const sales = new EducacionSaleService(db as never);
+  const run = randomInt(10000000, 90000000);
+  const actorEmail = `varios-${run}@example.test`;
+  const people: string[] = [];
+  const courses = await Promise.all(['Dibujo', 'Pintura'].map(nombre => db.educacionCatalogCurso.create({ data: { nombre: `${nombre} ${run}` } })));
+  t.after(async () => {
+    await db.educacionPaymentPool.deleteMany({ where: { reportedByEmail: actorEmail } });
+    await db.educacionSale.deleteMany({ where: { opportunity: { personId: { in: people } } } });
+    await db.educacionOpportunity.deleteMany({ where: { personId: { in: people } } });
+    await db.educacionPerson.deleteMany({ where: { id: { in: people } } });
+    await db.educacionCatalogCurso.deleteMany({ where: { id: { in: courses.map(course => course.id) } } });
+    await db.mercadoPagoPayment.deleteMany({ where: { paymentId: `MP${run}` } });
+    await db.treasurySource.deleteMany({ where: { name: `Prueba ${run}` } });
+    await db.$disconnect();
+  });
+  const data = (n: number) => ({ lastName: 'Prueba', documentId: `${run}${n}`, documentType: 'ce', gender: 'otro',
+    email: `a${n}-${run}@example.test`, phone: '+51912345678' });
+  const contact = await db.educacionPerson.create({ data: { name: 'Marta', ...data(1) } });
+  people.push(contact.id);
+  // Marta estudia y, en el mismo pago, agrega a Lucía, que todavía no existe.
+  const own = (await intake.openAdditionalCycle({ personId: contact.id, category: 'ca' })).opportunity;
+  const child = (await intake.openAdditionalCycle({ personId: contact.id, category: 'ca',
+    beneficiary: { name: 'Lucía', lastName: 'Prueba', documentId: `${run}2` } })).opportunity;
+  const lucia = child.beneficiary!.id;
+  people.push(lucia);
+  await db.educacionPerson.update({ where: { id: lucia }, data: data(2) });
+  const item = (index: number) => ({ catalogRef: `curso:${courses[index].id}`, schedule: '10 am', sede: 'Lima' });
+  const report = (code: string, extra: object = {}) => flow.reportFamily({
+    contactId: contact.id, actorEmail, coordinator: true, code, total: 300, cajaNote: 'Una sola boleta',
+    receipt: { type: 'factura', ruc: '20100047218', name: 'Empresa SAC' },
+    shares: [{ cycleId: own.id, participantId: contact.id, amount: 100, priceTotal: 250, item: item(0) },
+      { cycleId: child.id, participantId: lucia, amount: 200, lines: [{ item: item(1) }] }], ...extra });
+  const caja = async () => (await flow.listCaja('pending')).items.filter(row => row.person.id === contact.id)
+    .sort((a, b) => a.report_amount - b.report_amount);
+  const confirm = (row: Awaited<ReturnType<typeof caja>>[number], extra: object = {}) => flow.confirmByCaja({
+    saleId: row.sale_id, reportId: row.report_id, provider: 'sin_operacion', amountApplied: row.report_amount,
+    receiptNumber: `F001-${run}`, paidAt: new Date(), item: { catalogRef: row.item!.catalog_ref!, schedule: '10 am', sede: 'Lima' }, actorEmail, ...extra });
+
+  // Si falla un alumno no queda nada a medias.
+  await assert.rejects(report(`Y${run}`, { shares: [
+    { cycleId: own.id, participantId: contact.id, amount: 100, item: item(0) },
+    { cycleId: child.id, participantId: lucia, amount: 200, item: { catalogRef: item(1).catalogRef } }] }), /horario/);
+  assert.equal((await caja()).length, 0);
+
+  // Yape que no está en Tesorería.
+  await report(`Y${run}`, { withoutTreasury: { method: 'yape' } });
+  const [marta, hija] = await caja();
+  assert.deepEqual([marta, hija].map(row => [row.item?.label, row.report_amount, row.family_share?.total, row.invoice_ruc, row.caja_note]), [
+    [`Dibujo ${run}`, 100, 300, '20100047218', 'Una sola boleta'], [`Pintura ${run}`, 200, 300, '20100047218', 'Una sola boleta']]);
+  assert.equal(marta.amount_agreed, 250, 'el precio total de quien paga en partes');
+  await assert.rejects(confirm(marta, { amountApplied: 90 }), /reparto/);
+  await confirm(marta);
+  // La segunda matrícula acepta la misma factura.
+  await confirm(hija);
+  const applied = await db.educacionPaymentApplication.findMany({ where: { sale: { opportunity: { personId: contact.id } } } });
+  assert.equal(new Set(applied.map(row => row.providerPaymentId)).size, 1);
+  assert.equal((await db.educacionOpportunity.findUniqueOrThrow({ where: { id: child.id } })).closeReason, 'venta_exitosa');
+
+  // Reportado con el número de pago de Mercado Pago, cuando la operación también tiene referencia externa.
+  const again = async (memberId: string, index: number) => ({ cycleId: (await intake.openAdditionalCycle({
+    personId: contact.id, memberId, category: 'ca' })).opportunity.id, participantId: memberId, amount: 150, item: item(index) });
+  const shares = [await again(contact.id, 0), await again(lucia, 1)];
+  const source = await db.treasurySource.create({ data: { provider: 'mercadopago', name: `Prueba ${run}`, legalEntity: 'MALI' } });
+  const mp = await db.mercadoPagoPayment.create({ data: { sourceId: source.id, paymentId: `MP${run}`, externalReference: `REF${run}`, status: 'approved',
+    currency: 'PEN', grossAmount: 300, createdAtMp: new Date(), lastUpdatedAtMp: new Date() } });
+  const pool = await report(`MP${run}`, { shares });
+  const viaMp = { provider: 'mercadopago' as const, providerPaymentId: mp.id, receiptNumber: `F002-${run}` };
+  const rows = await caja();
+  for (const row of rows) await confirm(row, viaMp);
+  const confirmed = () => db.educacionPaymentAllocation.count({ where: { poolId: pool.id, confirmedByCaja: true } });
+  assert.equal(await confirmed(), 2);
+  // Anular uno libera solo su parte y se puede volver a validar.
+  const undo = await db.educacionPaymentApplication.findFirstOrThrow({ where: { saleId: rows[0].sale_id } });
+  await sales.reverseApplication(undo.id, { actorEmail, reason: 'prueba' });
+  assert.equal(await confirmed(), 1);
+  await confirm(rows[0], viaMp);
+  assert.equal(await confirmed(), 2);
 });

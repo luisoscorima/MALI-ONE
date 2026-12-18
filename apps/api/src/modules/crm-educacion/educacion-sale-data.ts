@@ -9,6 +9,8 @@ type SalePerson = {
   email: string | null;
 };
 
+type ReportPerson = { documentType: string | null; gender: string | null };
+
 /**
  * Datos obligatorios para reportar y validar un pago (lo que Caja necesita para boletear).
  * Son del participante; celular y correo pueden ser del contacto (p. ej. un menor).
@@ -22,6 +24,21 @@ export function missingSaleData(contact: SalePerson, participant?: SalePerson | 
   if (!(person.phone?.trim() || contact.phone?.trim())) missing.push('celular');
   if (!person.email?.includes('@') && !contact.email?.includes('@')) missing.push('correo');
   return missing;
+}
+
+/**
+ * Lo que se exige al reportar: además, tipo de documento y género del participante.
+ * Caja valida con missingSaleData para no bloquear pagos reportados antes de esta regla.
+ */
+export function missingReportData(
+  contact: SalePerson & ReportPerson, participant?: (SalePerson & ReportPerson) | null,
+): string[] {
+  const person = participant ?? contact;
+  return [
+    ...missingSaleData(contact, participant),
+    ...(person.documentType ? [] : ['tipo de documento']),
+    ...(person.gender ? [] : ['género']),
+  ];
 }
 
 /** Medio de pago cuando la operación no está en Treasury. Todos exigen N° de operación. */

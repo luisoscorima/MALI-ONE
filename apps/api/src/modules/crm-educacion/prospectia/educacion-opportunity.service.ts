@@ -262,6 +262,7 @@ export class EducacionOpportunityService {
     note?: string;
     advisorEmail?: string | null;
     interestCourse?: string | null;
+    interestSede?: string | null;
     close?: boolean;
     /** Observación de la etapa (texto libre por ahora; luego lista cerrada por etapa). */
     observation?: string;
@@ -321,8 +322,16 @@ export class EducacionOpportunityService {
     if (input.advisorEmail !== undefined && (input.advisorEmail?.trim().toLowerCase() || null) !== (row.advisorEmail?.toLowerCase() ?? null)) {
       throw new BadRequestException('Reasigna desde la cola para actualizar todo el programa');
     }
-    if (input.interestCourse !== undefined) {
-      data.interestCourse = input.interestCourse?.trim() || null;
+    const course = input.interestCourse === undefined ? row.interestCourse : input.interestCourse?.trim() || null;
+    const sede = input.interestSede === undefined ? row.interestSede : input.interestSede?.trim() || null;
+    if (course !== row.interestCourse || sede !== row.interestSede) {
+      if (row.closedAt) throw new ConflictException('El ciclo está cerrado');
+      Object.assign(data, { interestCourse: course, interestSede: sede });
+      // El interés anterior queda en las opciones del ciclo.
+      if (row.interestCourse || row.interestSede) data.interestOptions = [
+        ...(Array.isArray(row.interestOptions) ? row.interestOptions : []),
+        { ...(row.interestCourse ? { course: row.interestCourse } : {}), ...(row.interestSede ? { sede: row.interestSede } : {}) },
+      ] as Prisma.InputJsonValue;
     }
     const observation = input.observation?.trim();
     if (observation) {
@@ -371,6 +380,15 @@ export class EducacionOpportunityService {
     const document = documentProblem(input.documentType ?? person.documentType,
       input.documentId === undefined ? person.documentId : text(input.documentId)?.toUpperCase());
     if (document) throw new BadRequestException(document);
+    const documentId = text(input.documentId)?.toUpperCase();
+    if (documentId && documentId !== person.documentId?.toUpperCase()) {
+      const owner = await this.prisma.educacionPerson.findFirst({
+        where: { documentId: { equals: documentId, mode: 'insensitive' }, id: { not: id } }, select: { name: true, lastName: true },
+      });
+      if (owner) throw new ConflictException(
+        `El documento ${documentId} ya es de ${[owner.name, owner.lastName].filter(Boolean).join(' ') || 'otra ficha'}. Elige a esa persona como alumno.`,
+      );
+    }
     let place: ReturnType<typeof personPlace>;
     try {
       place = personPlace(text(input.district), text(input.department));

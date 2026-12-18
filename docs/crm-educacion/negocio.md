@@ -196,50 +196,66 @@ Una observación vencida sigue en Pendientes hasta que se registra un toque; un 
 ## 6. Asignación y permisos
 
 - Solo ONE asigna asesor. El reparto por turnos weekday está apagado: los ciclos sin asesor esperan en «Para repartir» y el
-  coordinador reparte con «Repartir por carga» o «Repartir equitativamente» (más antiguos primero), solo entre asesores
-  **disponibles ese día** (calendario de Coordinador → Gestión).
+  coordinador reparte ahí mismo con «Repartir por carga» o «Repartir equitativamente» (más antiguos primero), solo entre asesores
+  **disponibles ese día** (calendario de Coordinador → Asesores disponibles).
 - La asignación y la reasignación afectan solo a los ciclos abiertos de la persona en el programa elegido. CA y EP son independientes aunque un asesor atienda ambos. Los ciclos cerrados conservan su titular.
 - Al crear un ciclo, ONE conserva al titular habilitado del programa. Si no hay titular abierto, recupera al último asesor habilitado del mismo programa entre los ciclos cerrados, sin límite de antigüedad. Después considera al asesor que registra o atiende una llamada. Si no hay candidato, espera el reparto.
 - El reparto agrupa los pendientes por persona y programa y cuenta los ciclos efectivamente asignados. Si hay titulares abiertos distintos o un titular inhabilitado, el grupo queda para revisión.
 - Leer o responder un chat, cubrir al titular y enviar plantillas no cambian la asignación. Si el lead está libre se puede responder y queda pendiente de reparto.
 - WhatsApp y Prospectia no sustituyen al titular de ONE. Los casos con titular distinto entre ONE y WhatsApp van a la bandeja
-  «Titulares» (coordinación/admin). Un lote cerrado de 189 casos (15/12/2026) se puede sincronizar automáticamente tras
+  «Conflictos de asesores» (coordinación/admin), que se resuelve uno por uno o marcando varios: conservar el asesor de ONE,
+  el último asignado, el de WhatsApp u otro, o cerrar por inactividad. Con pago reportado se decide uno por uno. Un lote cerrado de 189 casos (15/12/2026) se puede sincronizar automáticamente tras
   revalidar: 146 con titular solo en ONE → WhatsApp; 43 con toma y atención en WhatsApp y sin titular en ONE → se reconoce
   ese asesor en ONE. El resto lo decide coordinación con la evidencia (dos asesores, toma, último mensaje, toques, pagos).
 
 | Acción | Hoy | Regla final |
 | --- | --- | --- |
-| Asignar o reasignar (con motivo) | Cualquier usuario de CRM Educación (roles apagados); en pantalla solo desde «Cola del equipo» | Solo coordinador |
+| Asignar o reasignar (con motivo) | Quien ve las tres vistas | Igual |
 | Cambiar etapa | El dueño del ciclo o el coordinador; nadie pone Pago reportado ni Venta exitosa a mano | Igual |
-| Importar plantilla | Cualquier usuario de CRM Educación | Solo coordinador |
-| Reportar pago, registrar contacto | El dueño del ciclo o quien cubre la tarea | Igual, revisado también en el servidor |
-| Familia y participante | El dueño del ciclo (solo pantalla) | El dueño o el coordinador, revisado en el servidor |
-| «Ver como» y ver ciclos ajenos | Todos | Solo coordinador; cada asesor ve solo los suyos |
-| Validar pagos (Caja) | Todos los usuarios del CRM | Rol de Caja |
+| Importar plantilla | Quien ve las tres vistas | Igual |
+| Reportar pago, registrar contacto | El dueño del ciclo o quien cubre la tarea, revisado en el servidor | Igual |
+| Familia y participante | El dueño o quien ve las tres vistas, revisado en el servidor | Igual |
+| «Ver como» y ver ciclos ajenos | Quien ve las tres vistas; cada asesor ve solo los suyos | Igual |
+| Cambiar rol o equipo | Coordinador o Master, no los propios | Igual |
+| Validar pagos (Caja) | Cajero y quien ve las tres vistas | Igual |
 | Asignar chats de Educación | Reflejan la decisión de ONE por persona y programa | Igual |
 
 **Regla final de asignación**, cuando el CRM esté cerrado: cada asesor ve solo los leads que el coordinador le asignó en ONE y no
-puede cambiar el asesor. El control por rol ya está escrito y apagado (`EDUCACION_ROLES_ACTIVE`).
+puede cambiar el asesor. Vigente en local desde el 18/12/2026.
+
+**Roles** (se guardan en mali-whatsapp): asesor → su bandeja; cajero → solo Caja y sin acceso a WhatsApp; coordinador, supervisor, gestor,
+analista y master → las tres vistas; sin rol → no entra. Vale para usuarios de cualquier área. El administrador de ONE ve todo, salvo que
+tenga un rol en mali-whatsapp: entonces manda ese rol.
+
+**Equipo** = categoría Cursos de Arte o Extensión Profesional. Mover de equipo cambia qué leads recibe; general y zonas se conservan.
+
+**Horario:** el día sin turno es descanso y no entra al reparto. Lo marcado en el calendario de disponibilidad manda sobre el horario. Las
+horas, el almuerzo y el día remoto son solo informativos.
 
 Ser administrador técnico no concede aprobación comercial ni financiera. Toda mutación guarda actor, fecha, estado anterior y
 nuevo, origen y motivo.
 
 ## 7. De la promesa a la venta
 
-1. **Promesa de compra.** El asesor registra el acuerdo, el curso y la fecha.
+1. **Promesa de compra.** El asesor registra el acuerdo, el curso y la fecha. El curso de interés y la sede se cambian en la
+   ficha (Datos del ciclo) sin reportar un pago; no reservan vacante.
 2. **Reportar pago.** Un modal en 4 pasos en la ficha: **Alumno** (quién estudia: el cliente u otra persona de su
    familia; Caja necesita tipo de documento, documento, nombres, apellidos, celular, correo y género), **Qué compra**
-   (Cursos de Arte: sede, período, curso y horario de SIGE, con vacantes; Extensión Profesional: programa o curso
-   encendido «En CRM», versión y modalidad; si el lead es general, el asesor elige la línea), **Pago** y **Resumen**.
+   (Cursos de Arte: sede, períodos, curso y horarios de SIGE, con vacantes; Extensión Profesional: programa, curso
+   encendido «En CRM», versión —o mes y año de inicio en Cursos Libres— y modalidad; si el lead es general, el asesor elige la línea), **Pago** y **Resumen**.
    Cada pago lleva boleta o factura (con RUC de 11 dígitos y razón social) y anotaciones libres para Caja. Un pago puede
    cubrir varios cursos de una misma sede (carrito); Caja los confirma juntos con un solo comprobante. Un alumno es un
-   ciclo: para pagar por dos alumnos se reporta un pago en cada ciclo o se usa el reparto familiar. La pestaña «Alumnos y
-   pagos» muestra el historial de pagos de cada alumno del cliente. La ficha muestra
+   ciclo: si un pago cubre a varios, en Qué compra se usa «+ Agregar otro alumno» (ver «Familia y depósitos compartidos»). El botón «Familia» de
+   la ficha muestra el historial de pagos de cada alumno del cliente. La ficha muestra
    Comprobante, Validación de Caja y Venta como semáforo: gris sin empezar, ámbar en curso, rojo observado, verde listo.
    En el paso Pago el asesor busca la operación en Tesorería o marca
    «No encuentro…» con medio + N°. Indica el importe de este pago y, si paga en partes, el precio total. Si el pago no pasará por Tesorería (efectivo, crédito, otro),
    lo reporta «sin operación» con el medio; una transferencia siempre lleva su número. Exige los datos del participante:
-   nombre, apellido, documento, celular y correo (los dos últimos pueden ser del contacto). El ciclo pasa a
+   nombre, apellido, tipo de documento, documento, género, celular y correo (los dos últimos pueden ser del contacto), igual
+   desde ONE que desde mali-whatsapp. Si el documento de un alumno nuevo ya tiene ficha, se pregunta antes de usarla y sus
+   datos no se pisan. **Contacto y alumno no se mezclan:** si el cliente es el alumno, al reportar se actualizan nombre y
+   apellido de su contacto en mali-whatsapp, y correo y documento solo si estaban vacíos; el celular y los permisos de envío
+   no cambian. Si el alumno es otra persona, no se envía nada. El ciclo pasa a
    **Pago reportado** y entra en la lista de Caja. No cambia el precio, el dueño ni declara el saldo pagado.
 3. **Caja valida** en un modal por pago. Elige la operación de Tesorería (o «sin operación» con fecha de pago, que parte de la del reporte), indica el importe aplicado, el
    N° de comprobante y lo vendido (curso, versión, modalidad, horario, sede). La fecha de boleteo es la de la validación. El sistema impide aplicar más que el saldo de la
@@ -257,7 +273,9 @@ nuevo, origen y motivo.
 Una operación autorizada por el proveedor no cierra el ciclo sola: siempre hace falta Caja.
 
 La etapa Pago reportado por sí sola no es un pago: sin importe ni operación, el ciclo no entra en Caja. Lo que no se puede
-vincular con seguridad queda en «Revisar conciliación» para que una persona lo resuelva.
+vincular con seguridad no llega a Caja para validar: lo tiene el asesor en Pendientes y dice si el cliente pagó. «Sí pagó» reabre el
+ciclo si estaba cerrado, salvo que el cliente ya tenga otro abierto en el programa, y lo lleva a reportar; Caja valida
+después. «No pagó» lo descarta con motivo. El coordinador no resuelve pagos.
 
 ## 8. Postventa
 
@@ -314,4 +332,6 @@ En Resumen → Actividad reciente y en pestaña Actividad → Añadir toque. Wha
 
 En Familia, el parentesco describe a cada miembro dentro del grupo. Es opcional. Guardar participante cambia el alumno del ciclo actual. Añadir participante o curso en otro ciclo conserva el original y usa el mismo contacto y programa. El asesor se obtiene con la regla vigente del programa.
 
-Reportar pago familiar requiere una operación en soles y dos o más ciclos abiertos de la familia sin revisión pendiente. Se dejan en blanco los ciclos que no participan. Si existe un precio acordado se cubre el saldo íntegro. En un ciclo sin venta el importe indicado fija el precio. La suma debe coincidir al céntimo. Caja confirma cada ciclo con la misma operación de Treasury. La emisión de un comprobante fiscal conjunto sigue pendiente.
+Un solo pago para varios alumnos se reporta desde «Reportar pago», con «+ Agregar otro alumno»: se elige otro ciclo abierto de la familia, un familiar sin ciclo abierto o un alumno nuevo (se crean su ficha y su ciclo en ese momento, aunque luego no se envíe el pago). Cada alumno lleva su curso, su importe y, si paga en partes, su precio total. La operación, la boleta o factura, la imagen y las anotaciones se llenan una vez.
+
+Requiere ciclos abiertos, sin pagos en revisión ni observados. Si ya existe un precio acordado se cubre el saldo íntegro; las cuotas parciales y las de ciclos ganados se reportan en cada ciclo con la misma operación. La suma debe coincidir al céntimo con la operación de Tesorería. Si un alumno falla, no se reporta ninguno. Caja valida a cada alumno por separado, todos con la misma operación (o «sin operación»), y puede usar el mismo N° de comprobante.
