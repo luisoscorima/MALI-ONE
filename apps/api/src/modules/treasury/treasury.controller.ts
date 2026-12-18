@@ -1,7 +1,8 @@
-import { BadRequestException, Body, Controller, Get, Param, Post, Put, Req, Res, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Post, Put, Req, Res, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { bcpLocal } from './bcp-local';
+import { BcpSyncService } from './bcp-sync.service';
 import { AppModule, User } from '@prisma/client';
 import { RequireModule } from '../../core/guards/module.decorator';
 import { TreasurySourceInputDto, TreasuryTargetInputDto, TreasuryPaymentQueryDto, MercadoPagoPaymentQueryDto } from './dto/treasury.dto';
@@ -24,7 +25,9 @@ function sendXlsx(res: Response, file: { buffer: Buffer; filename: string }) {
 @Controller('treasury')
 @RequireModule(AppModule.treasury)
 export class TreasuryController {
+  private readonly serverBcp = process.env.NODE_ENV === 'production' || !!process.env.BCP_LOGIN_SCRIPT;
   constructor(
+    private readonly bcp: BcpSyncService,
     private readonly treasury: TreasuryService,
     private readonly payments: TreasuryPaymentsService,
     private readonly niubiz: NiubizSyncService,
@@ -35,6 +38,7 @@ export class TreasuryController {
   @Roles('admin')
   @Post('bcp/sync')
   async startBcp(@Req() req: Parameters<typeof bcpLocal>[0], @Body('sourceId') id: string) {
+    if (this.serverBcp) return this.bcp.start(id, req.user.id);
     bcpLocal(req, 'status');
     const source = (await this.treasury.overview()).sources.find(s => s.id === id && s.provider === 'bcp' && s.active);
     if (!source) throw new BadRequestException('Selecciona una fuente BCP activa.');
@@ -43,12 +47,15 @@ export class TreasuryController {
 
   @Roles('admin')
   @Get('bcp/status')
-  statusBcp(@Req() req: Parameters<typeof bcpLocal>[0]) { return bcpLocal(req, 'status'); }
+  statusBcp(@Req() req: Parameters<typeof bcpLocal>[0], @Query('sourceId') id: string) {
+    return this.serverBcp ? this.bcp.status(id) : bcpLocal(req, 'status');
+  }
 
   @Roles('admin')
   @Get('bcp/rows')
-  rowsBcp(@Req() req: Parameters<typeof bcpLocal>[0], @Res() res: Response) {
-    return res.set('Cache-Control', 'no-store').json(bcpLocal(req, 'rows'));
+  async rowsBcp(@Req() req: Parameters<typeof bcpLocal>[0], @Res() res: Response,
+    @Query('sourceId') id: string, @Query('cursor') cursor?: string) {
+    return res.set('Cache-Control', 'no-store').json(this.serverBcp ? await this.bcp.rows(id, cursor) : bcpLocal(req, 'rows'));
   }
 
   @Get('niubiz/paycash/status')
@@ -120,11 +127,13 @@ export class TreasuryController {
 
   @Post('sources')
   createSource(@Req() req: { user: User }, @Body() body: TreasurySourceInputDto) {
+    if (body.provider === 'bcp' && req.user.role !== 'admin') throw new ForbiddenException();
     return this.treasury.saveSource(req.user, body);
   }
 
   @Put('sources/:id')
   updateSource(@Req() req: { user: User }, @Param('id') id: string, @Body() body: TreasurySourceInputDto) {
+    if (body.provider === 'bcp' && req.user.role !== 'admin') throw new ForbiddenException();
     return this.treasury.saveSource(req.user, body, id);
   }
 

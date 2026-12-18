@@ -290,7 +290,7 @@ export function TreasuryPage() {
                           {sourceProvider?.label}
                         </span>
                         <span className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                          {!hasConnector && (
+                          {source.provider === 'bcp' ? <span>Telecrédito</span> : !hasConnector && (
                             <span>
                               {source.targets.length}{' '}
                               {sourceProvider?.targetKind === 'bank_account' ? 'cuentas' : 'comercios'}
@@ -375,7 +375,7 @@ export function TreasuryPage() {
                 />
               ) : (
                 <>
-                  {selected.provider === 'bcp' ? <BcpSync source={selected} /> : <Card className="gap-3">
+                  {selected.provider === 'bcp' ? <BcpSync key={selected.id} source={selected} /> : <Card className="gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-sm font-medium">Operaciones</p>
                       <Badge variant="secondary">Pendiente</Badge>

@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils';
 
 type StatusTone = 'success' | 'info' | 'warning' | 'danger' | 'neutral';
 
-const tones: Record<StatusTone, { badge: string; dot: string }> = {
+export const tones: Record<StatusTone, { badge: string; dot: string }> = {
   success: { badge: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300', dot: 'bg-emerald-500' },
   info: { badge: 'border-sky-500/30 bg-sky-500/15 text-sky-700 dark:text-sky-300', dot: 'bg-sky-500' },
   warning: { badge: 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300', dot: 'bg-amber-500' },

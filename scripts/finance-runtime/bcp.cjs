@@ -25,8 +25,8 @@ function merge(previous, account, currency, rows) {
   return result;
 }
 
-async function sync(page, file, report) {
-  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { rows: [], accounts: {} };
+async function sync(page, file, report, save) {
+  const data = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { rows: [], accounts: {} };
   const table = page.locator('.cols-center-container:visible');
   const cells = () => table.locator(':scope > *').evaluateAll(rows =>
     rows.map(r => Array.from(r.children, c => c.innerText.trim().replace(/\s+/g, ' '))));
@@ -68,13 +68,20 @@ async function sync(page, file, report) {
     }
     if (!Number.isInteger(count)) throw Error('tabla');
     await check();
-    const next = merge(data.rows, id, currency, movements);
-    added += next.length - data.rows.length;
-    data.rows = next;
-    data.accounts[hash(id)] = { suffix: id.slice(-4), currency, count, at: new Date().toISOString() };
-    fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file + '.tmp', JSON.stringify(data), { mode: 0o600 });
-    fs.renameSync(file + '.tmp', file);
+    const suffix = id.replace(/-/g, '').slice(-4);
+    const account = { suffix, currency, count, at: new Date().toISOString() };
+    if (save) {
+      const rows = merge([], id, currency, movements).map(r => ({ ...r, account: suffix }));
+      added += await save({ accountHash: hash(id), account, rows });
+    } else {
+      const next = merge(data.rows, id, currency, movements);
+      added += next.length - data.rows.length;
+      data.rows = next;
+      data.accounts[hash(id)] = { ...account, suffix: id.slice(-4) };
+      fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file + '.tmp', JSON.stringify(data), { mode: 0o600 });
+      fs.renameSync(file + '.tmp', file);
+    }
     done++;
     report({ done, added });
     if (done < 5) {
@@ -111,7 +118,7 @@ async function credentials() {
   } catch { throw Error('vault'); }
 }
 
-async function assist(page, login) {
+async function assist(page, login, submit = false) {
   const trusted = () => new URL(page.url()).origin === 'https://loginunico.viabcp.com';
   const card = page.getByRole('textbox', { name: 'Número de tarjeta', exact: true });
   await card.waitFor({ timeout: 30000 });
@@ -122,7 +129,7 @@ async function assist(page, login) {
   if (!trusted() || (await card.inputValue()).replace(/[ -]/g, '') !== login.card) return;
   await page.getByRole('button', { name: 'Continuar', exact: true }).click();
   if (!login.pin) return;
-  // Solo pulsaciones normales sobre el teclado visible. Sin envío ni reintentos.
+  // Solo pulsaciones sobre el teclado visible. Un único envío en el servidor.
   const digit = n => page.getByRole('button', { name: String(n), exact: true });
   try {
     await digit(0).waitFor({ timeout: 8000 });
@@ -132,21 +139,45 @@ async function assist(page, login) {
       if (!trusted()) return;
       await digit(n).click({ timeout: 1200 });
     }
+    if (submit && trusted()) {
+      const enter = page.getByRole('button', { name: /^(Ingresar|Iniciar sesión|Entrar)$/i });
+      if (await enter.count() === 1 && await enter.isEnabled()) await enter.click({ timeout: 3000 });
+    }
+    return true;
   } catch { /* El usuario conserva el control si cambia el teclado. */ }
 }
 
+function persist(batch) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('database')), 30000);
+    process.once('message', reply => {
+      clearTimeout(timer);
+      if (!Number.isInteger(reply?.added)) reject(Error('database'));
+      else resolve(reply.added);
+    });
+    process.send({ batch });
+  });
+}
+
 async function run(file) {
+  const server = !file;
   const login = await credentials();
-  const browser = await chromium.launch({ channel: 'msedge', headless: false, chromiumSandbox: true });
+  if (server && !login?.pin) throw Error('vault');
+  const browser = await chromium.launch(server ? { headless: true } :
+    { channel: 'msedge', headless: false, chromiumSandbox: true });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ locale: 'es-PE', timezoneId: 'America/Lima' });
     page.setDefaultTimeout(15000);
     await page.goto('https://www.tlcbcp.com/', { waitUntil: 'domcontentloaded' });
     if (login) {
-      try { await assist(page, login); }
+      try {
+        const ok = await assist(page, login, server);
+        if (server && !ok) throw Error('intervention');
+      }
       finally { login.card = login.pin = ''; }
     }
-    await page.getByText(/Tu sesión expira en:/i).waitFor({ timeout: 300000 });
+    await page.getByText(/Tu sesión expira en:/i).waitFor({ timeout: server ? 30000 : 300000 })
+      .catch(() => { throw Error('intervention'); });
     if (new URL(page.url()).origin !== 'https://www.tlcbcp.com') throw Error('sesion');
     const accounts = page.getByRole('tab', { name: 'Cuentas', exact: true });
     if (!await accounts.isVisible()) {
@@ -156,7 +187,7 @@ async function run(file) {
       if (!await summary.isVisible()) await menu.getByText('Cuentas', { exact: true }).click();
       if (!await accounts.isVisible()) await summary.click();
     }
-    await sync(page, file, message => process.send(message));
+    await sync(page, file, message => process.send(message), server ? persist : undefined);
   } finally {
     await browser.close();
   }
@@ -167,7 +198,7 @@ if (require.main === module) {
   process.on('disconnect', orphan);
   run(process.argv[2]).catch(e => {
     process.exitCode = 1;
-    process.send({ error: ['vault', 'sesion', 'cuentas', 'tabla', 'fila'].includes(e.message) ? e.message : 'portal' });
+    process.send({ error: ['intervention', 'database', 'vault', 'sesion', 'cuentas', 'tabla', 'fila'].includes(e.message) ? e.message : 'portal' });
   }).finally(() => { process.off('disconnect', orphan); process.disconnect(); });
 }
 module.exports = { merge, sync, assist };

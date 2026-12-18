@@ -1,15 +1,15 @@
-import { useEffect, useState } from 'react';
-import { Copy } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Copy, Download, Eye, Minus, Plus, X } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import {
   api, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationPendingPayment, type CrmEducationSaleOptions,
 } from '@/lib/api';
 import {
-  Badge, Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input, Label, Pagination, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Badge, Button, Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input, Label, Pagination, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui';
-import { TreasuryStatusBadge } from './treasury-status';
+import { tones, TreasuryStatusBadge } from './treasury-status';
 
 const PROVIDER_LABELS: Record<string, string> = { niubiz: 'Niubiz', paycash: 'PagoEfectivo', mercadopago: 'Mercado Pago' };
 const METHOD_LABELS = Object.fromEntries(CRM_EDUCATION_PAYMENT_METHODS);
@@ -28,6 +28,14 @@ const same = (a?: string | null, b?: string | null) =>
   Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 const statusLabel = (status?: string) =>
   status === 'corrected' ? 'Corregido' : status === 'discarded' ? 'Descartado' : status === 'confirmed' ? 'Boleteado' : status === 'observed' ? 'Observado' : 'Por boletear';
+
+/** Mismo criterio que el semáforo de la ficha: ámbar espera a Caja, verde listo, rojo volvió al asesor. */
+const statusTone = (status?: string) => tones[status === 'confirmed' ? 'success' : status === 'observed' ? 'danger'
+  : status === 'corrected' || status === 'discarded' ? 'neutral' : 'warning'];
+const StatusBadge = ({ status }: { status?: string }) =>
+  <Badge variant="outline" className={statusTone(status).badge}>{statusLabel(status)}</Badge>;
+const StatusDot = ({ status }: { status: string }) =>
+  <span aria-hidden="true" className={`size-2 rounded-full ${statusTone(status).dot}`} />;
 
 function billingText(item: CrmEducationPendingPayment) {
   const student = item.beneficiary ?? item.person;
@@ -149,9 +157,9 @@ export function CrmEducacionCajaPanel() {
     </div>
     <Tabs value={tab} onValueChange={value => { setTab(value as CajaTab); setPage(1); }}>
       <TabsList className="h-auto flex-wrap">
-        <TabsTrigger value="pending">Por boletear ({counts?.pending ?? "…"})</TabsTrigger>
-        <TabsTrigger value="confirmed">Boleteados ({counts?.confirmed ?? "…"})</TabsTrigger>
-        <TabsTrigger value="observed">Observados ({counts?.observed ?? "…"})</TabsTrigger>
+        <TabsTrigger value="pending"><StatusDot status="pending" />Por boletear ({counts?.pending ?? "…"})</TabsTrigger>
+        <TabsTrigger value="confirmed"><StatusDot status="confirmed" />Boleteados ({counts?.confirmed ?? "…"})</TabsTrigger>
+        <TabsTrigger value="observed"><StatusDot status="observed" />Observados ({counts?.observed ?? "…"})</TabsTrigger>
         <TabsTrigger value="all">Todos ({counts?.all ?? "…"})</TabsTrigger>
       </TabsList>
       <TabsContent value={tab} className="mt-3 space-y-2">
@@ -186,7 +194,7 @@ export function CrmEducacionCajaPanel() {
                           onClick={() => setOpenId(item.report_id)}>
                           <td className="px-2 py-1.5">
                             {fullName(item.beneficiary ?? item.person)}
-                            {item.person.phone ? <span className="block text-xs text-muted-foreground">{item.person.phone}</span> : null}
+                            <span className="block text-xs text-muted-foreground">{student.phone || item.person.phone}</span>
                           </td>
                           <td className="px-2 py-1.5">{doc}</td>
                           <td className="px-2 py-1.5">{course}</td>
@@ -196,7 +204,7 @@ export function CrmEducacionCajaPanel() {
                             {code}
                             {item.reported_method ? <span className="block text-xs text-muted-foreground">{METHOD_LABELS[item.reported_method] ?? item.reported_method}</span> : null}
                           </td>
-                          <td className="px-2 py-1.5"><Badge variant="secondary">{statusLabel(item.report_status)}</Badge></td>
+                          <td className="px-2 py-1.5"><StatusBadge status={item.report_status} /></td>
                           <td className="px-2 py-1.5 text-xs text-muted-foreground whitespace-nowrap">{when(item.reported_at)}
                             {item.billed_at && <span className="block">Boleteado {when(item.billed_at)}</span>}</td>
                           <td className="px-2 py-1.5">
@@ -213,10 +221,10 @@ export function CrmEducacionCajaPanel() {
         {(() => {
           const selected = items?.find(item => item.report_id === openId);
           return <Dialog open={Boolean(selected)} onOpenChange={value => { if (!value) setOpenId(null); }}>
-            <DialogContent className="max-h-[92vh] overflow-x-hidden overflow-y-auto sm:max-w-4xl">
+            <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
               <DialogHeader>
                 <DialogTitle>{selected ? `${fullName(selected.beneficiary ?? selected.person)} · ${money(selected.report_amount, selected.currency)}` : 'Pago'}</DialogTitle>
-                <DialogDescription>{selected ? `${statusLabel(selected.report_status)} · reportado ${when(selected.reported_at)}` : ''}</DialogDescription>
+                <DialogDescription>{selected && <><StatusBadge status={selected.report_status} /> Reportado {when(selected.reported_at)}</>}</DialogDescription>
               </DialogHeader>
               {selected && ((selected.report_status ?? 'pending') === 'pending' && options
                 ? <PendingDetail item={selected} options={options} onDone={() => { setOpenId(null); refresh(); }} />
@@ -502,7 +510,7 @@ function PendingDetail({ item, options, onDone }: {
     </div>}
 
     {/* Barra fija: el cajero siempre tiene a mano el comprobante y las dos decisiones. */}
-    <div className="sticky -bottom-6 -mx-6 border-t bg-background px-6 py-3">
+    <div className="sticky -bottom-4 -mx-4 -mb-4 border-t bg-popover px-4 py-3">
     {observing ? <div className="flex flex-wrap items-end gap-2">
       <Label className="grid min-w-64 flex-1 gap-1">Observación para el asesor
         <Input value={note} onChange={event => setNote(event.target.value)} autoFocus />
@@ -564,7 +572,7 @@ export function SoldFields({ ep, options, sold, setSold, busy, legend = 'Lo vend
 
 function Proof({ item }: { item: CrmEducationPendingPayment }) {
   const [image, setImage] = useState('');
-  const [expanded, setExpanded] = useState(false);
+  const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!item.has_proof) return;
@@ -575,11 +583,50 @@ function Proof({ item }: { item: CrmEducationPendingPayment }) {
   }, [item.report_id, item.has_proof]);
   if (!item.has_proof) return item.proof_url ? <a className="underline" href={item.proof_url} target="_blank" rel="noreferrer">Ver comprobante anterior</a> : null;
   if (!image) return <p>{failed ? 'No se pudo abrir el comprobante.' : 'Cargando comprobante…'}</p>;
-  return <div className="grid justify-items-start gap-1">
-    <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      <img src={image} className={expanded ? 'max-h-[75vh] max-w-full' : 'h-24'} alt="Comprobante de pago" />
-      {expanded ? 'Reducir' : 'Ampliar'}
+  const file = `comprobante-${item.report_id}.${image.slice(11, image.indexOf(';'))}`;
+  return <div className="relative overflow-hidden rounded-md border bg-muted/20">
+    <button type="button" className="block w-full cursor-zoom-in" aria-label="Ver imagen" onClick={() => setOpen(true)}>
+      <img src={image} className="mx-auto h-56 object-contain" alt="Comprobante de pago" />
     </button>
-    <a className="underline" download={`comprobante-${item.report_id}.${image.slice(11, image.indexOf(';'))}`} href={image}>Descargar</a>
+    <div className="absolute right-2 bottom-2 flex gap-1">
+      <Button type="button" size="icon-sm" variant="secondary" aria-label="Ver imagen" title="Ver imagen" onClick={() => setOpen(true)}>
+        <Eye aria-hidden="true" />
+      </Button>
+      <Button asChild size="icon-sm" variant="secondary">
+        <a href={image} download={file} aria-label="Descargar" title="Descargar"><Download aria-hidden="true" /></a>
+      </Button>
+    </div>
+    <ProofLightbox open={open} onOpenChange={setOpen} src={image} file={file} />
   </div>;
+}
+
+/** Visor a pantalla completa, como el de las imágenes del chat en mali-whatsapp. */
+function ProofLightbox({ open, onOpenChange, src, file }: {
+  open: boolean; onOpenChange: (open: boolean) => void; src: string; file: string;
+}) {
+  const [zoom, setZoom] = useState(1);
+  const change = (delta: number) => setZoom(current => Math.min(3, Math.max(1, current + delta)));
+  // React registra la rueda como pasiva: hace falta el listener nativo para que no desplace la imagen al hacer zoom.
+  const stage = useCallback((node: HTMLDivElement | null) => {
+    node?.addEventListener('wheel', event => { event.preventDefault(); change(event.deltaY < 0 ? 0.5 : -0.5); }, { passive: false });
+  }, []);
+  return <Dialog open={open} onOpenChange={value => { setZoom(1); onOpenChange(value); }}>
+    <DialogContent showCloseButton={false} aria-describedby={undefined}
+      className="top-0 left-0 block h-dvh w-screen max-w-none translate-x-0 translate-y-0 rounded-none bg-black/85 p-0 ring-0 sm:max-w-none">
+      <DialogTitle className="sr-only">Comprobante de pago</DialogTitle>
+      <div ref={stage} className="flex size-full overflow-auto" onClick={() => { setZoom(1); onOpenChange(false); }}>
+        <img src={src} alt="Comprobante de pago" className="m-auto max-h-[88vh] max-w-[92vw] shrink-0" style={{ zoom }}
+          onClick={event => event.stopPropagation()} />
+      </div>
+      <DialogClose asChild>
+        <Button type="button" size="icon" variant="secondary" className="absolute top-3 right-3" aria-label="Cerrar"><X aria-hidden="true" /></Button>
+      </DialogClose>
+      <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 gap-2">
+        <Button type="button" size="icon" variant="secondary" aria-label="Reducir zoom" disabled={zoom <= 1} onClick={() => change(-0.5)}><Minus aria-hidden="true" /></Button>
+        <Button type="button" variant="secondary" aria-label={`Restablecer zoom, actual ${zoom * 100}%`} onClick={() => setZoom(1)}>{zoom * 100}%</Button>
+        <Button type="button" size="icon" variant="secondary" aria-label="Aumentar zoom" disabled={zoom >= 3} onClick={() => change(0.5)}><Plus aria-hidden="true" /></Button>
+        <Button asChild variant="secondary"><a href={src} download={file}><Download aria-hidden="true" /> Descargar</a></Button>
+      </div>
+    </DialogContent>
+  </Dialog>;
 }

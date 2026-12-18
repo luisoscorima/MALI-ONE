@@ -39,13 +39,14 @@ FROM base AS runner
 ENV NODE_ENV=production \
     FINANCE_RUNTIME_NODE=/usr/local/bin/node \
     NIUBIZ_LOGIN_SCRIPT=/opt/finance/niubiz-login.cjs \
+    BCP_LOGIN_SCRIPT=/opt/finance/bcp.cjs \
     FINANCE_CREDENTIALS_SCRIPT=/opt/finance/vault-credentials.cjs \
     PLAYWRIGHT_BROWSERS_PATH=/opt/finance/browsers
 COPY --from=finance-tools /opt/finance /opt/finance
 RUN ln -s /usr/local/bin/node /opt/finance/node \
     && node /opt/finance/node_modules/playwright/cli.js install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
-COPY scripts/finance-runtime/niubiz-login.cjs scripts/finance-runtime/vault-credentials.cjs /opt/finance/
+COPY scripts/finance-runtime/niubiz-login.cjs scripts/finance-runtime/vault-credentials.cjs scripts/finance-runtime/bcp.cjs /opt/finance/
 
 COPY --from=manifests /app/package.json /app/pnpm-workspace.yaml ./
 COPY --from=production-deps /app/node_modules ./node_modules

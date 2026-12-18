@@ -71,8 +71,43 @@ model TreasurySource {
   accessGrants        TreasuryAccessGrant[]
   mercadoPagoPayments MercadoPagoPayment[]
   mercadoPagoSync     MercadoPagoSyncState?
+  bcpSync             BcpSyncState?
+  bcpMovements        BcpMovement[]
 
   @@unique([provider, name])
+}
+
+model BcpSyncState {
+  sourceId  String @id
+  source    TreasurySource @relation(fields: [sourceId], references: [id])
+  runId     String
+  actorId   String
+  startedAt DateTime
+  finishedAt DateTime?
+  expiresAt DateTime?
+  done      Int @default(0)
+  added     Int @default(0)
+  error     String?
+  accounts  Json @default("{}")
+}
+
+model BcpMovement {
+  sourceId String
+  source TreasurySource @relation(fields: [sourceId], references: [id])
+  id String
+  accountHash String
+  account String
+  currency String
+  date String
+  valueDate String
+  description String
+  operation String
+  amount String
+  agency String
+  importedAt DateTime @default(now())
+
+  @@id([sourceId, id])
+  @@index([sourceId, importedAt, id])
 }
 
 model MercadoPagoSyncState {

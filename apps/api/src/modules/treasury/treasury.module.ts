@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { BcpSyncService } from './bcp-sync.service';
 import { CrmEducacionModule } from '../crm-educacion/crm-educacion.module';
 import { TreasuryController } from './treasury.controller';
 import { TreasuryService } from './treasury.service';
@@ -11,6 +12,7 @@ import { MercadoPagoSyncService } from './mercadopago-sync.service';
   imports: [CrmEducacionModule],
   controllers: [TreasuryController],
   providers: [
+    BcpSyncService,
     TreasuryService,
     TreasuryPaymentsService,
     NiubizSyncService,

@@ -521,14 +521,15 @@ export type CrmEducationPendingPayment = {
 };
 
 export const api = {
-  bcpSync: (sourceId?: string) => request<{
-    running: boolean; done: number; added: number; expires?: number; error?: string;
-  }>(sourceId ? '/api/treasury/bcp/sync' : '/api/treasury/bcp/status', sourceId ? { method: 'POST', body: JSON.stringify({ sourceId }) } : {}),
-  bcpRows: () => request<{
+  bcpSync: (sourceId: string, start = false) => request<{
+    server?: boolean; running: boolean; done: number; added: number; expires?: number; error?: string;
+  }>(start ? '/api/treasury/bcp/sync' : '/api/treasury/bcp/status?sourceId=' + encodeURIComponent(sourceId), start ? { method: 'POST', body: JSON.stringify({ sourceId }) } : {}),
+  bcpRows: (sourceId: string, cursor = '') => request<{
+    next?: string | null;
     accounts: Record<string, { suffix: string; currency: string; count: number; at: string }>;
     rows: { id: string; account: string; currency: string; date: string; valueDate: string;
       operation: string; description: string; amount: string; agency: string }[];
-  }>('/api/treasury/bcp/rows'),
+  }>('/api/treasury/bcp/rows?' + new URLSearchParams({ sourceId, cursor })),
   getMalichimpStats: (signal?: AbortSignal) =>
     request<import('@mali-one/shared').MalichimpStatsDto>('/api/malichimp/stats', { signal }),
 

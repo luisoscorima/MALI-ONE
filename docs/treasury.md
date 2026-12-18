@@ -4,7 +4,7 @@
 
 ## Qué es
 
-**Fuentes oficiales con conector:** Niubiz Comercio (Ventas + PagoEfectivo) y Mercado Pago. Otras entradas del catálogo (BCP, Diners, …) son inventario pendiente. UI Fuente → operaciones y acciones en modales. Comercios Niubiz viven en `TreasuryTarget` (alias, código, nombre portal, activo, flag CIP); alta/edición/desactivar sin borrado duro. Bases ACL: `TreasuryAccessGrant` (usuario → fuente o target; enforcement pendiente). Módulo independiente de PAM; conciliación bancaria fuera de alcance actual.
+**Fuentes con conector:** Niubiz Comercio (Ventas + PagoEfectivo), Mercado Pago y BCP Telecrédito (consulta de movimientos recientes, solo administradores). Otras entradas del catálogo (Diners, …) son inventario pendiente. UI Fuente → operaciones y acciones en modales. Comercios Niubiz viven en `TreasuryTarget` (alias, código, nombre portal, activo, flag CIP); alta/edición/desactivar sin borrado duro. Bases ACL: `TreasuryAccessGrant` (usuario → fuente o target; enforcement pendiente). Módulo independiente de PAM; conciliación bancaria fuera de alcance actual.
 
 ## Código
 
@@ -246,6 +246,19 @@ Importar cobros y liquidaciones por separado. Importes decimales o unidades meno
 Éxito: repetir un lote no duplica movimientos; recuperar una ejecución interrumpida no pierde registros; un error nunca aparece como cero ingresos. La cadencia horaria no garantiza que el proveedor haya publicado información nueva.
 
 ### 3. Abonos BCP y conciliación del piloto
+
+#### Telecrédito en Docker y PostgreSQL
+
+1. Usar la misma configuración de Vaultwarden que Niubiz en el archivo de entorno de la API. Vincular una única fuente BCP activa en Tesorería con un elemento de consulta para las cinco cuentas del MALI. En servidor se requieren la tarjeta y la clave, con el formato del apartado de Vaultwarden de abajo.
+2. Reconstruir API y web con el procedimiento habitual de Compose. La imagen de la API incluye Chromium y `BCP_LOGIN_SCRIPT=/opt/finance/bcp.cjs`. El proceso HTTP aplica `20261218160000_bcp_movements` al arrancar. No cargar el JSON local en el servidor. No cambiar NODE_ENV a desarrollo.
+3. Como administrador, pulsar **Sincronizar BCP** una vez. La API inicia un navegador temporal sin interfaz en el servidor. Si falta el teclado compatible, el banco exige otra verificación o rechaza el ingreso, revisar el acceso antes de reintentar. No hay reintentos de clave ni tareas periódicas.
+4. Verificar 5/5 y la hora y cantidad por cuenta. Se leen las filas de Últimos movimientos, hasta 4000 del día o los últimos 20 históricos según la pantalla. No cubre los 180 días ni garantiza que no queden intervalos entre ejecuciones. La primera validación con el portal real está pendiente.
+
+Cada cuenta se confirma en una transacción. `BcpSyncState` conserva la última ejecución por fuente y el último resumen por cuenta. Si se interrumpe, se conservan las cuentas confirmadas. La reserva vence tras seis minutos. `BcpMovement` tiene clave primaria por fuente y huella de fila con ordinal de repetición. Se conserva el texto de cada columna del banco, incluidos los montos. La misma fila dentro de otra fuente se trata por separado. Si el banco corrige un campo de la fila cambia su huella. Las filas no se agregan a los pagos de ventas. El panel permite consultar en páginas de 200.
+
+Para probar sin conexión bancaria, ejecutar `npm --prefix apps/api run test:bcp`. Para integración, usar exclusivamente una base temporal `bcp_test` en 127.0.0.1 con las migraciones aplicadas y ejecutar `npm --prefix apps/api run test:bcp:integration` con su DATABASE_URL. La prueba usa datos ficticios y un proceso simulado.
+
+#### Modo local fuera de Docker
 
 **Telecrédito local asistido.** Instalar Edge y ejecutar `npm ci --prefix scripts/finance-runtime --ignore-scripts` desde la raíz. Usar la API local en desarrollo (`NODE_ENV=development`) y la web en localhost. Como administrador abrir Tesorería → BCP → Sincronizar BCP. Iniciar sesión en la ventana temporal de Edge dentro de cinco minutos, completar las verificaciones del banco y dejar la ventana libre. Se cierra al terminar. Cada ejecución hace una pasada, sin guardar contraseñas ni reutilizar sesiones.
 

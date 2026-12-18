@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "test:bcp": "node --import tsx --test src/modules/treasury/bcp-local.test.ts ../../scripts/finance-runtime/bcp.test.cjs",
+    "test:bcp:integration": "node --import tsx --test src/modules/treasury/bcp-sync.integration.test.ts",
     "build": "nest build",
     "dev": "nest start --watch",
     "start": "node dist/main",

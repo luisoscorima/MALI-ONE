@@ -7,7 +7,7 @@ const { sync, assist } = require('./bcp.cjs');
 const { bcpLogin } = require('./vault-credentials.cjs');
 
 test('Vaultwarden y teclado simulado, sin envío ni conexión al banco', async t => {
-  const browser = await chromium.launch({ channel: 'msedge', chromiumSandbox: true });
+  const browser = await chromium.launch(process.platform === 'win32' ? { channel: 'msedge', chromiumSandbox: true } : {});
   t.after(() => browser.close());
   const page = await browser.newPage({ offline: true });
   const origin = 'https://loginunico.viabcp.com';
@@ -29,6 +29,9 @@ test('Vaultwarden y teclado simulado, sin envío ni conexión al banco', async t
   assert.equal(await page.title(), fixture.pin);
   assert.equal(await page.locator('input').inputValue(), fixture.card);
   await page.reload();
+  await assist(page, fixture, true);
+  assert.equal(await page.title(), 'enviado');
+  await page.reload();
   await page.getByRole('button',{name:'Continuar'}).click();
   await page.getByRole('button',{name:'7'}).evaluate(el=>el.disabled=true);
   await assist(page, fixture);
@@ -36,7 +39,7 @@ test('Vaultwarden y teclado simulado, sin envío ni conexión al banco', async t
 });
 
 test('cinco cuentas, corte por sesión, reanudación y repeticiones legítimas', async t => {
-  const browser = await chromium.launch({ channel: 'msedge', chromiumSandbox: true });
+  const browser = await chromium.launch(process.platform === 'win32' ? { channel: 'msedge', chromiumSandbox: true } : {});
   t.after(() => browser.close());
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bcp-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -74,4 +77,15 @@ test('cinco cuentas, corte por sesión, reanudación y repeticiones legítimas',
     assert.equal(Object.keys(read().accounts).length,5);
     assert.ok(!fs.readFileSync(file,'utf8').includes('000-0000000'));
   }
+  await page.evaluate(() => list());
+  const accounts = new Set();
+  await sync(page, undefined, () => {}, async batch => {
+    accounts.add(batch.accountHash);
+    assert.equal(batch.rows.length, 2);
+    assert.notEqual(batch.rows[0].id, batch.rows[1].id);
+    assert.equal(batch.rows[0].account, batch.account.suffix);
+    assert.ok(!JSON.stringify(batch).includes('000-0000000'));
+    return 2;
+  });
+  assert.equal(accounts.size, 5);
 });
