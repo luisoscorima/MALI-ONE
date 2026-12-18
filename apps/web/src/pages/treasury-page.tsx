@@ -20,6 +20,7 @@ import { TreasuryPayments } from './treasury-payments';
 import { MercadoPagoPayments } from './mercadopago-payments';
 import { NiubizPayCashPayments } from './niubiz-paycash-payments';
 import { NiubizFullUpdateDialog } from './niubiz-full-update';
+import { BcpSync } from './bcp-sync';
 import {
   Badge,
   Button,
@@ -374,7 +375,7 @@ export function TreasuryPage() {
                 />
               ) : (
                 <>
-                  <Card className="gap-3">
+                  {selected.provider === 'bcp' ? <BcpSync source={selected} /> : <Card className="gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-sm font-medium">Operaciones</p>
                       <Badge variant="secondary">Pendiente</Badge>
@@ -385,7 +386,7 @@ export function TreasuryPage() {
                       {provider?.targetKind === 'bank_account' ? 'cuentas' : 'comercios'} en la
                       configuración de abajo.
                     </p>
-                  </Card>
+                  </Card>}
 
                   <div className="flex flex-col gap-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">

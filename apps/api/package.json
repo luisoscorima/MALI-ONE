@@ -3,6 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
+    "test:bcp": "node --import tsx --test src/modules/treasury/bcp-local.test.ts ../../scripts/finance-runtime/bcp.test.cjs",
     "build": "nest build",
     "dev": "nest start --watch",
     "start": "node dist/main",

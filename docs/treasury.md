@@ -247,6 +247,18 @@ Importar cobros y liquidaciones por separado. Importes decimales o unidades meno
 
 ### 3. Abonos BCP y conciliación del piloto
 
+**Telecrédito local asistido.** Instalar Edge y ejecutar `npm ci --prefix scripts/finance-runtime --ignore-scripts` desde la raíz. Usar la API local en desarrollo (`NODE_ENV=development`) y la web en localhost. Como administrador abrir Tesorería → BCP → Sincronizar BCP. Iniciar sesión en la ventana temporal de Edge dentro de cinco minutos, completar las verificaciones del banco y dejar la ventana libre. Se cierra al terminar. Cada ejecución hace una pasada, sin guardar contraseñas ni reutilizar sesiones.
+
+El conector exige cinco cuentas del MALI en Resumen de Cuentas. Lee la tabla inicial de Últimos movimientos (día o últimos 20 históricos). Si la cantidad informada difiere de la tabla, interrumpe la lectura. No garantiza cobertura entre consultas, no descarga el histórico completo y no concilia pagos. La configuración manual de cuentas del catálogo no controla esta lectura.
+
+Guarda un JSON local sin cifrar en `~/.mali-one/bcp/` por usuario de ONE. Usar un perfil de sistema privado y disco cifrado. La huella incluye cuenta, moneda y las seis columnas visibles. Se mantiene la mayor cantidad de filas idénticas observada en una consulta. Si el banco modifica un campo, se considera otra fila. Si vence la sesión, se pierde el contador o queda un minuto, se conservan las cuentas ya guardadas. Repetir la sincronización para revisar las cinco. El contador de ONE es una estimación actualizada entre pasos.
+
+**Ingreso con Vaultwarden.** En la API local configurar las cuatro variables de acceso a la bóveda descritas en `.env.example` (`FINANCE_VAULT_URL` HTTPS, `FINANCE_VAULT_CLIENT_ID`, `FINANCE_VAULT_CLIENT_SECRET` y `FINANCE_VAULT_MASTER_PASSWORD`). Usar una cuenta de servicio con acceso restringido. Crear un elemento de inicio de sesión para un usuario bancario de consulta con URI `https://www.tlcbcp.com/`, usuario igual al número completo de tarjeta (16 dígitos, prefijo 0006) y contraseña opcional de seis dígitos. En Tesorería → BCP → Editar fuente vincular el UUID del elemento. Sin UUID el ingreso sigue siendo manual.
+
+El asistente rellena la tarjeta en el dominio exacto de acceso, pulsa Continuar y solo intenta la clave en un teclado visible con los diez botones identificables. Esperar a que termine antes de tocar el teclado. Si la entrada quedó parcial, limpiarla en el portal antes de completar manualmente. Confirmar el ingreso y las verificaciones adicionales en Edge. No hay reintentos de clave ni cambios al HTML del banco. Los administradores locales que inicien la sincronización podrán acceder a la sesión en ese equipo.
+
+Prueba con datos ficticios y Edge sin conexión mediante `npm --prefix apps/api run test:bcp`. Falta validar el recorrido completo con una sesión real iniciada desde ONE.
+
 Identificar el canal empresarial real y evaluar acceso oficial a movimientos. Si se usa portal, validar con una cuenta el recorrido DOM, MFA, disponibilidad de históricos y exportación. Los movimientos bancarios se conservan como fuente independiente.
 
 Relacionar cobros → liquidaciones → abonos. Admitir agrupaciones y pagos parciales. No sumar esas etapas como ingresos distintos ni conciliar solo por monto y fecha. Incorporar comisiones, retenciones, ajustes y devoluciones; diferencias y coincidencias ambiguas pasan a revisión con trazabilidad de quién las resolvió.

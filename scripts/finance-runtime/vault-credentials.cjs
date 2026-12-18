@@ -31,7 +31,10 @@ async function main() {
     const fields = Object.fromEntries((item.fields || []).map(field => [normalize(field.name), field.value]));
     const get = name => fields[normalize(name)] || null;
     const provider = process.env.FINANCE_PROVIDER;
-    if (provider === 'mercadopago') {
+    if (provider === 'bcp') {
+      if (!process.send) throw new Error();
+      process.send(bcpLogin(item));
+    } else if (provider === 'mercadopago') {
       const accessToken = get('access_token') ||
         (String(item.login?.password || '').startsWith('APP_USR-') ? item.login.password : null);
       if (!accessToken) throw new Error();
@@ -47,4 +50,15 @@ async function main() {
     await rm(dir, { recursive: true, force: true });
   }
 }
-main().catch(() => { process.exitCode = 1; });
+function bcpLogin(item) {
+  const card = String(item.login?.username || '').replace(/[ -]/g, '');
+  const pin = item.login?.password || '';
+  const trusted = item.login?.uris?.some(({ uri }) => {
+    const url = new URL(uri);
+    return !url.username && !url.password && ['https://www.tlcbcp.com', 'https://loginunico.viabcp.com'].includes(url.origin);
+  });
+  if (!trusted || item.deletedDate || !/^0006\d{12}$/.test(card) || (pin && !/^\d{6}$/.test(pin))) throw Error('vault');
+  return { card, pin };
+}
+if (require.main === module) main().catch(() => { process.exitCode = 1; });
+module.exports = { bcpLogin };

@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Param, Post, Put, Req, Res, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
+import { bcpLocal } from './bcp-local';
 import { AppModule, User } from '@prisma/client';
 import { RequireModule } from '../../core/guards/module.decorator';
 import { TreasurySourceInputDto, TreasuryTargetInputDto, TreasuryPaymentQueryDto, MercadoPagoPaymentQueryDto } from './dto/treasury.dto';
@@ -30,6 +31,25 @@ export class TreasuryController {
     private readonly mercadoPago: MercadoPagoSyncService,
     private readonly niubizPayCash: NiubizPayCashService,
   ) {}
+
+  @Roles('admin')
+  @Post('bcp/sync')
+  async startBcp(@Req() req: Parameters<typeof bcpLocal>[0], @Body('sourceId') id: string) {
+    bcpLocal(req, 'status');
+    const source = (await this.treasury.overview()).sources.find(s => s.id === id && s.provider === 'bcp' && s.active);
+    if (!source) throw new BadRequestException('Selecciona una fuente BCP activa.');
+    return bcpLocal(req, 'start', source.vaultItemId);
+  }
+
+  @Roles('admin')
+  @Get('bcp/status')
+  statusBcp(@Req() req: Parameters<typeof bcpLocal>[0]) { return bcpLocal(req, 'status'); }
+
+  @Roles('admin')
+  @Get('bcp/rows')
+  rowsBcp(@Req() req: Parameters<typeof bcpLocal>[0], @Res() res: Response) {
+    return res.set('Cache-Control', 'no-store').json(bcpLocal(req, 'rows'));
+  }
 
   @Get('niubiz/paycash/status')
   niubizPayCashStatus() { return this.niubizPayCash.status(); }
