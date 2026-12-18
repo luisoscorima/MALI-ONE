@@ -118,25 +118,37 @@ Auth (una de las dos):
 ```json
 {
   "hook": "END",
-  "id": "${id}",
-  "direction": "${direction}",
-  "status": "${status}",
-  "calling": "${calling}",
-  "called": "${called}",
-  "callingName": "${callingName}",
-  "calledName": "${calledName}",
-  "accountName": "${accountName}",
-  "dialTime": "${dialTime}",
-  "duration": "${duration}",
-  "billSeconds": "${billSeconds}",
-  "wasRecorded": "${wasRecorded}",
-  "routePriceTypeName": "${routePriceTypeName}",
-  "lastAction": "${lastAction}",
-  "price": "${price}"
+  "id": "{{ cdrid }}",
+  "direction": "{{ direction }}",
+  "status": "{{ status }}",
+  "calling": "{{ calling }}",
+  "called": "{{ called }}",
+  "callingName": "{{ callingname }}",
+  "calledName": "{{ calledname }}",
+  "accountName": "{{ accountname }}",
+  "accountId": "{{ accountid }}",
+  "dialTime": "{{ dialtime }}",
+  "duration": "{{ duration }}",
+  "billSeconds": "{{ billseconds }}",
+  "wasRecorded": "{{ wasrecorded }}",
+  "lastAction": "{{ lastaction }}",
+  "price": "{{ price }}"
 }
 ```
 
-> Los nombres exactos de variables salen del predictivo del panel. Si difieren (`account.name`, etc.), el receptor acepta alias (`accountName`, `origin`/`destination`, …) y guarda el JSON crudo en `payload`.
+> Sintaxis de Anura: `{{ nombre }}`, en minúsculas; el id es `cdrid`
+> ([variables](https://kb.anura.com.ar/es/articles/2579414-variables-eventos-templetizados)). `${...}` no está documentada: si llega
+> sin reemplazar, ONE no encuentra el teléfono y no guarda la llamada. El tipo de ruta no tiene variable.
+> `dialtime` llega como texto en hora de Lima (`2026-12-18 13:02:52`, visto en producción) y es la hora de la llamada en ONE. Si no se
+> puede leer, ONE usa la hora en que recibe el aviso. `cdrid` es el mismo id que trae la importación: no se duplican.
+
+> **Correo del asesor:** ninguna variable del evento lo trae. ONE lo toma de `GET /GCAPI/rest/tenants/config/accounts/info`
+> (`account.id` → `userPanelUsername`), leída una vez al día, y lo cruza con los asesores de Educación. Sin `accountId` usa el nombre
+> exacto de la cuenta. Si la API falla o el token venció, empareja el nombre («Karol-108») con los asesores de mali-whatsapp.
+
+> **Buzón de voz:** Anura no detecta contestador: el buzón del celular del cliente llega como `ANSWER`, y `lastAction` solo trae
+> valor en entrantes (`IVR`, `QUEUE`, `DIAL`, `VOICEMAIL`). ONE registra como «Buzón de voz» (`left_voicemail`) una saliente
+> `ANSWER` con menos de 5 s cobrados (`billSeconds`): cuenta como toque pero no reinicia los toques como una respuesta.
 
 4. **Cuenta → Eventos → Agregar** trigger: Evento `END`, Dirección `BOTH`, plantilla anterior, Activo sí.  
    Repetir en cada cuenta de asesores (o la cuenta padre que dispare para todas).

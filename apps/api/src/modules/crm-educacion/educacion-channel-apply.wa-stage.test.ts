@@ -242,11 +242,12 @@ describe('Prospectia · enlace de ONE en el primer mensaje', () => {
 
 describe('Anura · llamada de alguien nuevo', () => {
   const { AnuraIngestService } = require('./anura/anura-ingest.service') as typeof import('./anura/anura-ingest.service');
-  async function call(cdr: Record<string, unknown>, advisors: Array<{ id: number; label: string; email: string }>) {
+  async function call(cdr: Record<string, unknown>, advisors: Array<{ id: number; label: string; email: string }>,
+    accounts: Array<{ id: number; name: string; email: string | null }> = []) {
     const inputs: Array<Record<string, unknown>> = [];
     const intake = { ingestCapture: async (input: Record<string, unknown>) => { inputs.push(input); return { opportunity: { id: 'o-nuevo' } }; } };
     const wa = { configured: true, educationAdvisorDirectory: async () => advisors };
-    const service = new AnuraIngestService({} as never, {} as never, wa as never, intake as never);
+    const service = new AnuraIngestService({ accounts: async () => accounts } as never, {} as never, wa as never, intake as never);
     const id = await (service as unknown as { newCallerArrival: (c: unknown, p: string, r: string) => Promise<string | null> })
       .newCallerArrival(cdr, '51916327806', '178683729');
     return { id, inputs };
@@ -267,6 +268,102 @@ describe('Anura · llamada de alguien nuevo', () => {
     assert.equal((await call({ ...atendida, direction: 'OUT' }, [kelly])).id, null);
     assert.equal((await call({ ...atendida, account: { name: 'Cola Espera' } }, [kelly])).id, null);
     assert.equal((await call(atendida, [])).inputs.length, 0);
+  });
+});
+
+describe('Anura · correo del asesor por su cuenta', () => {
+  const { AnuraIngestService, normalizeWebhookPayload } = require('./anura/anura-ingest.service') as typeof import('./anura/anura-ingest.service');
+  const { AnuraClientService } = require('./anura/anura-client.service') as typeof import('./anura/anura-client.service');
+  const advisors = [{ id: 1, label: 'Asesor 1', email: 'asesor1@mali.pe' }, { id: 7, label: 'Kelly Huerta', email: 'khuerta@mali.pe' }];
+  const accounts = [{ id: 31, name: 'Tony-106', email: 'asesor1@mali.pe' }, { id: 40, name: 'Kelly-999', email: 'externo@mali.pe' },
+    { id: 50, name: 'Cola Espera', email: null }];
+  const email = (raw: Record<string, unknown>, list = accounts) => {
+    const wa = { configured: true, educationAdvisorDirectory: async () => advisors };
+    const service = new AnuraIngestService({ accounts: async () => list } as never, {} as never, wa as never);
+    return (service as unknown as { agentEmail: (c: unknown) => Promise<string | null> }).agentEmail(normalizeWebhookPayload({ id: '1', direction: 'OUT', ...raw }));
+  };
+
+  it('manda el ID de la cuenta aunque el nombre no coincida; sin ID, el nombre exacto de la cuenta', async () => {
+    assert.equal(await email({ accountId: '31', accountName: 'Otro nombre' }), 'asesor1@mali.pe');
+    assert.equal(await email({ accountName: 'Tony-106' }), 'asesor1@mali.pe');
+  });
+
+  it('cuenta de alguien que no es asesor de Educación → nadie; sin cuentas de Anura → por nombre', async () => {
+    assert.equal(await email({ accountId: '40', accountName: 'Kelly-999' }), null);
+    assert.equal(await email({ accountId: '50', accountName: 'Cola Espera' }), null);
+    assert.equal(await email({ accountId: '29529', accountName: 'Kelly-104' }, []), 'khuerta@mali.pe');
+  });
+
+  it('lee las cuentas una sola vez y, si Anura falla, no reintenta enseguida', async () => {
+    const prev = [process.env.ANURA_REFRESH_TOKEN, globalThis.fetch] as const;
+    process.env.ANURA_REFRESH_TOKEN = 'x';
+    let calls = 0;
+    const client = (ok: boolean) => {
+      globalThis.fetch = (async (url: string) => {
+        calls += 1;
+        if (!ok) return new Response('no', { status: 503 });
+        return Response.json(String(url).includes('/token') ? { access_token: 'a' }
+          : [{ account: { id: 31, name: 'Tony-106' }, userPanelUsername: 'Asesor1@mali.pe' }, { account: { id: 50, name: 'Cola Espera' } }]);
+      }) as typeof fetch;
+      return new AnuraClientService();
+    };
+    try {
+      const good = client(true);
+      const [first] = await Promise.all([good.accounts(), good.accounts()]);
+      assert.deepEqual(first, [{ id: 31, name: 'Tony-106', email: 'asesor1@mali.pe' }, { id: 50, name: 'Cola Espera', email: null }]);
+      await good.accounts();
+      assert.equal(calls, 2);
+      const bad = client(false);
+      assert.deepEqual([await bad.accounts(), await bad.accounts()], [[], []]);
+      assert.equal(calls, 3);
+    } finally {
+      if (prev[0] === undefined) delete process.env.ANURA_REFRESH_TOKEN; else process.env.ANURA_REFRESH_TOKEN = prev[0];
+      globalThis.fetch = prev[1];
+    }
+  });
+});
+
+describe('Anura · resultado de la llamada', () => {
+  const { mapResult, normalizeWebhookPayload } = require('./anura/anura-ingest.service') as typeof import('./anura/anura-ingest.service');
+
+  it('saliente contestada con menos de 5 s cobrados es buzón; con 5 s o más, o sin dato, contestó', () => {
+    assert.equal(mapResult({ status: 'ANSWER', direction: 'OUT', billSeconds: 1 }), 'left_voicemail');
+    assert.equal(mapResult({ status: 'ANSWER', direction: 'OUT', billSeconds: 5 }), 'reached');
+    assert.equal(mapResult({ status: 'ANSWER', direction: 'OUT' }), 'reached');
+  });
+
+  it('el webhook trae el inicio como texto en hora de Lima; la importación, en milisegundos', () => {
+    const at = (dialTime: unknown) => normalizeWebhookPayload({ id: '1', dialTime }).dialTime;
+    assert.equal(at('2026-12-18 13:02:52'), Date.parse('2026-12-18T18:02:52Z'));
+    assert.equal(at(1795047637319), 1795047637319);
+    for (const invalid of ['', '2026-13-45 99:00:00', '{{ dialtime }}']) assert.equal(at(invalid), undefined);
+  });
+
+  it('entrante corta sigue siendo contestada; no contestadas no cambian', () => {
+    assert.equal(mapResult({ status: 'ANSWER', direction: 'IN', billSeconds: 1 }), 'reached');
+    assert.equal(mapResult({ status: 'NOANSWER', direction: 'OUT', billSeconds: 0 }), 'no_answer');
+    assert.equal(mapResult({ status: 'CANCEL', direction: 'OUT' }), 'attempted');
+  });
+});
+
+describe('Anura · aviso de vencimiento del token de sesión', () => {
+  const { AnuraClientService } = require('./anura/anura-client.service') as typeof import('./anura/anura-client.service');
+  const jwt = (expSec: number) => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ exp: expSec })).toString('base64url')}.x`;
+  const now = new Date('2026-12-18T18:00:00Z');
+  function check(token: string | undefined) {
+    const prev = process.env.ANURA_REFRESH_TOKEN;
+    if (token === undefined) delete process.env.ANURA_REFRESH_TOKEN;
+    else process.env.ANURA_REFRESH_TOKEN = token;
+    try { return new AnuraClientService().tokenHealth(now); }
+    finally { if (prev === undefined) delete process.env.ANURA_REFRESH_TOKEN; else process.env.ANURA_REFRESH_TOKEN = prev; }
+  }
+
+  it('sin aviso con más de 3 días; avisa dentro de 3 días, vencido o truncado', () => {
+    assert.equal(check(jwt(Math.floor(now.getTime() / 1000) + 10 * 86_400)).warning, null);
+    assert.match(check(jwt(Math.floor(now.getTime() / 1000) + 2 * 86_400)).warning ?? '', /vence en 2 días/);
+    assert.match(check(jwt(Math.floor(now.getTime() / 1000) - 60)).warning ?? '', /venció/);
+    assert.match(check('eyJhbGciOiJIUzI1NiJ9').warning ?? '', /incompleto/);
+    assert.equal(check(undefined).warning, null);
   });
 });
 

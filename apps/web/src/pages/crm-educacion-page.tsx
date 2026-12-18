@@ -1935,6 +1935,8 @@ function ActivityPanel() {
   const [busy, setBusy] = useState(false);
   const [anuraEnabled, setAnuraEnabled] = useState(false);
   const [anuraNote, setAnuraNote] = useState('');
+  const [anuraWarning, setAnuraWarning] = useState<string | null>(null);
+  const [anuraExpiresAt, setAnuraExpiresAt] = useState<string | null>(null);
 
   const anuraColumns = useMemo<ColumnDef<AnuraActivityRow>[]>(() => [
     {
@@ -2047,14 +2049,18 @@ function ActivityPanel() {
     }
   }
 
-  useEffect(() => {
+  function refreshAnuraStatus() {
     void api.getAnuraContractSpike()
       .then((data) => {
         setAnuraNote(data.note);
         setAnuraEnabled(Boolean(data.runtime?.enabled));
+        setAnuraWarning(data.runtime?.tokenWarning ?? null);
+        setAnuraExpiresAt(data.runtime?.tokenExpiresAt ?? null);
       })
       .catch(() => setAnuraNote(''));
-  }, []);
+  }
+
+  useEffect(refreshAnuraStatus, []);
 
   useEffect(() => {
     setAnuraExpandedId(null);
@@ -2071,9 +2077,11 @@ function ActivityPanel() {
         return;
       }
       toast.success(`Anura: ${resultImport.created} nuevas · ${resultImport.skipped} omitidas · ${resultImport.unmatched} sin ciclo`);
+      refreshAnuraStatus();
       if (anuraPage === 1) await loadAnuraRecent(1);
       else setAnuraPage(1);
     } catch (error) {
+      refreshAnuraStatus();
       toast.error(error instanceof Error ? error.message : 'No se pudo importar Anura');
     } finally {
       setBusy(false);
@@ -2095,7 +2103,11 @@ function ActivityPanel() {
         {!anuraEnabled && (
           <span className="text-xs text-muted-foreground">Falta ANURA_REFRESH_TOKEN</span>
         )}
+        {anuraExpiresAt && !anuraWarning && (
+          <span className="text-xs text-muted-foreground">Sesión vence {anuraExpiresAt.slice(0, 10)}</span>
+        )}
       </div>
+      {anuraWarning && <AlertBanner variant="error">{anuraWarning}</AlertBanner>}
       {anuraNote && <p className="text-xs text-muted-foreground">{anuraNote}</p>}
       <Input type="search" className="max-w-md" aria-label="Buscar llamada" value={search}
         placeholder="Nombre, DNI, teléfono, correo, alumno, curso o asesor" onChange={event => setSearch(event.target.value)} />

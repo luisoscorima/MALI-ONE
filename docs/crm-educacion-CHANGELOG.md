@@ -2,6 +2,25 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-18] — Llamadas de Anura al buzón de voz (local, sin commit)
+
+- Una saliente que Anura da como contestada con menos de 5 s cobrados queda como «Buzón de voz» (`mapResult`): el buzón del
+  celular contesta y el asesor cuelga. Sigue contando como toque y pasa a Contactado, pero ya no reinicia los toques como si el
+  cliente hubiera respondido. Anura no tiene un dato de buzón para salientes.
+- Llamadas ya guardadas: las corrige la migración `20261218210000_educacion_anura_buzon_backfill`. En los ciclos abiertos el buzón
+  vuelve a contar como toque, junto con los toques que había reiniciado, salvo los anteriores a una respuesta real del cliente.
+  Con chat en Prospectia solo se recuperan los buzones, porque ahí no queda registro de cuándo respondió.
+- La migración no cierra ciclos ni cambia etapas: con 8 toques o más, el siguiente toque inicia la espera de 24 h.
+- Webhook: la llamada se guarda con su hora de inicio (`dialtime`, texto en hora de Lima). Antes quedaba la hora de fin.
+- Correo del asesor: sale de su cuenta en Anura (API, por ID de cuenta) y no del nombre; el nombre queda de respaldo. Reconoce a
+  Tony, Angie y Melisa, que en el CRM son «Asesor 1», «Asesor 2» y «Asesor 3». Solo aplica a llamadas nuevas.
+- Aviso de vencimiento de `ANURA_REFRESH_TOKEN`: banner en Herramientas → Llamadas Anura 3 días antes de expirar, si ya venció,
+  está truncado o el SSO lo rechazó; el rechazo devuelve 400 legible en vez de 500. La importación aplica los CDR en orden
+  cronológico para que una respuesta posterior apague toques previos.
+- En producción (18/12): importación de 270 h para rellenar el hueco del 8 al 17/12.
+- `anura-contract.md`: la plantilla del webhook usaba `${...}`; Anura usa `{{ variable }}`. Con la plantilla vieja Anura mandaba el
+  texto sin reemplazar y ONE respondía `no_phone`: el webhook nunca guardó una llamada.
+
 ## [2026-12-18] — Buscadores más amplios y rápidos, y vistas en vivo (local, sin commit)
 
 - Todas las listas del CRM tienen buscador: cola y tablero, Caja, Conflictos de asesores (nuevo), Llamadas (nuevo), Historial de

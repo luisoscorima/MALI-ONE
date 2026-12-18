@@ -1488,7 +1488,10 @@ export const api = {
   }),
   getAnuraContractSpike: () => request<{
     status: string; expected_fields: string[]; mapping: Record<string, string>; note: string;
-    runtime?: { enabled: boolean; running: boolean; apiBase: string };
+    runtime?: {
+      enabled: boolean; running: boolean; apiBase: string;
+      tokenExpiresAt?: string | null; tokenDaysLeft?: number | null; tokenWarning?: string | null;
+    };
   }>('/api/crm-educacion/activities/anura-contract'),
   listAnuraActivitiesRecent: (opts?: { page?: number; pageSize?: number; q?: string }) => {
     const page = opts?.page ?? 1;

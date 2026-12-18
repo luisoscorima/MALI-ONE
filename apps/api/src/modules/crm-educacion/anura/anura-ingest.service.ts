@@ -20,9 +20,17 @@ function partyPhone(cdr: AnuraCdr): string | null {
   return d.length >= 10 ? d : null;
 }
 
-function mapResult(status: string | undefined): 'reached' | 'no_answer' | 'attempted' | 'other' {
-  const s = String(status ?? '').toUpperCase();
-  if (s === 'ANSWER') return 'reached';
+/**
+ * Anura no distingue el buzón de la operadora: lo da como ANSWER. Saliente contestada con menos de 5 s cobrados =
+ * contestó el buzón y el asesor colgó.
+ */
+export function mapResult(cdr: Pick<AnuraCdr, 'status' | 'direction' | 'billSeconds'>):
+  'reached' | 'left_voicemail' | 'no_answer' | 'attempted' | 'other' {
+  const s = String(cdr.status ?? '').toUpperCase();
+  if (s === 'ANSWER') {
+    const outbound = String(cdr.direction ?? '').toUpperCase() !== 'IN';
+    return outbound && cdr.billSeconds != null && cdr.billSeconds < 5 ? 'left_voicemail' : 'reached';
+  }
   if (s === 'NOANSWER' || s === 'BUSY') return 'no_answer';
   if (s === 'CANCEL' || s === 'CONGESTION') return 'attempted';
   return 'other';
@@ -257,6 +265,17 @@ function pickNum(raw: Record<string, unknown>, ...keys: string[]): number | unde
   return undefined;
 }
 
+/** Inicio de la llamada: la importación lo trae en milisegundos; el webhook, como texto en hora de Lima («2026-12-18 13:02:52»). */
+function pickDialTime(raw: Record<string, unknown>): number | undefined {
+  const keys = ['dialTime', 'dial_time', 'startedAt', 'start', 'timestamp'];
+  const ms = pickNum(raw, ...keys);
+  if (ms != null) return ms;
+  const text = pickStr(raw, ...keys);
+  if (!text || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(text)) return undefined;
+  const at = Date.parse(`${text.replace(' ', 'T')}-05:00`);
+  return Number.isNaN(at) ? undefined : at;
+}
+
 /** Normaliza el JSON del webhook Anura al shape CDR (plantilla flexible). */
 export function normalizeWebhookPayload(raw: Record<string, unknown>): AnuraCdr {
   const nested = raw.cdr && typeof raw.cdr === 'object'
@@ -272,7 +291,7 @@ export function normalizeWebhookPayload(raw: Record<string, unknown>): AnuraCdr 
   let id = pickNum(nested, 'id', 'cdrId', 'cdr_id', 'callId', 'call_id');
   const calling = pickStr(nested, 'calling', 'origin', 'from', 'caller');
   const called = pickStr(nested, 'called', 'destination', 'to', 'callee');
-  const dialTime = pickNum(nested, 'dialTime', 'dial_time', 'startedAt', 'start', 'timestamp');
+  const dialTime = pickDialTime(nested);
   if (id == null) {
     // Sin id de CDR: huella estable para no duplicar el mismo END.
     const stamp = [dialTime ?? Date.now(), calling ?? '', called ?? ''].join('|');
@@ -346,11 +365,17 @@ export class AnuraIngestService {
     @Optional() private readonly intake?: EducacionIntakeService,
   ) {}
 
-  /** Correo del asesor que atendió la llamada (Anura da «Karol-108»; se empareja con los asesores de WA). */
+  /**
+   * Correo del asesor de Educación que atendió la llamada: el de su cuenta en Anura. Si Anura no lo da, se empareja el nombre
+   * («Karol-108») con los asesores de WA.
+   */
   private async agentEmail(cdr: AnuraCdr): Promise<string | null> {
     if (!this.wa.configured) return null;
     try {
-      const advisors = await this.wa.educationAdvisorDirectory();
+      const [advisors, accounts] = await Promise.all([this.wa.educationAdvisorDirectory(), this.anura.accounts()]);
+      const { id, name } = cdr.account ?? {};
+      const email = accounts.find(account => id != null ? account.id === id : account.name === name)?.email;
+      if (email) return advisors.find(advisor => advisor.email?.trim().toLowerCase() === email)?.email ?? null;
       const hit = matchCrmAdvisor(agentHintsFromCdr(cdr), advisors.map(advisor => ({ id: advisor.id, label: advisor.label })));
       return advisors.find(advisor => advisor.id === hit?.id)?.email ?? null;
     } catch {
@@ -359,11 +384,15 @@ export class AnuraIngestService {
   }
 
   status() {
+    const token = this.anura.tokenHealth?.() ?? { expiresAt: null, daysLeft: null, warning: null };
     return {
       enabled: this.anura.enabled,
       webhookConfigured: Boolean(process.env.ANURA_WEBHOOK_SECRET?.trim()),
       running: this.running,
       apiBase: process.env.ANURA_API_BASE ?? 'https://api.anura.com.pe',
+      tokenExpiresAt: token.expiresAt,
+      tokenDaysLeft: token.daysLeft,
+      tokenWarning: token.warning,
     };
   }
 
@@ -412,7 +441,8 @@ export class AnuraIngestService {
       let noPhone = 0;
       const items: Array<{ externalRef: string; waCycleId: number | null; result: string }> = [];
 
-      for (const cdr of sorted.slice(0, cap)) {
+      // Toma los `cap` más recientes y los aplica en orden cronológico para que una respuesta posterior apague toques previos.
+      for (const cdr of sorted.slice(0, cap).reverse()) {
         const outcome = await this.persistCdr(cdr, { ...cdr, _source: 'import' }, { requireMatch: false });
         if (outcome.stored) {
           created += 1;
@@ -482,7 +512,7 @@ export class AnuraIngestService {
     }
     if (!match && requireMatch) return { stored: false, reason: 'unmatched', externalRef };
 
-    const result = mapResult(cdr.status);
+    const result = mapResult(cdr);
     const actorEmail = match?.opportunityId ? await this.agentEmail(cdr) : null;
     // La api y el worker leen las mismas llamadas: actividad y toque se guardan juntos y una sola vez.
     const created = await this.prisma.$transaction(async tx => {
@@ -509,7 +539,8 @@ export class AnuraIngestService {
         if (!inbound || result === 'reached') {
           await recordTouch(tx, {
             opportunityId, channel: 'llamada', platform: 'anura', at: activity.occurredAt,
-            actorEmail, externalRef, notes: result === 'reached' ? 'Llamada contestada' : 'Llamada sin contestar',
+            actorEmail, externalRef,
+            notes: result === 'reached' ? 'Llamada contestada' : result === 'left_voicemail' ? 'Buzón de voz' : 'Llamada sin contestar',
           });
         }
         if (inbound || result === 'reached') await recordReply(tx, opportunityId, activity.occurredAt);
@@ -531,7 +562,7 @@ export class AnuraIngestService {
    * Educación: el número central del museo recibe llamadas de todas las áreas. El ciclo queda con ese asesor.
    */
   private async newCallerArrival(cdr: AnuraCdr, phone: string, externalRef: string): Promise<string | null> {
-    if (!this.intake || String(cdr.direction ?? '').toUpperCase() !== 'IN' || mapResult(cdr.status) !== 'reached') return null;
+    if (!this.intake || String(cdr.direction ?? '').toUpperCase() !== 'IN' || mapResult(cdr) !== 'reached') return null;
     const advisorEmail = await this.agentEmail(cdr);
     if (!advisorEmail) return null;
     const result = await this.intake.ingestCapture({
