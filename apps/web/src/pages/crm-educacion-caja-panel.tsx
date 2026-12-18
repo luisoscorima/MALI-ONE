@@ -83,7 +83,6 @@ function Reconciliation({ reload }: { reload: number }) {
 
 /** Vista Caja: tabs + tabla densa; cada pago se valida en un modal. */
 export function CrmEducacionCajaPanel() {
-  const toast = useToast();
   const [tab, setTab] = useState<CajaTab>('pending');
   const [counts, setCounts] = useState<Record<CajaTab, number>>();
   const [page, setPage] = useState(1);
@@ -124,15 +123,6 @@ export function CrmEducacionCajaPanel() {
 
   const refresh = () => setReload(value => value + 1);
 
-  async function copy(label: string, value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      toast.success(`${label} copiado`);
-    } catch {
-      toast.error('No se pudo copiar');
-    }
-  }
-
   return <section className="space-y-3" aria-labelledby="caja-title">
     <div className="flex flex-wrap items-end justify-between gap-2">
       <div>
@@ -172,7 +162,7 @@ export function CrmEducacionCajaPanel() {
                 <table className="w-full min-w-[720px] text-left text-sm">
                   <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
                     <tr>
-                      <th className="px-2 py-1.5 font-medium">Contacto</th>
+                      <th className="px-2 py-1.5 font-medium">Alumno</th>
                       <th className="px-2 py-1.5 font-medium">Doc.</th>
                       <th className="px-2 py-1.5 font-medium">Curso</th>
                       <th className="px-2 py-1.5 font-medium">Horario / sede</th>
@@ -180,7 +170,7 @@ export function CrmEducacionCajaPanel() {
                       <th className="px-2 py-1.5 font-medium">Código</th>
                       <th className="px-2 py-1.5 font-medium">Estado</th>
                       <th className="px-2 py-1.5 font-medium">Fecha</th>
-                      <th className="px-2 py-1.5 font-medium">Facturación</th>
+                      <th className="px-2 py-1.5 font-medium"><span className="sr-only">Acción</span></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -195,30 +185,25 @@ export function CrmEducacionCajaPanel() {
                           className={`cursor-pointer border-b hover:bg-muted/30 ${open ? 'bg-muted/40' : ''}`}
                           onClick={() => setOpenId(item.report_id)}>
                           <td className="px-2 py-1.5">
-                            <CopyCell label="Nombre" value={fullName(item.person)} onCopy={copy} />
+                            {fullName(item.beneficiary ?? item.person)}
                             {item.person.phone ? <span className="block text-xs text-muted-foreground">{item.person.phone}</span> : null}
                           </td>
-                          <td className="px-2 py-1.5"><CopyCell label="Documento" value={doc} onCopy={copy} /></td>
-                          <td className="px-2 py-1.5"><CopyCell label="Curso" value={course} onCopy={copy} /></td>
-                          <td className="px-2 py-1.5"><CopyCell label="Horario/sede" value={schedule} onCopy={copy} /></td>
-                          <td className="px-2 py-1.5"><CopyCell label="Importe" value={money(item.report_amount, item.currency)} onCopy={copy} /></td>
+                          <td className="px-2 py-1.5">{doc}</td>
+                          <td className="px-2 py-1.5">{course}</td>
+                          <td className="px-2 py-1.5">{schedule}</td>
+                          <td className="px-2 py-1.5">{money(item.report_amount, item.currency)}</td>
                           <td className="px-2 py-1.5">
-                            <CopyCell label="Código" value={code} onCopy={copy} />
+                            {code}
                             {item.reported_method ? <span className="block text-xs text-muted-foreground">{METHOD_LABELS[item.reported_method] ?? item.reported_method}</span> : null}
                           </td>
                           <td className="px-2 py-1.5"><Badge variant="secondary">{statusLabel(item.report_status)}</Badge></td>
                           <td className="px-2 py-1.5 text-xs text-muted-foreground whitespace-nowrap">{when(item.reported_at)}
                             {item.billed_at && <span className="block">Boleteado {when(item.billed_at)}</span>}</td>
                           <td className="px-2 py-1.5">
-                            <span className="flex gap-1">
-                              <Button size="sm" onClick={event => { event.stopPropagation(); setOpenId(item.report_id); }}>
-                                {(item.report_status ?? 'pending') === 'pending' ? 'Validar' : 'Ver'}
-                              </Button>
-                              <Button size="sm" variant="outline" onClick={event => {
-                                event.stopPropagation();
-                                void copy('Datos de facturación', billingText(item));
-                              }}><Copy aria-hidden="true" /> Copiar datos</Button>
-                            </span>
+                            <Button size="sm" variant={(item.report_status ?? 'pending') === 'pending' ? 'default' : 'outline'}
+                              onClick={event => { event.stopPropagation(); setOpenId(item.report_id); }}>
+                              {(item.report_status ?? 'pending') === 'pending' ? 'Validar' : 'Ver'}
+                            </Button>
                           </td>
                         </tr>;
                     })}
@@ -228,7 +213,7 @@ export function CrmEducacionCajaPanel() {
         {(() => {
           const selected = items?.find(item => item.report_id === openId);
           return <Dialog open={Boolean(selected)} onOpenChange={value => { if (!value) setOpenId(null); }}>
-            <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
+            <DialogContent className="max-h-[92vh] overflow-x-hidden overflow-y-auto sm:max-w-4xl">
               <DialogHeader>
                 <DialogTitle>{selected ? `${fullName(selected.beneficiary ?? selected.person)} · ${money(selected.report_amount, selected.currency)}` : 'Pago'}</DialogTitle>
                 <DialogDescription>{selected ? `${statusLabel(selected.report_status)} · reportado ${when(selected.reported_at)}` : ''}</DialogDescription>
@@ -248,16 +233,96 @@ export function CrmEducacionCajaPanel() {
   </section>;
 }
 
-function CopyCell({ label, value, onCopy }: {
-  label: string; value: string; onCopy: (label: string, value: string) => void;
+function useCopy() {
+  const toast = useToast();
+  return async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(`${label} copiado`);
+    } catch {
+      toast.error('No se pudo copiar');
+    }
+  };
+}
+
+/** Un dato para boletear con su botón de copiar al lado. */
+function CopyField({ label, value, wide, onCopy }: {
+  label: string; value?: string | null; wide?: boolean; onCopy: (label: string, value: string) => void;
 }) {
-  if (!value || value === '—') return <span>—</span>;
-  return <button type="button" className="inline-flex max-w-full items-center gap-1 text-left hover:underline"
-    title={`Copiar ${label}`}
-    onClick={event => { event.stopPropagation(); onCopy(label, value); }}>
-    <span className="truncate">{value}</span>
-    <Copy className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-  </button>;
+  return <div className={`flex items-start justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 ${wide ? 'sm:col-span-2' : ''}`}>
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="whitespace-pre-line break-words text-sm font-medium">{value || '—'}</dd>
+    </div>
+    {value && <Button type="button" size="icon-xs" variant="ghost" className="shrink-0" aria-label={`Copiar ${label}`}
+      title={`Copiar ${label}`} onClick={() => onCopy(label, value)}><Copy aria-hidden="true" /></Button>}
+  </div>;
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return <section className="space-y-2">
+    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h4>
+    <dl className="grid gap-2 sm:grid-cols-2">{children}</dl>
+  </section>;
+}
+
+/** Lo que Caja copia al sistema de boletas: alumno, comprobante, lo comprado y el pago; el voucher al costado. */
+function BillingData({ item }: { item: CrmEducationPendingPayment }) {
+  const copy = useCopy();
+  const student = item.beneficiary ?? item.person;
+  const sold = item.item;
+  const factura = item.receipt_type === 'factura';
+  const field = (label: string, value?: string | null, wide?: boolean) =>
+    <CopyField label={label} value={value} wide={wide} onCopy={copy} />;
+  return <div className="grid gap-4 lg:grid-cols-[1fr_15rem]">
+    <div className="space-y-4">
+      <Section title={`Comprobante a emitir: ${factura ? 'Factura' : 'Boleta'}`}>
+        {factura ? <>{field('RUC', item.invoice_ruc)}{field('Razón social', item.invoice_name)}</>
+          : field('Emitir', 'Boleta')}
+        {field('Código de oferta', item.oferta_codigo)}
+        {item.receipt_number && field('Comprobante emitido', item.receipt_number)}
+      </Section>
+      <Section title="Alumno (para la boleta)">
+        {field('Nombres y apellidos', fullName(student), true)}
+        {field('Documento', student.document_id)}
+        {field('Celular', student.phone || item.person.phone)}
+        {field('Correo', student.email || item.person.email, true)}
+      </Section>
+      {item.beneficiary && <Section title="Cliente que paga">
+        {field('Cliente', fullName(item.person))}
+        {field('Celular del cliente', item.person.phone)}
+      </Section>}
+      <Section title="Lo que compró">
+        {field(item.category === 'ep' ? 'Programa o curso' : 'Curso', sold?.label || item.interest_course, true)}
+        {item.category === 'ep' ? <>{field('Versión', sold?.version)}{field('Modalidad', sold?.modality)}</>
+          : <>{field('Horario', sold?.schedule)}{field('Sede', sold?.sede || item.interest_sede)}</>}
+        {item.extra_items?.map((extra, index) => <CopyField key={index} wide label={`Otro curso ${index + 2}`} onCopy={copy}
+          value={[extra.label, extra.schedule, extra.sede, extra.version, extra.modality].filter(Boolean).join(' · ')} />)}
+      </Section>
+      <Section title="Pago">
+        {field('Importe de este pago', money(item.report_amount, item.currency))}
+        {field('Operación', item.reported_txn_code)}
+        {field('Medio', item.reported_method ? METHOD_LABELS[item.reported_method] ?? item.reported_method : null)}
+        {field('Fecha de reporte', when(item.reported_at))}
+        {item.billed_at && field('Fecha de boleteo', when(item.billed_at))}
+      </Section>
+    </div>
+    <aside className="space-y-3 text-sm">
+      <div className="space-y-1">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Voucher del cliente</h4>
+        <Proof key={item.report_id} item={item} />
+        {!item.has_proof && !item.proof_url && <p className="text-muted-foreground">El asesor no adjuntó imagen.</p>}
+      </div>
+      <dl className="grid grid-cols-2 gap-x-2 gap-y-1 rounded-md border p-2">
+        <dt className="text-muted-foreground">Acordado</dt><dd className="text-right">{money(item.amount_agreed, item.currency)}</dd>
+        <dt className="text-muted-foreground">Validado</dt><dd className="text-right">{money(item.amount_applied, item.currency)}</dd>
+        <dt className="font-medium">Saldo</dt><dd className="text-right font-medium">{money(item.balance, item.currency)}</dd>
+      </dl>
+      {item.advisor_email && <p className="break-words text-muted-foreground">Asesor: {item.advisor_email}</p>}
+      <Button type="button" size="sm" variant="outline" className="w-full"
+        onClick={() => void copy('Todos los datos', billingText(item))}><Copy aria-hidden="true" /> Copiar todo</Button>
+    </aside>
+  </div>;
 }
 
 function ReadOnlyDetail({ item, onDone }: { item: CrmEducationPendingPayment; onDone: () => void }) {
@@ -276,14 +341,10 @@ function ReadOnlyDetail({ item, onDone }: { item: CrmEducationPendingPayment; on
       setBusy(false);
     }
   }
-  return <div className="space-y-1 text-sm">
-    <p>Participante: {fullName(item.beneficiary ?? item.person)}
-      {(item.beneficiary ?? item.person).document_id ? ` · ${(item.beneficiary ?? item.person).document_id}` : ''}
-      {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''}</p>
-    {item.receipt_number && <p>Comprobante emitido <strong>{item.receipt_number}</strong></p>}
-    {item.observed_note && <p className="text-muted-foreground">Observación: {item.observed_note}</p>}
-    <Proof key={item.report_id} item={item} />
-    <p className="text-muted-foreground">Acordado {money(item.amount_agreed, item.currency)} · Validado {money(item.amount_applied, item.currency)} · Saldo {money(item.balance, item.currency)}</p>
+  return <div className="space-y-4 text-sm">
+    {item.observed_note && <AlertBanner variant="info">Observación de Caja: {item.observed_note}</AlertBanner>}
+    {item.caja_note && <AlertBanner variant="info">Anotaciones del asesor: {item.caja_note}</AlertBanner>}
+    <BillingData item={item} />
     {item.application_id && (reversing ? <form className="flex flex-wrap items-end gap-2 pt-2"
       onSubmit={event => { event.preventDefault(); void reverse(); }}>
       <Label className="grid min-w-64 flex-1 gap-1">Motivo de la anulación
@@ -390,44 +451,18 @@ function PendingDetail({ item, options, onDone }: {
 
 
 
-  return <div className="space-y-3">
-    <div className="flex flex-wrap items-start justify-between gap-2 text-sm">
-      <div>
-        <p className="font-medium">Participante: {fullName(item.beneficiary ?? item.person)}
-          {(item.beneficiary ?? item.person).document_id ? ` · Doc. ${(item.beneficiary ?? item.person).document_id}` : ''}
-        </p>
-        <p className="text-muted-foreground">
-          {[item.interest_course, item.interest_sede].filter(Boolean).join(' · ') || 'Interés sin definir'}
-          {item.advisor_email ? ` · Asesor ${item.advisor_email}` : ''}
-        </p>
-        <Proof key={item.report_id} item={item} />
-      </div>
-      {item.closed && <Badge variant="secondary">Cuota de venta ya ganada</Badge>}
-    </div>
-
-    <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-      <div><dt className="text-xs text-muted-foreground">Este reporte</dt><dd>{money(item.report_amount, item.currency)}</dd></div>
-      <div><dt className="text-xs text-muted-foreground">Acordado venta</dt><dd>{money(item.amount_agreed, item.currency)}</dd></div>
-      <div><dt className="text-xs text-muted-foreground">Validado</dt><dd>{money(item.amount_applied, item.currency)}</dd></div>
-      <div><dt className="text-xs text-muted-foreground">Saldo</dt><dd>{money(item.balance, item.currency)}</dd></div>
-    </dl>
-
-    <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-      <div><dt className="text-xs text-muted-foreground">Emitir</dt>
-        <dd className="font-medium">{item.receipt_type === 'factura' ? 'Factura' : 'Boleta'}</dd></div>
-      {item.receipt_type === 'factura' && <div className="col-span-2"><dt className="text-xs text-muted-foreground">RUC y razón social</dt>
-        <dd>{item.invoice_ruc} · {item.invoice_name}</dd></div>}
-      {item.oferta_codigo && <div><dt className="text-xs text-muted-foreground">Código de oferta</dt><dd>{item.oferta_codigo}</dd></div>}
-    </dl>
-    {item.caja_note && <AlertBanner variant="info">Anotaciones del asesor: {item.caja_note}</AlertBanner>}
-
+  return <div className="space-y-4">
     {missing.length > 0 && <AlertBanner variant="error">
-      Faltan datos del participante: {missing.join(', ')}. Obsérvalo para que el asesor los complete.
+      Faltan datos del alumno: {missing.join(', ')}. Obsérvalo para que el asesor los complete.
     </AlertBanner>}
+    {item.caja_note && <AlertBanner variant="info">Anotaciones del asesor: {item.caja_note}</AlertBanner>}
+    {item.closed && <Badge variant="secondary">Cuota de venta ya ganada</Badge>}
+    <BillingData item={item} />
 
+    <h3 className="border-t pt-4 font-semibold">Validar el pago</h3>
     <fieldset className="space-y-2">
       <legend className="text-sm font-medium">
-        Operación {item.reported_txn_code ? `reportada: ${item.reported_txn_code}` : 'sin código'}
+        1. Operación en Tesorería {item.reported_txn_code ? `reportada: ${item.reported_txn_code}` : 'sin código'}
         {item.reported_method ? ` · ${METHOD_LABELS[item.reported_method] ?? item.reported_method}` : ''}
       </legend>
       {item.family_share && <p className="text-sm font-medium">Pago familiar · Aplicar {money(item.family_share.amount, item.currency)} de {money(item.family_share.total, item.currency)} a este ciclo.</p>}
@@ -461,17 +496,13 @@ function PendingDetail({ item, options, onDone }: {
       </p>}
     </fieldset>
 
-    <SoldFields {...{ ep, options, sold, setSold, busy }} />
+    <SoldFields {...{ ep, options, sold, setSold, busy }} legend="2. Confirma lo vendido (queda en la venta)" />
     {Boolean(item.extra_items?.length) && <div className="space-y-1 text-sm">
-      <p className="font-medium">Otros cursos de este pago ({item.extra_items!.length})</p>
-      <ul className="list-disc pl-5 text-muted-foreground">
-        {item.extra_items!.map((extra, index) => <li key={index}>
-          {[extra.label, extra.schedule, extra.sede, extra.version, extra.modality].filter(Boolean).join(' · ')}
-        </li>)}
-      </ul>
-      <p className="text-xs text-muted-foreground">Se confirman con el curso de arriba. Si algo no cuadra, observa el pago.</p>
+      <p className="text-muted-foreground">Los otros {item.extra_items!.length} cursos de este pago se confirman junto con este. Si algo no cuadra, observa el pago.</p>
     </div>}
 
+    {/* Barra fija: el cajero siempre tiene a mano el comprobante y las dos decisiones. */}
+    <div className="sticky -bottom-6 -mx-6 border-t bg-background px-6 py-3">
     {observing ? <div className="flex flex-wrap items-end gap-2">
       <Label className="grid min-w-64 flex-1 gap-1">Observación para el asesor
         <Input value={note} onChange={event => setNote(event.target.value)} autoFocus />
@@ -491,21 +522,25 @@ function PendingDetail({ item, options, onDone }: {
       <Label className="grid gap-1">N° de comprobante
         <Input value={receipt} onChange={event => setReceipt(event.target.value)} placeholder="B001-123 o F001-45" maxLength={40} required />
       </Label>
-      <Button type="button" disabled={busy || !canValidate} onClick={validate}>Validar</Button>
-      <Button type="button" variant="outline" disabled={busy} onClick={() => setObserving(true)}>Observar</Button>
+      <div className="ml-auto flex gap-2">
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setObserving(true)}>Observar</Button>
+        <Button type="button" disabled={busy || !canValidate} onClick={validate}>Validar y boletear</Button>
+      </div>
     </div>}
+    </div>
   </div>;
 }
 
 
 export type Sold = ReturnType<typeof initialItem>;
-export function SoldFields({ ep, options, sold, setSold, busy }: {
+export function SoldFields({ ep, options, sold, setSold, busy, legend = 'Lo vendido' }: {
   ep: boolean; options: CrmEducationSaleOptions; sold: Sold; setSold: React.Dispatch<React.SetStateAction<Sold>>; busy: boolean;
+  legend?: string;
 }) {
   const setSoldField = (key: keyof typeof sold) => (value: string) => setSold(current => ({ ...current, [key]: value }));
   return (
     <fieldset className="space-y-2">
-      <legend className="text-sm font-medium">Lo vendido</legend>
+      <legend className="text-sm font-medium">{legend}</legend>
       <div className="flex flex-wrap items-end gap-2">
         {ep ? <>
           <Choice label="Programa" options={options.programas.map(row => [`programa:${row.id}`, row.nombre])}

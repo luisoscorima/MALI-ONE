@@ -102,6 +102,11 @@ En orden. Cada bloque se puede publicar solo.
     pasa a «Por resolver» y muestra persona, importe, operación y asesor en vez de ids, con «Abrir ficha» (abre la
     bandeja del equipo sin cambiar la vista guardada de Caja). La fecha de boleteo la pone el sistema al validar: se ve
     como «Boleteado …» y va en «Copiar datos»; la fecha de pago sin Treasury parte de la del reporte.
+  - Ajustes de «Reportar pago»: «+ Nuevo alumno» pide los mismos datos que el cliente (Caja boletea con los del
+    alumno); en «Qué compra» los períodos son casillas y se pueden marcar varios; al corregir un pago observado el
+    carrito vuelve con los horarios reportados (mismo curso y horario de SIGE, si siguen con vacantes). En mali-whatsapp
+    el asesor asignado al ciclo ya ve «Reportar pago» (estado, imágenes del chat) y el panel de ONE sin el permiso de
+    leads (ver `LEADS-CHANGELOG.md` de mali-whatsapp).
 - Confirmaciones de marketing (pauta detenida en noviembre, formularios de Meta, enlaces de TikTok). Ver
   [negocio §10](./crm-educacion/negocio.md#10-decisiones-pendientes).
 
