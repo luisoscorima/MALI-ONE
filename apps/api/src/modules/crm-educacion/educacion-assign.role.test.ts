@@ -136,6 +136,7 @@ describe('assignByWaCycleId · puente chat WA', () => {
   it('sin oportunidad en ONE → NotFound', async () => {
     const prisma = {
       educacionOpportunity: { findFirst: async () => null, findUnique: async () => null },
+      educacionCapture: { findFirst: async () => null },
       $transaction: async () => null,
     };
     const service = new EducacionCycleService(

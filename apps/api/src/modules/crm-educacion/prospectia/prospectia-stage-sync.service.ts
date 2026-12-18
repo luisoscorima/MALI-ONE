@@ -82,7 +82,10 @@ export class ProspectiaStageSyncService {
         }
         await this.prospectia.setCommercialStage(conversationId, contactId, stage);
         // El asesor viaja con la etapa; si no existe en Prospectia se deja el que tenga allá.
-        if (cycle.advisorEmail && !cycle.closedAt) await this.prospectia.assignConversation(conversationId, cycle.advisorEmail);
+        if (cycle.advisorEmail && !cycle.closedAt
+          && await this.prospectia.assignConversation(conversationId, cycle.advisorEmail) === 'asesor_no_existe_en_prospectia') {
+          this.logger.warn(`${cycle.advisorEmail} no tiene cuenta en Prospectia: la conversación ${conversationId} conserva su asignado`);
+        }
         // Un cambio comercial más reciente conserva su propia revisión para la siguiente ejecución.
         await tx.educacionProspectiaStageSync.deleteMany({ where: current });
       } catch (error) {

@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useLiveRefresh } from '@/lib/crm-educacion-live';
 import { useSearchParams } from 'react-router-dom';
 import {
   DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
@@ -402,38 +403,6 @@ function CommercialStageLegend() {
   </Dialog>;
 }
 
-/**
- * Avisos en vivo de la API (cambios desde ONE, mali-whatsapp, Prospectia o Anura).
- * Devuelve un contador que sube como máximo una vez por segundo; con la pestaña oculta espera a que vuelva.
- */
-function useLiveRefresh() {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const source = new EventSource('/api/crm-educacion/events', { withCredentials: true });
-    let timer: number | undefined;
-    let pending = false;
-    const fire = () => {
-      timer = undefined;
-      if (document.hidden) pending = true;
-      else setTick(value => value + 1);
-    };
-    source.onmessage = () => { timer ??= window.setTimeout(fire, 1000); };
-    const onVisible = () => {
-      if (!document.hidden && pending) {
-        pending = false;
-        setTick(value => value + 1);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      source.close();
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, []);
-  return tick;
-}
-
 type Filters = { category: string; stage: string; course: string; sede: string; from: string; to: string; campaign: string };
 const noFilters: Filters = { category: 'all', stage: 'all', course: '', sede: '', from: '', to: '', campaign: '' };
 const sortOptions: [string, string][] = [
@@ -653,7 +622,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
         <div className="flex flex-wrap gap-2">
           <div className="relative min-w-56 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input type="search" aria-label="Buscar cliente" className="pl-8" placeholder="Persona, participante, curso o sede" value={query}
+            <Input type="search" aria-label="Buscar cliente" className="pl-8" placeholder="Nombre, DNI, teléfono, correo, alumno o curso" value={query}
               onChange={event => { setQuery(event.target.value); resetList(); }} />
           </div>
           <Select value={sort} onValueChange={value => { setSort(value); resetList(); }}>

@@ -899,6 +899,8 @@ model EducacionPerson {
   /// Ciclos donde esta persona es el beneficiario (alumno)
   opportunitiesAsBeneficiary EducacionOpportunity[]       @relation("OpportunityBeneficiary")
   ambiguousMatches           EducacionPersonMatchReview[]
+  /// Para los buscadores: lo calcula Postgres (minúsculas, sin tildes). No se escribe.
+  searchText String? @default(dbgenerated())
 
   @@index([phone])
   @@index([email])
@@ -1033,6 +1035,8 @@ model EducacionOpportunity {
   cameWithInbound          Boolean                       @default(false)
   /// Puente opcional a ciclo mali-whatsapp (binding de canal, no segundo ciclo)
   waCycleId                Int?
+  /// Programa del ciclo en mali-whatsapp (ca, ep, norte, centro, sur). Norte, Centro y Sur: solo asesores con esa sede.
+  waProgram                String?
   waContactId              Int?
   requiresReview           Boolean                       @default(false)
   lastInteractionAt        DateTime?
@@ -1107,6 +1111,8 @@ model EducacionOpportunity {
   @@index([deadlineStartedAt])
   @@index([stageSlug, assignedAt])
   @@index([closeReason])
+  /// Para los buscadores: lo calcula Postgres (minúsculas, sin tildes). No se escribe.
+  searchText String? @default(dbgenerated())
 }
 
 model EducacionWaStageSync {
@@ -1357,6 +1363,8 @@ model EducacionSale {
   allocations         EducacionPaymentAllocation[]
   /// Reportes acumulados (varios pendientes a la vez); Caja valida uno a uno.
   paymentReports      EducacionPaymentReport[]
+  /// Para los buscadores: lo calcula Postgres (minúsculas, sin tildes). No se escribe.
+  searchText String? @default(dbgenerated())
 
   @@unique([waCycleId])
   @@unique([opportunityId])
@@ -1429,6 +1437,8 @@ model EducacionSaleItem {
   sede       String?
   amount     Decimal       @db.Decimal(12, 2)
   quantity   Int           @default(1)
+  /// Para los buscadores: lo calcula Postgres (minúsculas, sin tildes). No se escribe.
+  searchText String? @default(dbgenerated())
 
   @@index([saleId])
 }

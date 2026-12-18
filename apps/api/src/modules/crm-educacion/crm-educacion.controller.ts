@@ -858,12 +858,14 @@ export class CrmEducacionController {
     @Query('page') pageRaw?: string,
     @Query('pageSize') pageSizeRaw?: string,
     @Query('limit') limitRaw?: string,
+    @Query('q') q?: string,
   ) {
     const page = pageRaw ? Number(pageRaw) : 1;
     const pageSize = pageSizeRaw ? Number(pageSizeRaw) : (limitRaw ? Number(limitRaw) : 25);
     return this.anuraIngest.listRecent({
       page: Number.isFinite(page) ? page : 1,
       pageSize: Number.isFinite(pageSize) ? pageSize : 25,
+      q: typeof q === 'string' ? q : undefined,
     });
   }
 

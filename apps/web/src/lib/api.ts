@@ -500,6 +500,8 @@ export type CrmEducationPaymentIssue = {
   person: string | null; document_id: string | null; amount: number | null; date: string;
   /** true: el asesor lo confirma o descarta (Caja lo ve en Observados). false: fallo de datos para sistemas. */
   with_advisor: boolean;
+  /** Datos del contacto, el alumno y el curso, para el buscador. */
+  search?: string;
 };
 
 export type CrmEducationPendingPayment = {
@@ -1408,6 +1410,8 @@ export const api = {
       reason: string; eligible: string[]; automatic: boolean;
       affected: Array<{ id: string; cycle: number | null; owner: string | null; stage: string }>;
       version: string; last_activity: string;
+      /** Datos del contacto, el alumno y el curso, para el buscador. */
+      search: string;
     }>>('/api/crm-educacion/owner-review'),
   resolveCrmEducationOwnerReview: (id: string, body: {
     advisor_email: string; version: string; reason: string;
@@ -1486,12 +1490,13 @@ export const api = {
     status: string; expected_fields: string[]; mapping: Record<string, string>; note: string;
     runtime?: { enabled: boolean; running: boolean; apiBase: string };
   }>('/api/crm-educacion/activities/anura-contract'),
-  listAnuraActivitiesRecent: (opts?: { page?: number; pageSize?: number }) => {
+  listAnuraActivitiesRecent: (opts?: { page?: number; pageSize?: number; q?: string }) => {
     const page = opts?.page ?? 1;
     const pageSize = opts?.pageSize ?? 25;
     const qs = new URLSearchParams({
       page: String(page),
       pageSize: String(pageSize),
+      ...(opts?.q ? { q: opts.q } : {}),
     });
     return request<{
       items: Array<{

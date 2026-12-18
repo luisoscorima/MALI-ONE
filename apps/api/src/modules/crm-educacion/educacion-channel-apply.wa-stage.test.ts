@@ -269,3 +269,34 @@ describe('Anura · llamada de alguien nuevo', () => {
     assert.equal((await call(atendida, [])).inputs.length, 0);
   });
 });
+
+describe('Llegada unida a un ciclo cerrado por la migración', () => {
+  async function reopen(payload: Record<string, unknown>, occurredAt: Date) {
+    const updates: Array<Record<string, unknown>> = [];
+    const prisma = { educacionOpportunity: {
+      findUnique: async () => ({
+        closedAt: new Date('2026-12-17T19:45:23.103Z'), category: 'ca', activities: [{ externalSystem: 'migracion_inactividad' }],
+      }),
+      update: async ({ data }: { data: Record<string, unknown> }) => { updates.push(data); return null; },
+    } };
+    const service = new EducacionChannelApplyService(prisma as never, {} as never, {} as never);
+    const stage = await (service as unknown as {
+      reopenAfterMigration: (id: string, p: Record<string, unknown>, at: Date) => Promise<string | null>;
+    }).reopenAfterMigration('opp-1', payload, occurredAt);
+    return { stage, updates };
+  }
+
+  it('un mensaje en vivo con hora anterior al cierre (llegó junto al aviso histórico) reabre', async () => {
+    const at = new Date('2026-12-17T19:45:21Z');
+    const { stage, updates } = await reopen({ stage_slug: 'por_contactar', wa_last_interaction_at: at.toISOString() }, at);
+    assert.equal(stage, 'por_contactar');
+    assert.equal(updates[0].closedAt, null);
+  });
+
+  it('el reintento del aviso histórico no reabre', async () => {
+    const july = new Date('2026-07-31T17:27:55Z');
+    const { stage, updates } = await reopen({ stage_slug: 'por_contactar', wa_last_interaction_at: july.toISOString() }, july);
+    assert.equal(stage, null);
+    assert.equal(updates.length, 0);
+  });
+});

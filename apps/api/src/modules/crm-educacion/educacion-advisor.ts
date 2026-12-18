@@ -27,9 +27,9 @@ export async function programOwner(tx: Prisma.TransactionClient, personId: strin
 }
 
 export async function initialAdvisor(tx: Prisma.TransactionClient, personId: string, category: string,
-  directory: AdvisorDirectory, actor?: string | null) {
+  directory: AdvisorDirectory, actor?: string | null, waProgram?: string | null) {
   await lockProgram(tx, personId, category);
-  const eligible = advisorsForCategory(directory, category);
+  const eligible = advisorsForCategory(directory, category, [waProgram]);
   if (!eligible.length) return null;
   const owner = await programOwner(tx, personId, category, eligible);
   const fallback = actor?.trim().toLowerCase();
@@ -62,17 +62,32 @@ export async function assignGroup(tx: Prisma.TransactionClient, rows: Array<{ id
   })) });
 }
 
+/** Programas de mali-whatsapp que son sedes: el asesor necesita esa sede, no basta con CA. */
+export const WA_SEDE_PROGRAMS = ['norte', 'centro', 'sur'];
+
 /**
  * Asesores comerciales a los que mali-whatsapp acepta el ciclo (su userWorksArea): acceso a todos los programas de
- * Educación, o el programa de la categoría (CA, EP); para general, cualquier programa.
+ * Educación, o el programa de la categoría (CA, EP); para general, cualquier programa. `waPrograms`: programa en
+ * mali-whatsapp de cada ciclo que se asigna junto (null si no tiene). Un ciclo de sede (Norte, Centro, Sur) exige esa
+ * sede, como mali-whatsapp; los demás, la regla de la categoría.
  */
 export function advisorsForCategory(
   directory: Array<{ email?: string; role?: string; all_programs?: boolean; programs?: string[] }>, category: string,
+  waPrograms: Array<string | null | undefined> = [],
 ): string[] {
   const byProgram = category !== 'general';
+  const sedes = [...new Set(waPrograms.filter((p): p is string => !!p && WA_SEDE_PROGRAMS.includes(p)))];
+  const needsCategory = !waPrograms.length || waPrograms.some(p => !p || !WA_SEDE_PROGRAMS.includes(p));
   return [...new Set(directory.flatMap(advisor => advisor.role === 'asesor_comercial' && advisor.email
-    && (advisor.all_programs || (byProgram ? advisor.programs?.includes(category) : advisor.programs?.length))
+    && (advisor.all_programs || ((!needsCategory || (byProgram ? advisor.programs?.includes(category) : advisor.programs?.length))
+      && sedes.every(sede => advisor.programs?.includes(sede))))
     ? [advisor.email.toLowerCase()] : []))].sort();
+}
+
+/** Con conversación en Prospectia, solo quien tiene cuenta allá: sin ella no puede contestar. Sin lista, no filtra. */
+export function withProspectiaAccount(emails: string[], rows: Array<{ prospectiaConversationId?: number | null }>,
+  agents?: Set<string> | null): string[] {
+  return agents && rows.some(row => row.prospectiaConversationId) ? emails.filter(email => agents.has(email)) : emails;
 }
 
 /** Igual que el reparto de mali-whatsapp: el de menos ciclos abiertos; empate, el primero por correo. */

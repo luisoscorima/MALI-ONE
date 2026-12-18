@@ -13,11 +13,14 @@ import { EducacionShiftService, toReassignWhere } from './educacion-shift.servic
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import { MAX_TOUCHES, recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { missingReportData } from './educacion-sale-data';
+import { cycleSearch, personSearch, searchWords } from './educacion-search';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import type { Captacion } from './educacion-captacion';
-import { assignGroup, advisorsForCategory, pickLeastLoaded, lockProgram, programOwner } from './educacion-advisor';
+import { assignGroup, advisorsForCategory, pickLeastLoaded, lockProgram, programOwner, withProspectiaAccount } from './educacion-advisor';
+import { opportunityIdForWaCycle } from './educacion-wa-cycle';
 import {
   EDUCACION_LEGACY_STAGE_MAP,
+  EDUCACION_OPEN_STAGES,
   INACTIVITY_DAYS,
   INACTIVITY_DEFAULT_DAYS,
   limaDayKey,
@@ -204,13 +207,21 @@ export class EducacionCycleService {
     } else if (!directory || !advisorsForCategory(directory, opp.category).includes(toEmail)) {
       throw new BadRequestException('El asesor no está habilitado para este programa');
     }
+    const agents = input.relaxEligibility ? null : await this.prospectia?.agentEmails();
     const { ids, updated } = await this.prisma.$transaction(async tx => {
       await lockProgram(tx, opp.personId, opp.category);
       const rows = await tx.educacionOpportunity.findMany({
         where: { personId: opp.personId, category: opp.category, closedAt: null },
-        select: { id: true, advisorEmail: true },
+        select: { id: true, advisorEmail: true, waProgram: true, prospectiaConversationId: true },
       });
       if (!rows.some(row => row.id === opp.id)) throw new BadRequestException('El ciclo ya no está abierto en este programa');
+      // Se asignan juntos: el asesor necesita la sede de mali-whatsapp de cada ciclo (Norte, Centro, Sur).
+      if (!input.relaxEligibility && !advisorsForCategory(directory!, opp.category, rows.map(row => row.waProgram)).includes(toEmail)) {
+        throw new BadRequestException('El asesor no tiene en mali-whatsapp la sede de este ciclo');
+      }
+      if (!withProspectiaAccount([toEmail], rows, agents).length) {
+        throw new BadRequestException('El asesor no tiene cuenta en Prospectia y el ciclo tiene conversación allá');
+      }
       await assignGroup(tx, rows, toEmail, input.actorEmail, input.reason?.trim() || 'Asignación manual desde cola');
       return {
         ids: rows.map(row => row.id),
@@ -241,18 +252,29 @@ export class EducacionCycleService {
     /** Claim del asesor: solo si el ciclo en ONE aún no tiene titular. */
     claimOnly?: boolean;
   }) {
-    const opp = await this.prisma.educacionOpportunity.findFirst({
-      where: { waCycleId: input.waCycleId },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, closedAt: true, advisorEmail: true },
+    const id = await opportunityIdForWaCycle(this.prisma, input.waCycleId);
+    const opp = id && await this.prisma.educacionOpportunity.findUnique({
+      where: { id },
+      select: {
+        id: true, closedAt: true, advisorEmail: true,
+        activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { externalSystem: true } },
+      },
     });
     if (!opp) throw new NotFoundException('Ciclo no encontrado en ONE');
-    if (opp.closedAt) throw new BadRequestException('El ciclo está cerrado');
-    if (input.claimOnly && opp.advisorEmail?.trim()) {
+    let opportunityId = opp.id;
+    if (opp.closedAt) {
+      // El cierre de la migración quedó solo en ONE (el chat sigue abierto): el coordinador lo retoma al asignar.
+      if (input.claimOnly || opp.activities[0]?.externalSystem !== 'migracion_inactividad') {
+        throw new BadRequestException(input.claimOnly
+          ? 'El ciclo está cerrado en ONE: pide al coordinador que lo asigne'
+          : 'El ciclo está cerrado en ONE y no se reabre al asignar');
+      }
+      opportunityId = await this.reopenMigrationClosed(opp.id, input.waCycleId, input.actorEmail);
+    } else if (input.claimOnly && opp.advisorEmail?.trim()) {
       throw new ForbiddenException('El ciclo ya tiene asesor en ONE');
     }
     return this.assignFromQueue({
-      opportunityId: opp.id,
+      opportunityId,
       advisorEmail: input.advisorEmail,
       actorEmail: input.actorEmail,
       isCoordinator: true,
@@ -261,6 +283,37 @@ export class EducacionCycleService {
         || (input.claimOnly
           ? 'Claim desde chat mali-whatsapp'
           : 'Asignación desde chat mali-whatsapp'),
+    });
+  }
+
+  /**
+   * Reabre un ciclo cerrado por la migración para asignarlo. Si la persona ya tiene otro abierto en el programa,
+   * se asigna ese y el cerrado queda igual.
+   */
+  private async reopenMigrationClosed(id: string, waCycleId: number, actorEmail: string) {
+    const waStage = normalizeEducacionStage((await this.waQueue?.read())?.rows.find(row => row.id === waCycleId)?.stage_slug ?? '');
+    // La etapa abierta del chat evita bajarla en mali-whatsapp al sincronizar.
+    const stageSlug = (EDUCACION_OPEN_STAGES as readonly string[]).includes(waStage) ? waStage : 'por_contactar';
+    return this.prisma.$transaction(async tx => {
+      const opp = await tx.educacionOpportunity.findUniqueOrThrow({ where: { id }, select: { personId: true, category: true } });
+      await lockProgram(tx, opp.personId, opp.category);
+      const open = await tx.educacionOpportunity.findFirst({
+        where: { personId: opp.personId, category: opp.category, closedAt: null },
+        orderBy: { createdAt: 'desc' }, select: { id: true },
+      });
+      if (open) return open.id;
+      const now = new Date();
+      await tx.educacionOpportunity.update({
+        where: { id },
+        data: {
+          stageSlug, closedAt: null, closeReason: null,
+          stageChangeActor: actorEmail, stageChangeSource: 'mali_one',
+          stageChangeNote: 'Reabierto por el coordinador al asignar desde el chat (lo había cerrado la migración)',
+          // Cuenta desde hoy: si no, el cierre por inactividad lo volvería a cerrar en la siguiente vuelta.
+          lastInteractionAt: now, inactivitySide: 'team', nextActionType: 'primer_contacto', nextActionAt: now,
+        },
+      });
+      return id;
     });
   }
 
@@ -292,15 +345,17 @@ export class EducacionCycleService {
     let conflicts = 0;
     // Disponibilidad por día Lima: ausencias (available=false) fuera del reparto.
     const dayKey = limaDayKey();
+    const agents = await this.prospectia?.agentEmails();
     for (const { personId, category } of pending) {
-      const eligible = advisorsForCategory(directory, category);
-      const available = this.shifts ? await this.shifts.filterAvailable(eligible, dayKey) : eligible;
+      let available: string[] = [];
       const assigned = await this.prisma.$transaction(async tx => {
         await lockProgram(tx, personId, category);
         const rows = await tx.educacionOpportunity.findMany({
-          where: { ...where, personId, category }, select: { id: true, advisorEmail: true },
+          where: { ...where, personId, category }, select: { id: true, advisorEmail: true, waProgram: true, prospectiaConversationId: true },
         });
         if (!rows.length) return null;
+        const eligible = withProspectiaAccount(advisorsForCategory(directory, category, rows.map(row => row.waProgram)), rows, agents);
+        available = this.shifts ? await this.shifts.filterAvailable(eligible, dayKey) : eligible;
         const owner = await programOwner(tx, personId, category, eligible);
         if (owner.hasOwner && !owner.email) { conflicts++; return null; }
         // El titular con ciclos abiertos conserva a la persona aunque hoy falte; uno anterior, solo si está disponible.
@@ -574,8 +629,10 @@ export class EducacionCycleService {
   /** Detalle de ciclo para ficha del asesor. */
   /** Resumen de solo lectura para el panel junto al chat de mali-whatsapp (fase 5). null si el ciclo no está en ONE. */
   async summaryForWaCycle(waCycleId: number) {
-    const row = await this.prisma.educacionOpportunity.findFirst({
-      where: { waCycleId }, orderBy: { createdAt: 'desc' },
+    const id = await opportunityIdForWaCycle(this.prisma, waCycleId);
+    if (!id) return null;
+    const row = await this.prisma.educacionOpportunity.findUnique({
+      where: { id },
       select: {
         id: true, stageSlug: true, closedAt: true, closeReason: true, advisorEmail: true, paymentReviewPending: true,
         nextActionOwnerEmail: true, nextActionType: true, nextActionAt: true, interestCourse: true, interestSede: true, category: true,
@@ -621,11 +678,9 @@ export class EducacionCycleService {
     // Enlaces viejos a un ciclo de mali-whatsapp («wa-cycle-<id>»): abren su ciclo en ONE.
     const waCycleId = /^wa-cycle-(\d+)$/.exec(opportunityId)?.[1];
     if (waCycleId) {
-      const linked = await this.prisma.educacionOpportunity.findFirst({
-        where: { waCycleId: Number(waCycleId) }, orderBy: { createdAt: 'desc' }, select: { id: true },
-      });
+      const linked = await opportunityIdForWaCycle(this.prisma, Number(waCycleId));
       if (!linked) throw new NotFoundException('Ciclo no encontrado');
-      opportunityId = linked.id;
+      opportunityId = linked;
     }
     const row = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },
@@ -1033,28 +1088,26 @@ export class EducacionCycleService {
     if (activitySystem) clauses.push({ OR: [
       { activities: { some: { externalSystem: activitySystem } } }, { waCycleId: { in: [...waCyclesWithActivity!] } },
     ] });
-    const search = params.query?.trim().slice(0, 120);
+    const words = searchWords(params.query);
     const matchingWa = new Set<number>();
-    if (search) {
-      const matchesName = search.split(/\s+/).map(word => ({
-        OR: [{ name: { contains: word, mode: 'insensitive' as const } }, { lastName: { contains: word, mode: 'insensitive' as const } }],
-      }));
+    if (words.length) {
+      const matchesPerson = personSearch(words);
+      const visible = portfolio ? scope : {};
+      // Otra ficha con el mismo contacto de WhatsApp.
+      // shortcut: solo con hasta 200 contactos que coincidan; una búsqueda más amplia ya los trae por nombre.
       const families = await this.prisma.educacionOpportunity.findMany({
-        where: { ...(portfolio ? scope : {}), AND: [{ OR: [{ person: { AND: matchesName } }, { beneficiary: { AND: matchesName } }] }] },
-        select: { personId: true, waContactId: true, person: { select: { waContactId: true } } },
-        distinct: ['personId', 'waContactId'],
+        where: { ...visible, AND: [{ OR: [{ person: matchesPerson }, { beneficiary: matchesPerson }] }] },
+        select: { waContactId: true, person: { select: { waContactId: true } } }, take: 200,
       });
       for (const item of families) {
         const id = item.waContactId ?? item.person.waContactId;
         if (id) matchingWa.add(id);
       }
       clauses.push({ OR: [
-        { personId: { in: families.map(item => item.personId) } },
+        // Todos los ciclos del contacto, aunque quien coincida sea el alumno de otro de sus ciclos.
+        { person: { opportunitiesAsContact: { some: { ...visible, beneficiary: matchesPerson } } } },
         { waContactId: { in: [...matchingWa] } }, { person: { waContactId: { in: [...matchingWa] } } },
-        { person: { AND: matchesName } },
-        { beneficiary: { AND: matchesName } },
-        { interestCourse: { contains: search, mode: 'insensitive' } },
-        { interestSede: { contains: search, mode: 'insensitive' } },
+        cycleSearch(words),
       ] });
     }
     const where = { AND: clauses };

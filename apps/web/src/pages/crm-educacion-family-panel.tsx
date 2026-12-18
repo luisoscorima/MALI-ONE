@@ -109,7 +109,7 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLa
     </li>;
   const joinForm = <div className="space-y-2">
     <form className="flex flex-wrap items-end gap-2" onSubmit={event => { event.preventDefault(); void search(); }}>
-      <Label className="grid min-w-64 flex-1 gap-1">Unir a alguien (teléfono, DNI o nombre)
+      <Label className="grid min-w-64 flex-1 gap-1">Unir a alguien (teléfono, DNI, correo o nombre)
         <Input value={query} onChange={event => setQuery(event.target.value)} placeholder="+51 987 654 321, 45678912 o Ana Pérez" />
       </Label>
       <Button type="submit" variant="outline" disabled={query.trim().length < 3}>Buscar</Button>

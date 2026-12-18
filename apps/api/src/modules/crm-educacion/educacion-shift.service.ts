@@ -5,7 +5,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { isBackgroundProcess } from '../../core/process-role';
 import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
-import { advisorsForCategory, pickLeastLoaded } from './educacion-advisor';
+import { advisorsForCategory, pickLeastLoaded, withProspectiaAccount } from './educacion-advisor';
 import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
@@ -164,7 +164,7 @@ export class EducacionShiftService {
       where: { id: opportunityId },
       select: {
         id: true, advisorEmail: true, nextActionOwnerEmail: true, nextActionType: true,
-        category: true, waCycleId: true, closedAt: true,
+        category: true, waCycleId: true, waProgram: true, prospectiaConversationId: true, closedAt: true,
       },
     });
     if (!opp || opp.closedAt) {
@@ -194,7 +194,8 @@ export class EducacionShiftService {
       return { opportunity_id: opp.id, advisor_email: titular, covered_by: currentCover, action: 'skipped' };
     }
     const directory = await this.waQueue.advisorDirectory();
-    const eligible = await this.filterAvailable(advisorsForCategory(directory, opp.category), dayKey);
+    const eligible = await this.filterAvailable(withProspectiaAccount(advisorsForCategory(directory, opp.category, [opp.waProgram]),
+      [opp], await this.prospectia?.agentEmails()), dayKey);
     const candidates = eligible.filter((e) => e !== titular);
     if (!candidates.length) {
       return { opportunity_id: opp.id, advisor_email: titular, covered_by: currentCover, action: 'skipped' };

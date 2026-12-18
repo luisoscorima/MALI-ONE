@@ -400,7 +400,8 @@ export class ProspectiaIngestService {
         } });
         return { id: open.id, result: 'updated' as const };
       }
-      const advisorEmail = await initialAdvisor(tx, personId, enrichment.category, directory);
+      // Sin titular en ONE, hereda a quien ya tiene la conversación en Prospectia (si está habilitado).
+      const advisorEmail = await initialAdvisor(tx, personId, enrichment.category, directory, enrichment.advisorEmail);
       const now = new Date();
       const created = await tx.educacionOpportunity.create({
         data: {

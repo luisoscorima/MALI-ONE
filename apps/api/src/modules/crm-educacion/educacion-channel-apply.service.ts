@@ -274,6 +274,7 @@ export class EducacionChannelApplyService {
       phone: str(payload.phone) ?? undefined, email: str(payload.email) ?? undefined,
       documentId: str(payload.document_id) ?? undefined, waUserId: str(payload.wa_user_id) ?? undefined,
       waUsername: str(payload.wa_username) ?? undefined, waContactId, waCycleId,
+      waProgram: str(payload.category) ?? undefined,
       interestCourse: sourceLabel.toLowerCase() === 'redireccionamiento' ? undefined : str(arrival.course) ?? undefined,
       interestSede: str(arrival.sede) ?? undefined,
       sourceLabel, payload: arrival,
@@ -294,8 +295,8 @@ export class EducacionChannelApplyService {
     if (!waCycleId) return result;
     const current = await this.prisma.educacionOpportunity.findUnique({ where: { id: opportunityId }, select: { waCycleId: true, category: true } });
     if (current?.waCycleId !== waCycleId) {
-      // Se unió a un ciclo de ONE ya enlazado a otro ciclo de mali-whatsapp: se conserva el primero y se revisa.
-      await this.prisma.educacionOpportunity.update({ where: { id: opportunityId }, data: { requiresReview: true } });
+      // Otro chat de la misma persona y programa: se combina en el ciclo de ONE, que conserva el primer waCycleId.
+      // No es un posible duplicado: el chat nuevo se encuentra por su captura (opportunityIdForWaCycle).
       return { ...result, wa_cycle_conflict: { kept: current?.waCycleId ?? null, incoming: waCycleId } };
     }
     const adopted = await this.applyWaCycleStage({
@@ -347,9 +348,12 @@ export class EducacionChannelApplyService {
     const opp = await this.prisma.educacionOpportunity.findUnique({
       where: { id: opportunityId },
       // El trigger de historial pasa el origen del cambio de etapa a EducacionCrmActivity.
-      select: { closedAt: true, activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { externalSystem: true } } },
+      select: { closedAt: true, category: true, activities: { where: { channel: 'stage' }, orderBy: { occurredAt: 'desc' }, take: 1, select: { externalSystem: true } } },
     });
-    if (!opp?.closedAt || opp.activities[0]?.externalSystem !== 'migracion_inactividad' || occurredAt <= opp.closedAt) return null;
+    if (!opp?.closedAt || opp.activities[0]?.externalSystem !== 'migracion_inactividad') return null;
+    // Un mensaje en vivo llega a veces junto con el aviso histórico que cerró el ciclo, con hora anterior al cierre.
+    const live = occurredAt > opp.closedAt || !historicalClose(payload, occurredAt, opp.closedAt, opp.category);
+    if (!live) return null;
     const waStage = normalizeEducacionStage(str(payload.stage_slug) ?? '');
     // La etapa abierta de mali-whatsapp evita un eco distinto al sincronizar.
     const stageSlug = (EDUCACION_OPEN_STAGES as readonly string[]).includes(waStage) ? waStage : 'por_contactar';

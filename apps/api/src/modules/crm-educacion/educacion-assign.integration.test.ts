@@ -116,3 +116,48 @@ test('toques de titular y cobertura, restitución sin mensaje y publicación a W
   assert.equal((await cycles.summaryForWaCycle(waCycleId))?.cover_email, null);
   assert.equal(await db.educacionOwnershipChange.count({ where: { opportunityId: id, source: 'cover_absence' } }), 2);
 });
+
+test('asignar desde el chat: llegada unida a otro ciclo y ciclo cerrado por la migración', async context => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  const phone = String(randomInt(900000000, 999999999));
+  const first = Number(phone), joined = first + 1;
+  const ana = 'ana@example.test', pedro = 'pedro@example.test';
+  const waQueue = {
+    advisorDirectory: async () => [ana, pedro].map(email => ({ email, role: 'asesor_comercial', programs: ['ca'] })),
+    read: async () => ({ status: 'ok', rows: [{ id: joined, stage_slug: 'contactado' }] }),
+  };
+  const intake = new EducacionIntakeService(db as never, undefined, waQueue as never);
+  const { opportunity_id: id } = await new EducacionLeadEntryService(db as never, intake)
+    .add({ phone, category: 'ca', channel: 'llamada' }, ana);
+  const { personId } = await db.educacionOpportunity.update({ where: { id }, data: { waCycleId: first } });
+  context.after(async () => {
+    await db.educacionCapture.deleteMany({ where: { personId } });
+    await db.educacionPerson.delete({ where: { id: personId } });
+    await db.$disconnect();
+  });
+  // Segunda línea, mismo programa: ONE unió la llegada y guardó solo el primer ciclo de mali-whatsapp.
+  await db.educacionCapture.create({ data: {
+    sourceChannel: 'wa_mirror', externalId: `educacion:inbound:${joined}`, personId, opportunityId: id,
+    payload: { wa_cycle_id: joined },
+  } });
+  const cycles = new EducacionCycleService(db as never, waQueue as never);
+  const coord = { advisorEmail: pedro, actorEmail: 'coord@example.test' };
+  assert.equal((await cycles.summaryForWaCycle(joined))?.opportunity_id, id);
+  await cycles.assignByWaCycleId({ ...coord, waCycleId: joined });
+  assert.equal((await db.educacionOpportunity.findUniqueOrThrow({ where: { id } })).advisorEmail, pedro);
+
+  const close = (stageChangeSource: string) => db.educacionOpportunity.update({ where: { id }, data: {
+    stageSlug: 'inactividad', closeReason: 'inactividad', closedAt: new Date(), stageChangeActor: 'test', stageChangeSource,
+  } });
+  await close('migracion_inactividad');
+  await assert.rejects(cycles.assignByWaCycleId({ ...coord, advisorEmail: ana, waCycleId: joined, claimOnly: true }), /coordinador/);
+  await cycles.assignByWaCycleId({ ...coord, advisorEmail: ana, waCycleId: joined });
+  const reopened = await db.educacionOpportunity.findUniqueOrThrow({ where: { id } });
+  assert.deepEqual([reopened.closedAt, reopened.stageSlug, reopened.advisorEmail], [null, 'contactado', ana]);
+
+  await close('mali_one');
+  await assert.rejects(cycles.assignByWaCycleId({ ...coord, waCycleId: joined }), /no se reabre/);
+});

@@ -15,6 +15,7 @@ import {
 } from '../educacion-stages';
 import { MIN_PARTICIPANT_AGE_YEARS } from '@mali-one/shared';
 import { documentProblem, personPlace } from '../educacion-sale-data';
+import { cycleSearch, searchWords } from '../educacion-search';
 import { matchPersonBySignals, resolvePersonBySignals } from '../educacion-person-identity';
 import { EducacionCaptacionService } from '../educacion-captacion.service';
 
@@ -111,7 +112,7 @@ export class EducacionOpportunityService {
   }) {
     const page = Math.max(1, Number(params.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(params.limit) || 25));
-    const where = this.buildWhere(params);
+    const where = { ...this.buildWhere(params), ...cycleSearch(searchWords(params.q)) };
     const [total, rows] = await Promise.all([
       this.prisma.educacionOpportunity.count({ where }),
       this.prisma.educacionOpportunity.findMany({
@@ -489,7 +490,6 @@ export class EducacionOpportunityService {
   private buildWhere(params: {
     categoria?: string;
     channel?: string;
-    q?: string;
     view?: string;
   }): Prisma.EducacionOpportunityWhereInput {
     const where: Prisma.EducacionOpportunityWhereInput = {};
@@ -510,17 +510,6 @@ export class EducacionOpportunityService {
     } else if (view === 'unassigned') {
       where.closedAt = null;
       where.OR = [{ advisorEmail: null }, { advisorEmail: '' }];
-    }
-    const q = String(params.q ?? '').trim();
-    if (q) {
-      where.person = {
-        OR: [
-          { phone: { contains: q.replace(/\D/g, '') || q } },
-          { email: { contains: q, mode: 'insensitive' } },
-          { name: { contains: q, mode: 'insensitive' } },
-          { lastName: { contains: q, mode: 'insensitive' } },
-        ],
-      };
     }
     return where;
   }

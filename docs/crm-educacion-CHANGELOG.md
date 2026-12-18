@@ -2,6 +2,58 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-18] — Buscadores más amplios y rápidos, y vistas en vivo (local, sin commit)
+
+- Todas las listas del CRM tienen buscador: cola y tablero, Caja, Conflictos de asesores (nuevo), Llamadas (nuevo), Historial de
+  captaciones (nuevo), Pagos con fallos de datos (nuevo), Equipo y «Unir a alguien».
+- Buscan por nombre, DNI, teléfono (también el adicional, con o sin +51 y con espacios), correo, alumno, curso, sede, curso vendido
+  y operación. No importan tildes, mayúsculas ni el orden, y se pueden mezclar: «rosa cerámica».
+- Columna calculada `searchText` en Persona, Ciclo, Venta e Ítem (migración `20261218200000_educacion_search_text`). Postgres la
+  mantiene sola. Con 24.736 ciclos la cola bajó de 0,7–1,3 s a 0,2–0,5 s; «maria» pasó de 460 a 633 resultados.
+- Historial de captaciones necesita la versión de mali-whatsapp con `search_text`: publicar juntos.
+- Caja y Conflictos de asesores se actualizan solos, como la cola, sin cerrar lo abierto (`crm-educacion-live.ts`).
+
+## [2026-12-18] — Cursos de Arte y Extensión Profesional dejan de salir como «Posible duplicado» (local, sin commit)
+
+- Un redireccionamiento ya no une un chat de CA a un ciclo de EP (ni al revés): solo se une sin categoría a un ciclo
+  «general» (`ingestCapture`). Antes la persona quedaba con un solo ciclo mezclado y marcado para revisión.
+- Otro chat de mali-whatsapp del mismo programa se combina en el ciclo abierto sin marcar «Requiere revisión»
+  (`applyWaArrival`); el chat se encuentra por su captura.
+- En producción (18/12): se quitó la marca a 75 ciclos que solo la tenían por un segundo chat (55 con Prospectia, reencolados
+  para sincronizar). Quedan 84 marcados: los del Excel de Codex y los de personas que comparten teléfono o correo con otra.
+  Dos chats de CA abiertos que estaban dentro de ciclos de EP (13813 y 18074) tienen ya su ciclo de CA.
+  Respaldo: `~/backups/dup-fix-20261218162546-dry0.log`.
+
+## [2026-12-18] — Ciclos con conversación en Prospectia solo para asesores con cuenta allá (local, sin commit)
+
+- Reparto, cola y cobertura no dan un ciclo con conversación de Prospectia a quien no tiene cuenta en Prospectia
+  (`withProspectiaAccount`, `agentEmails`). Antes se asignaba igual y Prospectia conservaba otro asignado o ninguno.
+- Un ciclo nuevo desde Prospectia sin titular en ONE hereda a quien tiene la conversación allá (`initialAdvisor`).
+- La sincronización avisa en el log cuando el asesor no tiene cuenta en Prospectia.
+- En producción (18/12): Gilbert ya no trabaja. Sus 506 ciclos abiertos y 21 de los Asesores 1–3 con Prospectia pasaron a
+  asesoras habilitadas (Dhayanis 253, Marita 247, el resto por continuidad con Prospectia o en CA). Gilbert, no disponible
+  hasta el 17/03/2027; quitarlo también de mali-whatsapp.
+
+## [2026-12-18] — Ciclos de sede solo para asesores con esa sede (local, sin commit)
+
+- Nuevo `EducacionOpportunity.waProgram` (migración `20261218190000_educacion_wa_program`), copiado del programa de la llegada de
+  mali-whatsapp. Un ciclo de Norte, Centro o Sur solo se asigna a quien tiene esa sede en mali-whatsapp: reparto, cola,
+  cobertura por ausencia, asesor inicial y bandeja de titulares. Antes ONE los daba a cualquier asesor y mali-whatsapp rechazaba
+  la asignación (`asesor_sin_acceso_al_programa`).
+- Script `prisma/scripts/crm-educacion-wa-program-backfill.js` para completar `waProgram` tras publicar.
+- En producción (18/12): 106 ciclos de sede pasaron a Asesor 1 (Norte, 52), Asesor 2 (Centro, 37) y Asesor 3 (Sur, 17).
+  Quedan con coordinadores los que ellos tomaron. Siguen 18 rechazos de CA/EP cruzados, por revisar.
+
+## [2026-12-18] — Asignar desde el chat: ciclos unidos y cierres de la migración (local, sin commit)
+
+- Asignar, el resumen junto al chat, la ficha (`wa-cycle-<id>`) y los datos de pago encuentran el ciclo de ONE aunque la
+  llegada de esa línea se haya unido a otro ciclo de la persona: se busca por `payload.wa_cycle_id` de la captura. Antes daba
+  «Ciclo no encontrado en ONE».
+- Asignar desde el chat un ciclo cerrado por la migración lo reabre en la etapa del chat y lo asigna. Con otro ciclo abierto
+  en el programa, asigna ese. «Tomar lead» y los demás cierres siguen rechazados, con un mensaje claro.
+- Un mensaje en vivo que llega junto con el aviso histórico (hora anterior al cierre de la migración) ya reabre el ciclo.
+- Script `prisma/scripts/crm-educacion-reabrir-migracion-2026-12-18.sql` para los 3 ciclos que ya quedaron así.
+
 ## [2026-12-18] — «Para reasignar» muestra la fecha de asignación (local, sin commit)
 
 - En esa vista (lista y tablero) cada ciclo muestra «Asignado <fecha>» en vez del último contacto, que se mueve cuando el cliente escribe y hacía parecer recientes ciclos asignados hace 3 días o más. La cola devuelve `assigned_at`.

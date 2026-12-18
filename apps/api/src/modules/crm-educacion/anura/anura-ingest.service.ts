@@ -1,9 +1,11 @@
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
 import { WhatsappCrmClientService } from '../../crm/whatsapp-crm-client.service';
 import { recordReply, recordTouch } from '../educacion-touch';
 import { AnuraClientService, type AnuraCdr } from './anura-client.service';
-import { findPersonIdsByPhone } from '../educacion-person-phone';
+import { findPersonIdsByPhone, phoneKey } from '../educacion-person-phone';
+import { cycleSearch, searchWords } from '../educacion-search';
 import { EducacionIntakeService } from '../educacion-intake.service';
 
 function digits(raw: string | null | undefined): string {
@@ -540,10 +542,33 @@ export class AnuraIngestService {
     return result.opportunity?.id ?? null;
   }
 
-  async listRecent(opts?: { page?: number; pageSize?: number; limit?: number }) {
+  /** Llamadas donde coincide el ciclo, la persona, o el número o asesor de la propia llamada (en las notas). */
+  private async searchWhere(q?: string): Promise<Prisma.EducacionCrmActivityWhereInput> {
+    const words = searchWords(q);
+    if (!words.length) return {};
+    const cycles = await this.prisma.educacionOpportunity.findMany({
+      where: cycleSearch(words),
+      select: { waCycleId: true, waContactId: true, person: { select: { phone: true, waContactId: true } } },
+      orderBy: { updatedAt: 'desc' },
+      // shortcut: con más de 2000 ciclos coincidentes, las llamadas sin ciclo en ONE de los más antiguos no salen; afinar la búsqueda.
+      take: 2000,
+    });
+    const ids = (values: Array<number | null>) => [...new Set(values.filter((id): id is number => id != null))];
+    // Llamadas sin ciclo: se reconocen por el número guardado en las notas. Solo con pocas coincidencias.
+    const phones = [...new Set(cycles.map(row => phoneKey(row.person.phone)).filter((key): key is string => Boolean(key)))];
+    return { OR: [
+      { opportunity: cycleSearch(words) },
+      { waCycleId: { in: ids(cycles.map(row => row.waCycleId)) } },
+      { waContactId: { in: ids(cycles.flatMap(row => [row.waContactId, row.person.waContactId])) } },
+      { AND: words.map(word => ({ notes: { contains: word, mode: 'insensitive' as const } })) },
+      ...phones.slice(0, 100).map(phone => ({ notes: { contains: phone } })),
+    ] };
+  }
+
+  async listRecent(opts?: { page?: number; pageSize?: number; limit?: number; q?: string }) {
     const pageSize = Math.min(100, Math.max(1, opts?.pageSize ?? opts?.limit ?? 25));
     const page = Math.max(1, opts?.page ?? 1);
-    const where = { externalSystem: 'anura' as const };
+    const where = { externalSystem: 'anura' as const, ...await this.searchWhere(opts?.q) };
     const [total, rows] = await Promise.all([
       this.prisma.educacionCrmActivity.count({ where }),
       this.prisma.educacionCrmActivity.findMany({

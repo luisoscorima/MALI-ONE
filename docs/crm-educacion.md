@@ -64,6 +64,24 @@ En orden. Cada bloque se puede publicar solo.
   la conciliación antigua ya no escribe asesores (`reconcile/wa-advisors` solo planifica y exige la bandeja).
 - **Pendiente de autorización:** aplicar el lote en el entorno acordado (`dry_run: false`). No se tocó producción.
 
+### 2c. Asignar desde el chat: «Ciclo no encontrado» y «El ciclo está cerrado» (local, sin commit ni prod, 18/12)
+
+- Producción el 18/12: de 17.063 ciclos abiertos en mali-whatsapp, 12.334 están cerrados en ONE, todos por la migración
+  (Inactividad), y 18 no tienen ciclo propio en ONE (17 se unieron a otro ciclo de la persona; el 18869 nunca llegó).
+- **Hecho en local:** ONE encuentra el ciclo unido por la captura de la llegada (`opportunityIdForWaCycle`); asignar desde el
+  chat un cierre de la migración lo reabre; un mensaje en vivo que llega junto al aviso histórico reabre el ciclo.
+- **Pendiente:** publicar; luego correr `apps/api/prisma/scripts/crm-educacion-reabrir-migracion-2026-12-18.sql` (ensayo y
+  después `-v aplicar=1`) para los 3 que ya tuvieron actividad después del cierre, entre ellos Valeria. El ciclo WA 18869
+  (pago reportado, sin programa) se revisa a mano.
+
+### 2d. Buscadores y vistas en vivo (local, sin commit ni prod, 18/12)
+
+- **Hecho en local:** todas las listas del CRM buscan por nombre, DNI, teléfono, correo, alumno, curso y sede, sin tildes; Caja y
+  Conflictos de asesores se actualizan solos.
+- **Pendiente:** publicar ONE y mali-whatsapp juntos, cada uno con su migración de búsqueda (`educacion_search_text` y
+  `contact_search_text`). Reescriben las tablas de personas, ciclos, ventas y contactos: aplicarlas fuera de horario.
+- En Llamadas, si la página trae números sin persona en ONE, sus nombres se piden a mali-whatsapp y puede tardar 1–2 s.
+
 ### 3. Postventa: matrícula
 
 - Decidir quién registra la matrícula y qué la habilita (pago, datos, sin observaciones).

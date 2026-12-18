@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertBanner } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
+import { matchesSearch } from '@/lib/crm-educacion-search';
 import { api, type CrmEducationMember } from '@/lib/api';
 import {
   Button, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -59,8 +60,9 @@ export function CrmEducacionAvailabilityPanel({ canManage }: { canManage: boolea
 
   if (error) return <AlertBanner variant="error">{error}</AlertBanner>;
   if (!data) return <p className="text-sm text-muted-foreground">Cargando equipo…</p>;
-  const text = query.trim().toLowerCase();
-  const rows = data.members.filter(row => (!text || `${row.name} ${row.email}`.toLowerCase().includes(text))
+  const rows = data.members.filter(row => matchesSearch([row.name, row.email, ROLES[row.role ?? ''] ?? 'Sin rol',
+    ...[row.area, ...row.extra_areas].map(area => AREAS[area] ?? area), ...row.categories.map(id => CATEGORIES[id] ?? id),
+    ...row.include_lines], query)
     && (role === 'all' || (row.role ?? 'none') === role));
   const advisors = data.members.filter(row => row.role === 'asesor_comercial');
 
@@ -75,7 +77,7 @@ export function CrmEducacionAvailabilityPanel({ canManage }: { canManage: boolea
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Input className="w-56" value={query} placeholder="Nombre o correo" aria-label="Buscar persona"
+          <Input type="search" className="w-72" value={query} placeholder="Nombre, correo, categoría o línea" aria-label="Buscar persona"
             onChange={event => setQuery(event.target.value)} />
           <Select value={role} onValueChange={setRole}>
             <SelectTrigger className="w-40" aria-label="Filtrar por rol"><SelectValue /></SelectTrigger>

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLiveRefresh } from '@/lib/crm-educacion-live';
+import { matchesSearch } from '@/lib/crm-educacion-search';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import { api, ApiRequestError } from '@/lib/api';
@@ -59,6 +61,7 @@ export function CrmEducacionOwnerReviewPanel() {
   const [error, setError] = useState('');
   const [motive, setMotive] = useState('all');
   const [age, setAge] = useState('0');
+  const [query, setQuery] = useState('');
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [deciding, setDeciding] = useState<Item[]>([]);
   const [action, setAction] = useState<Action>('one');
@@ -68,25 +71,42 @@ export function CrmEducacionOwnerReviewPanel() {
   const [failures, setFailures] = useState<string[]>([]);
   const stop = useRef(false);
   const [reload, setReload] = useState(0);
+  // La lista consulta mali-whatsapp: como máximo cada 30 s.
+  const live = useLiveRefresh(30_000);
+  const lastLive = useRef(live);
+  const inDecision = deciding.length > 0 || progress !== null;
 
   useEffect(() => {
+    const quiet = live !== lastLive.current;
+    lastLive.current = live;
+    // Aviso en vivo con una decisión en curso: se espera a que termine.
+    if (quiet && inDecision) return;
     let alive = true;
-    setError('');
-    setItems(undefined);
-    setChecked(new Set());
+    if (!quiet) {
+      setError('');
+      setItems(undefined);
+      setChecked(new Set());
+    }
     void api.listCrmEducationOwnerReview()
-      .then(rows => { if (alive) setItems(rows); })
-      .catch(err => {
+      .then(rows => {
         if (!alive) return;
+        setItems(rows);
+        // Se conserva la selección de lo que sigue en la lista.
+        if (quiet) setChecked(current => new Set(rows.map(row => row.id).filter(id => current.has(id))));
+      })
+      .catch(err => {
+        if (!alive || quiet) return;
         setError(err instanceof ApiRequestError ? err.message : 'No se pudo cargar la lista');
       });
     return () => { alive = false; };
-  }, [reload]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- inDecision solo frena el aviso en vivo
+  }, [reload, live]);
 
   const aged = useMemo(() => {
     const limit = Date.now() - Number(age) * 86_400_000;
-    return (items ?? []).filter(item => age === '0' || Date.parse(item.last_activity) <= limit);
-  }, [items, age]);
+    return (items ?? []).filter(item => (age === '0' || Date.parse(item.last_activity) <= limit)
+      && matchesSearch([item.name, `#${item.cycle}`, item.search, item.one, item.other], query));
+  }, [items, age, query]);
   const motives = tally(aged.map(item => item.reason));
   const visible = motive === 'all' ? aged : aged.filter(item => item.reason === motive);
   const chosen = visible.filter(item => checked.has(item.id));
@@ -146,6 +166,9 @@ export function CrmEducacionOwnerReviewPanel() {
     </div>
 
     {items && <div className="flex flex-wrap items-center gap-2">
+      <Input type="search" className="w-full sm:w-80" aria-label="Buscar conflicto" value={query}
+        placeholder="Nombre, DNI, teléfono, correo, curso o asesor"
+        onChange={event => { setQuery(event.target.value); setMotive('all'); }} />
       {[['all', aged.length] as [string, number], ...motives].map(([id, count]) => (
         <Button key={id} type="button" size="sm" variant={motive === id ? 'default' : 'outline'} aria-pressed={motive === id}
           onClick={() => setMotive(id)}>{id === 'all' ? 'Todos' : id} ({count})</Button>

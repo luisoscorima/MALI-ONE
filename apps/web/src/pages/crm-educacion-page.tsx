@@ -16,6 +16,7 @@ import {
   type EducationLead, type EducationManagementCatalog, type CrmEducationPaymentIssue, type EducationPaymentLink,
   type EducationSlaReport,
 } from '@/lib/api';
+import { matchesSearch } from '@/lib/crm-educacion-search';
 import { ANURA_DISPOSITION_LABELS, label } from '@/lib/crm-educacion-labels';
 import {
   Badge, Button, DataTable, Dialog, DialogContent, DialogDescription, DialogFooter,
@@ -245,6 +246,7 @@ function CrmEducacionWorkspace({ access, canManageTeam }: { access: Exclude<CrmE
   const [coordinator, setCoordinator] = useState(false);
   const [dataIssues, setDataIssues] = useState<CrmEducationPaymentIssue[]>([]);
   const [dataIssuesOpen, setDataIssuesOpen] = useState(false);
+  const [dataIssuesQ, setDataIssuesQ] = useState('');
   useEffect(() => {
     if (coordinator) void api.listCrmEducationPaymentDataIssues().then(setDataIssues).catch(() => undefined);
   }, [coordinator]);
@@ -1058,7 +1060,10 @@ function CrmEducacionWorkspace({ access, canManageTeam }: { access: Exclude<CrmE
           <DialogTitle>Pagos con fallos de datos</DialogTitle>
           <DialogDescription>No se corrigen desde el CRM. Envía esta lista a sistemas.</DialogDescription>
         </DialogHeader>
-        <ul className="divide-y text-sm">{dataIssues.map(issue => <li key={issue.sale_id || issue.opportunity_id} className="py-2">
+        <Input type="search" aria-label="Buscar pago con fallos" value={dataIssuesQ}
+          placeholder="Nombre, DNI, teléfono, correo, curso u operación" onChange={event => setDataIssuesQ(event.target.value)} />
+        <ul className="divide-y text-sm">{dataIssues.filter(issue => matchesSearch([issue.reason, issue.person, issue.document_id,
+          issue.code, issue.advisor, issue.sale_id, issue.opportunity_id, issue.search], dataIssuesQ)).map(issue => <li key={issue.sale_id || issue.opportunity_id} className="py-2">
           <p className="font-medium">{issue.reason}</p>
           <p className="break-words text-muted-foreground">{[issue.person || 'Sin nombre', issue.amount != null && `S/ ${issue.amount.toFixed(2)}`,
             issue.code && `Operación ${issue.code}`, issue.advisor || 'Sin asesor', `Ref. ${issue.sale_id || issue.opportunity_id}`].filter(Boolean).join(' · ')}</p>
@@ -1112,7 +1117,7 @@ function CrmEducacionWorkspace({ access, canManageTeam }: { access: Exclude<CrmE
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
             <Label>Buscar</Label>
-            <Input value={contactQ} placeholder="Nombre, @usuario, BSUID, teléfono…" className="w-64"
+            <Input value={contactQ} placeholder="Nombre, DNI, teléfono, correo, @usuario…" className="w-64"
               onChange={(event) => { setContactQ(event.target.value); setContactPage(1); }} />
           </div>
           <div className="space-y-1">
@@ -1234,7 +1239,7 @@ function CrmEducacionWorkspace({ access, canManageTeam }: { access: Exclude<CrmE
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
             <Label>Buscar</Label>
-            <Input value={opportunityQ} placeholder="Contacto, @usuario, teléfono, fuente…" className="w-72"
+            <Input value={opportunityQ} placeholder="Nombre, DNI, teléfono, correo, @usuario, fuente…" className="w-72"
               onChange={(event) => { setOpportunityQ(event.target.value); setCyclePage(1); setReviewEntryPage(1); }} />
           </div>
           <div className="space-y-1">
@@ -1395,14 +1400,21 @@ function HistorialLeadsPanel({ categoria }: { categoria: EducationCategoryScope 
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
+  const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    if (q === search.trim()) return;
+    const timer = window.setTimeout(() => { setQ(search.trim()); setPage(1); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search, q]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     void Promise.all([
-      api.listCrmEducationLeads({ categoria, view: 'recent', page, limit: PAGE_SIZE }),
+      api.listCrmEducationLeads({ categoria, q, view: 'recent', page, limit: PAGE_SIZE }),
       api.listCrmEducationOpportunities({
-        categoria, channel: 'prospectia', view: 'all', page: 1, limit: PAGE_SIZE,
+        categoria, q, channel: 'prospectia', view: 'all', page: 1, limit: PAGE_SIZE,
       }).catch(() => ({ items: [], total: 0, page: 1, limit: PAGE_SIZE, pages: 1 })),
     ])
       .then(([wa, one]) => {
@@ -1448,13 +1460,17 @@ function HistorialLeadsPanel({ categoria }: { categoria: EducationCategoryScope 
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [categoria, page, toast]);
+  }, [categoria, page, q, toast]);
 
-  if (loading) return <TableShellSkeleton rows={8} cols={6} density="compact" />;
+  const searchBox = <Input type="search" className="max-w-md" aria-label="Buscar captación" value={search}
+    placeholder="Nombre, DNI, teléfono, correo, curso o fuente" onChange={event => setSearch(event.target.value)} />;
+  if (loading) return <div className="space-y-3">{searchBox}<TableShellSkeleton rows={8} cols={6} density="compact" /></div>;
   if (!items.length) {
-    return <EmptyState title="Sin captaciones" description="No hay entradas recientes." />;
+    return <div className="space-y-3">{searchBox}<EmptyState title="Sin captaciones"
+      description={q ? 'Nadie coincide con la búsqueda.' : 'No hay entradas recientes.'} /></div>;
   }
   return <div className="space-y-3">
+    {searchBox}
     <DataTable
       columns={[
         { id: 'when', header: 'Fecha', cell: ({ row }) => formatDate(row.original.first_seen_at) },
@@ -1908,6 +1924,14 @@ function ActivityPanel() {
   const [anuraTotal, setAnuraTotal] = useState(0);
   const [anuraExpandedId, setAnuraExpandedId] = useState<string | null>(null);
   const anuraPageSize = 25;
+  const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
+  const anuraRequestId = useRef(0);
+  useEffect(() => {
+    if (q === search.trim()) return;
+    const timer = window.setTimeout(() => { setQ(search.trim()); setAnuraPage(1); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search, q]);
   const [busy, setBusy] = useState(false);
   const [anuraEnabled, setAnuraEnabled] = useState(false);
   const [anuraNote, setAnuraNote] = useState('');
@@ -1987,8 +2011,10 @@ function ActivityPanel() {
   ], []);
 
   async function loadAnuraRecent(page = anuraPage) {
+    const requestId = ++anuraRequestId.current;
     try {
-      const data = await api.listAnuraActivitiesRecent({ page, pageSize: anuraPageSize });
+      const data = await api.listAnuraActivitiesRecent({ page, pageSize: anuraPageSize, q });
+      if (requestId !== anuraRequestId.current) return;
       setAnuraPage(data.page);
       setAnuraPages(data.pages);
       setAnuraTotal(data.total);
@@ -2013,6 +2039,7 @@ function ActivityPanel() {
           || `${row.agentName || 'Un asesor'} llamó · ${ACTIVITY_RESULT_LABELS[row.result] ?? row.result}`,
       })));
     } catch {
+      if (requestId !== anuraRequestId.current) return;
       setAnuraRecent([]);
       setAnuraTotal(0);
       setAnuraPages(0);
@@ -2032,8 +2059,8 @@ function ActivityPanel() {
   useEffect(() => {
     setAnuraExpandedId(null);
     void loadAnuraRecent(anuraPage);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al cambiar página
-  }, [anuraPage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo al cambiar página o búsqueda
+  }, [anuraPage, q]);
 
   async function importAnura() {
     setBusy(true);
@@ -2070,8 +2097,11 @@ function ActivityPanel() {
         )}
       </div>
       {anuraNote && <p className="text-xs text-muted-foreground">{anuraNote}</p>}
+      <Input type="search" className="max-w-md" aria-label="Buscar llamada" value={search}
+        placeholder="Nombre, DNI, teléfono, correo, alumno, curso o asesor" onChange={event => setSearch(event.target.value)} />
       {anuraRecent.length === 0
-        ? <EmptyState title="Sin llamadas Anura" description="Importa las últimas 24 h o espera nuevos CDRs." />
+        ? <EmptyState title="Sin llamadas Anura"
+            description={q ? 'Ninguna llamada coincide con la búsqueda.' : 'Importa las últimas 24 h o espera nuevos CDRs.'} />
         : <>
             <DataTable
               columns={anuraColumns}

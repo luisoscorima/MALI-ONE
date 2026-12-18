@@ -105,7 +105,8 @@ un anuncio de TikTok: por eso esos anuncios deben usar un enlace creado en ONE c
 - **Un enlace por cada lugar donde se publica.** En un anuncio: Fuente Meta o TikTok y la campaña. En una publicación orgánica:
   Fuente Redes sociales, sin campaña. «Con pauta» = el lead tiene campaña.
 - «redireccionamiento» no es captación: son enlaces que una asesora envía para pasar a la persona a otro número. La conversación
-  se une al ciclo abierto que ya tiene; solo si no tiene ninguno se crea uno con Fuente «Sin dato».
+  se une al ciclo abierto que ya tiene en ese programa; solo si no tiene ninguno se crea uno con Fuente «Sin dato». Una
+  redirección a Cursos de Arte no se une a un ciclo de Extensión Profesional, ni al revés (18/12/2026).
 - Los enlaces que apuntan a números de Prospectia se reconocen en el primer mensaje de la conversación de Prospectia al crear el
   ciclo. El anuncio o formulario de Meta gana al enlace.
 
@@ -132,6 +133,15 @@ En mali-whatsapp, Norte y Callao, Centro y Este, y Sur son programas de Cursos d
 Una llegada por esas líneas entra a ONE como Cursos de Arte (`ca`) y con esa sede de interés, salvo que el enlace ya traiga
 otra sede. La sede guarda el id de Meta de su línea (`waPhoneNumberId`). Sin línea propia: Campoy y Sede Virtual.
 
+Un ciclo de Norte y Callao, Centro y Este o Sur solo se asigna a un asesor que tenga esa sede en mali-whatsapp (hoy: Norte,
+Asesor 1; Centro, Asesor 2 y Kiara; Sur, Asesor 3 y Dhayanis). mali-whatsapp rechaza a los demás. El reparto, la cola y la
+cobertura aplican la regla; si la persona tiene otro ciclo abierto del mismo programa con un titular sin la sede, el grupo
+queda para revisión (18/12/2026).
+
+Un ciclo con conversación en Prospectia solo se asigna a un asesor con cuenta en Prospectia: sin ella no puede contestar.
+Un ciclo nuevo desde Prospectia sin titular en ONE hereda a quien ya tiene la conversación allá, si está habilitado
+(18/12/2026).
+
 ### Códigos de cursos
 
 Vienen del «Generador de códigos de cursos» (Excel del 15/12/2026). Cada curso tiene 4 letras (`BALL`) y su línea:
@@ -150,6 +160,9 @@ alguien los active. «Storytelling estratégico» quedó sin código porque el G
 ### Cuándo nace un ciclo nuevo
 
 - Persona con un ciclo **abierto** de la misma línea (y el mismo curso, si viene): la llegada se une a ese ciclo.
+- Cursos de Arte y Extensión Profesional son intereses distintos: la misma persona puede tener un ciclo abierto en cada uno y
+  no es un posible duplicado. Otro chat de mali-whatsapp del mismo programa (por otra línea) se combina en el ciclo abierto,
+  sin marca de revisión (18/12/2026). «Posible duplicado» queda para personas que comparten teléfono o correo con otra.
 - Otro curso u otro participante a la vez: otro ciclo del mismo lead, con el mismo asesor.
 - Ciclo **cerrado** y la persona vuelve: ciclo nuevo, con la llegada y la Fuente de ese momento. Vale también para Prospectia.
 - Un contacto de Prospectia con un ciclo abierto del mismo programa por otro canal se une a ese ciclo.
@@ -186,6 +199,9 @@ Reglas automáticas:
   automáticas:** gana la etapa más avanzada. «Pago reportado» no se toma de mali-whatsapp y una venta confirmada por Caja
   siempre gana.
 - Un ciclo cerrado no se reabre por sincronización; si la persona vuelve, nace otro (sección 4).
+  Excepción: los que cerró la migración por Inactividad. Ese cierre quedó solo en ONE y el chat de mali-whatsapp sigue abierto.
+  Se reabren si la persona vuelve a escribir, aunque su mensaje llegue junto con el aviso histórico, o si el coordinador lo
+  asigna desde el chat (18/12/2026).
 
 **Próxima acción y observación.** El asesor deja una observación visible por etapa; si lleva fecha, ese día el ciclo aparece en
 «Pendientes». Tipos de tarea del sistema: Primer contacto, Reintento, Contacto acordado, Consultar por el pago prometido,
@@ -200,7 +216,14 @@ Una observación vencida sigue en Pendientes hasta que se registra un toque; un 
 - Solo ONE asigna asesor. El reparto por turnos weekday está apagado: los ciclos sin asesor esperan en «Para repartir» y el
   coordinador reparte ahí mismo con «Repartir por carga» o «Repartir equitativamente» (más antiguos primero), solo entre asesores
   **disponibles ese día** (calendario de Coordinador → Asesores disponibles).
+- Los buscadores del CRM encuentran por nombre, DNI, teléfono, correo, alumno, curso, sede y operación, sin distinguir tildes ni
+  mayúsculas. Deben coincidir todas las palabras escritas. En la cola salen todos los ciclos visibles del contacto.
 - La asignación y la reasignación afectan solo a los ciclos abiertos de la persona en el programa elegido. CA y EP son independientes aunque un asesor atienda ambos. Los ciclos cerrados conservan su titular.
+- El ciclo es por persona y programa, no por asesor. Si la persona escribe por dos líneas del mismo programa (por ejemplo, CA
+  y Carabayllo), ONE une las llegadas en un ciclo, y asignar desde cualquiera de los dos chats asigna ese ciclo.
+- Asignar desde el chat un ciclo cerrado por la migración lo reabre en la etapa que muestra el chat. Si la persona ya tiene
+  otro ciclo abierto en el programa, se asigna ese. El asesor no puede tomarlo («Tomar lead»): lo asigna el coordinador.
+  Otros cierres (venta, No interesado, Sin respuesta, Inactividad del cierre automático) no se reabren al asignar.
 - Al crear un ciclo, ONE conserva al titular habilitado del programa. Si no hay titular abierto, recupera al último asesor habilitado del mismo programa entre los ciclos cerrados, sin límite de antigüedad. Después considera al asesor que registra o atiende una llamada. Si no hay candidato, espera el reparto.
 - El reparto agrupa los pendientes por persona y programa y cuenta los ciclos efectivamente asignados. Si hay titulares abiertos distintos o un titular inhabilitado, el grupo queda para revisión.
 - Leer o responder un chat, cubrir al titular y enviar plantillas no cambian la asignación. Si el lead está libre se puede responder y queda pendiente de reparto.

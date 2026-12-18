@@ -345,11 +345,12 @@ describe('reportPayment · un solo camino', () => {
 
   it('completa el documento del hijo y el correo del contacto sin sobrescribir el resto ni reportar el pago', async () => {
     const writes: unknown[] = [];
+    const opp = {
+      person: { ...fullPerson, email: null },
+      beneficiary: { ...fullPerson, id: 'hijo', name: 'Luis', documentId: null, email: null, phone: null, documentType: null, gender: null },
+    };
     const tx = {
-      educacionOpportunity: { findFirst: async () => ({
-        person: { ...fullPerson, email: null },
-        beneficiary: { ...fullPerson, id: 'hijo', name: 'Luis', documentId: null, email: null, phone: null, documentType: null, gender: null },
-      }) },
+      educacionOpportunity: { findFirst: async () => ({ id: 'opp-77' }), findUnique: async () => opp },
       educacionPerson: { findFirst: async () => null, update: async (data: unknown) => writes.push(data) },
     };
     const service = new EducacionPaymentFlowService({ $transaction: (fn: Function) => fn(tx) } as never);

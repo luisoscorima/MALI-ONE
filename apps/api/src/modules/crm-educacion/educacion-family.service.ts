@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
-import { findPersonIdsByPhone, phoneKey } from './educacion-person-phone';
+import { phoneKey } from './educacion-person-phone';
+import { personSearch, searchWords } from './educacion-search';
 import { rememberSignals } from './educacion-person-identity';
 import { DOCUMENT_PATTERN, documentProblem } from './educacion-sale-data';
 import { prospectiaConversationUrl, whatsappConversationUrl } from './educacion-cycle.service';
@@ -146,20 +147,13 @@ export class EducacionFamilyService {
     });
   }
 
-  /** Buscar a quién unir: teléfono (cualquier formato), DNI o nombre. */
+  /** Buscar a quién unir: teléfono (cualquier formato), DNI, correo o nombre. */
   async search(q: string) {
     const text = q.trim();
     if (text.length < 3) return [];
-    const key = phoneKey(text);
-    const document = text.toUpperCase();
-    const ids = key && /^[\d\s+()-]+$/.test(text) ? await findPersonIdsByPhone(this.prisma, text, 10) : null;
+    const words = searchWords(text);
     const rows = await this.prisma.educacionPerson.findMany({
-      where: ids ? { id: { in: ids } } : DOCUMENT_PATTERN.test(document) && /\d/.test(document)
-        ? { documentId: { equals: document, mode: 'insensitive' } }
-        : { AND: text.split(/\s+/).map((word) => ({ OR: [
-          { name: { contains: word, mode: 'insensitive' as const } },
-          { lastName: { contains: word, mode: 'insensitive' as const } },
-        ] })) },
+      where: personSearch(words),
       take: 10, orderBy: { updatedAt: 'desc' },
       select: { id: true, name: true, lastName: true, phone: true, documentId: true, familyId: true },
     });

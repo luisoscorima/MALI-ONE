@@ -338,6 +338,15 @@ export class ProspectiaClientService {
     return this.agentCache;
   }
 
+  /** Correos de los asesores con cuenta en Prospectia. Sin API configurada o caída: null (no se filtra). */
+  async agentEmails(): Promise<Set<string> | null> {
+    try {
+      return new Set((await this.agents()).idByEmail.keys());
+    } catch {
+      return null;
+    }
+  }
+
   /** Asigna la conversación al asesor que decide ONE. Igual valor = sin cambio (corta el eco del webhook). */
   async assignConversation(conversationId: number, email: string): Promise<'asignado' | 'sin_cambio' | 'asesor_no_existe_en_prospectia'> {
     const agentId = (await this.agents()).idByEmail.get(email.trim().toLowerCase());

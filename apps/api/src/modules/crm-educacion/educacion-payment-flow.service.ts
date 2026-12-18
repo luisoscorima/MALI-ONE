@@ -9,6 +9,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { cycleSearch, plain, searchWords } from './educacion-search';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { toCategory } from './educacion-lead-entry.service';
 import { normalizeEducacionStage } from './educacion-stages';
@@ -26,6 +27,7 @@ import {
   type PaymentMethodWithoutTreasury,
 } from './educacion-sale-data';
 import { classifyTreasurySettlementStatus } from './treasury-settlement.util';
+import { opportunityIdForWaCycle } from './educacion-wa-cycle';
 
 /** Caja valida sin operación de Treasury: solo para pagos reportados así. */
 export const SIN_OPERACION = 'sin_operacion' as const;
@@ -427,9 +429,9 @@ export class EducacionPaymentFlowService {
     documentId?: string; email?: string; phone?: string; documentType?: string; gender?: string;
   }) {
     return this.prisma.$transaction(async tx => {
-      const opp = await tx.educacionOpportunity.findFirst({
-        where: { waCycleId: input.waCycleId }, orderBy: { createdAt: 'desc' },
-        include: { person: true, beneficiary: true },
+      const id = await opportunityIdForWaCycle(tx, input.waCycleId);
+      const opp = id && await tx.educacionOpportunity.findUnique({
+        where: { id }, include: { person: true, beneficiary: true },
       });
       if (!opp || (opp.closedAt && opp.closeReason !== 'venta_exitosa')) throw new ConflictException('Ciclo no disponible');
       const student = opp.beneficiary ?? opp.person;
@@ -483,10 +485,8 @@ export class EducacionPaymentFlowService {
   }
 
   private async opportunityForWaCycle(waCycleId: number, waContactId?: number): Promise<string> {
-    const linked = await this.prisma.educacionOpportunity.findFirst({
-      where: { waCycleId }, orderBy: { createdAt: 'desc' }, select: { id: true },
-    });
-    if (linked) return linked.id;
+    const linked = await opportunityIdForWaCycle(this.prisma, waCycleId);
+    if (linked) return linked;
     if (!this.waQueue || !this.opportunities || !this.intake) throw new Error('Servicios de vinculación no disponibles');
     let row = (await this.waQueue.read()).rows.find(cycle => cycle.id === waCycleId);
     if (!row) {
@@ -532,6 +532,7 @@ export class EducacionPaymentFlowService {
     const rows = await this.prisma.$queryRaw<Array<{
       reason: string; sale_id: string | null; opportunity_id: string | null; code: string | null; advisor: string | null;
       person: string | null; document_id: string | null; amount: string | null; date: Date; closed: boolean; with_advisor: boolean;
+      search: string;
     }>>`
       WITH pendientes AS (
         SELECT o.id AS opportunity_id, NULL::text AS sale_id,
@@ -583,6 +584,8 @@ export class EducacionPaymentFlowService {
       SELECT issues.*,
         COALESCE(NULLIF(trim(concat_ws(' ', p.name, p."lastName")), ''), s2."studentName", s2."buyerName") AS person,
         p."documentId" AS document_id, s2."amountAgreed"::text AS amount,
+        -- Para el buscador: contacto, alumno, curso y sede.
+        concat_ws(' ', c."searchText", p."searchText", o2."searchText") AS search,
         COALESCE(o2."paymentReportedAt", s2."createdAt", o2."createdAt") AS date,
         o2."closedAt" IS NOT NULL AS closed,
         -- El asesor decide si nadie ha reportado ni aplicado nada todavía y la venta es de ese ciclo.
@@ -599,6 +602,7 @@ export class EducacionPaymentFlowService {
       ) issues
       LEFT JOIN "EducacionOpportunity" o2 ON o2.id = issues.opportunity_id
       LEFT JOIN "EducacionPerson" p ON p.id = COALESCE(o2."beneficiaryPersonId", o2."personId")
+      LEFT JOIN "EducacionPerson" c ON c.id = o2."personId"
       LEFT JOIN "EducacionSale" s2 ON s2.id = issues.sale_id
       ORDER BY date DESC, issues.sale_id, issues.opportunity_id`;
     return rows.map(row => ({ ...row, amount: row.amount === null ? null : Number(row.amount), date: row.date.toISOString() }));
@@ -685,20 +689,19 @@ export class EducacionPaymentFlowService {
     const where: Prisma.EducacionPaymentReportWhereInput = {};
     if (from || to) where.createdAt = { gte: from, lt: to && new Date(to.getTime() + 86400000) };
     const q = filters.q?.trim().slice(0, 120);
-    if (q) {
+    const words = searchWords(q);
+    if (q && words.length) {
       const contains = (value: string) => ({ contains: value, mode: 'insensitive' as const });
-      const person = { AND: q.split(/\s+/).map(word => ({
-        OR: [{ name: contains(word) }, { lastName: contains(word) }, { documentId: contains(word) }],
-      })) };
       where.OR = [
         { reportedTxnCode: contains(q) },
-        { sale: { opportunity: { OR: [{ person }, { beneficiary: person }] } } },
-        { sale: { opportunityId: null, OR: [{ buyerName: contains(q) }, { studentName: contains(q) }] } },
+        { invoiceRuc: contains(q) }, { invoiceName: contains(q) },
+        { sale: { applications: { some: { reversedAt: null, receiptNumber: contains(q) } } } },
+        { sale: { opportunity: cycleSearch(words) } },
+        { sale: { opportunityId: null, AND: words.map(word => ({ searchText: { contains: word } })) } },
       ];
     }
-    const words = q?.toLowerCase().split(/\s+/) ?? [];
     const issues = (await this.reconciliation()).filter(issue => {
-      const text = [issue.person, issue.document_id, issue.code].join(' ').toLowerCase();
+      const text = plain([issue.person, issue.document_id, issue.code, issue.search].join(' '));
       const date = new Date(issue.date);
       return issue.with_advisor && words.every(word => text.includes(word)) && (!from || date >= from)
         && (!to || date.getTime() < to.getTime() + 86400000);

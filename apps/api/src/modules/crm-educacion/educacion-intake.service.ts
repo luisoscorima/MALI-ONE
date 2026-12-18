@@ -43,6 +43,8 @@ export type IntakeCaptureInput = {
   payload?: Record<string, unknown>;
   advisorEmail?: string | null;
   waCycleId?: number;
+  /** Programa del ciclo en mali-whatsapp (ca, ep, norte, centro, sur). */
+  waProgram?: string;
   waContactId?: number;
   /** Más señales para reconocer al contacto (WhatsApp sin teléfono, Prospectia, DNI). */
   documentId?: string;
@@ -204,13 +206,15 @@ export class EducacionIntakeService {
         : null;
 
       // Un cambio de número puede llegar por otra línea. Solo unir sin categoría
-      // cuando hay un único ciclo abierto de la persona.
+      // cuando hay un único ciclo abierto de la persona; CA y EP no se unen: son intereses distintos.
       if (redirected && !openSameDecision) {
         const candidates = await tx.educacionOpportunity.findMany({
           where: { personId: person.id, closedAt: null }, take: 2,
           include: { person: true, beneficiary: true },
         });
-        if (candidates.length === 1) openSameDecision = candidates[0];
+        if (candidates.length === 1 && (category === 'general' || candidates[0].category === 'general')) {
+          openSameDecision = candidates[0];
+        }
       }
 
       // Comparar cursos/sedes para la misma matrícula → un solo ciclo (amplía options).
@@ -225,7 +229,7 @@ export class EducacionIntakeService {
           where: { id: openSameDecision.id },
           data: {
             ...(waArrival && input.waCycleId && !openSameDecision.waCycleId
-              ? { waCycleId: input.waCycleId, waContactId: input.waContactId ?? openSameDecision.waContactId }
+              ? { waCycleId: input.waCycleId, waProgram: input.waProgram ?? null, waContactId: input.waContactId ?? openSameDecision.waContactId }
               : {}),
             interestCourse: openSameDecision.interestCourse?.trim() || input.interestCourse?.trim() || null,
             interestSede: input.interestSede?.trim() || openSameDecision.interestSede,
@@ -297,7 +301,7 @@ export class EducacionIntakeService {
       }
 
       const now = new Date();
-      const advisorEmail = await initialAdvisor(tx, person.id, category, directory, input.advisorEmail);
+      const advisorEmail = await initialAdvisor(tx, person.id, category, directory, input.advisorEmail, input.waProgram);
       const created = await tx.educacionOpportunity.create({
         data: {
           personId: person.id,
@@ -318,6 +322,7 @@ export class EducacionIntakeService {
           sourceLabel: input.sourceLabel?.trim() || sourceChannel,
           cameWithInbound: false,
           waCycleId: input.waCycleId ?? null,
+          waProgram: input.waProgram ?? null,
           waContactId: input.waContactId ?? null,
           nextActionType: 'primer_contacto',
           nextActionAt: now,

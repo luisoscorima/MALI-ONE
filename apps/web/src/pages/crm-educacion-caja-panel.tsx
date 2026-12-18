@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLiveRefresh } from '@/lib/crm-educacion-live';
 import { Copy, Download, Eye, Minus, Plus, X } from 'lucide-react';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
@@ -75,11 +76,18 @@ export function CrmEducacionCajaPanel() {
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
+  const live = useLiveRefresh();
+  const lastLive = useRef(live);
 
   useEffect(() => {
     let cancelled = false;
-    setError(null);
-    setItems(undefined);
+    // Aviso en vivo: recarga sin vaciar la lista ni cerrar el pago abierto.
+    const quiet = live !== lastLive.current;
+    lastLive.current = live;
+    if (!quiet) {
+      setError(null);
+      setItems(undefined);
+    }
     void Promise.all([api.listCrmEducationPendingPayments(tab, { page, limit, q, from, to }), api.getCrmEducationSaleOptions()])
       .then(([data, catalog]) => {
         if (cancelled) return;
@@ -88,13 +96,13 @@ export function CrmEducacionCajaPanel() {
         setItems(data.items);
         setIssues(data.issues);
         setOptions(catalog);
-        setOpenId(null);
+        if (!quiet) setOpenId(null);
       })
       .catch(cause => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista de Caja.');
+        if (!cancelled && !quiet) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista de Caja.');
       });
     return () => { cancelled = true; };
-  }, [reload, tab, page, limit, q, from, to]);
+  }, [reload, tab, page, limit, q, from, to, live]);
 
   const refresh = () => setReload(value => value + 1);
 
@@ -111,7 +119,7 @@ export function CrmEducacionCajaPanel() {
 
     <div className="flex flex-wrap items-end gap-3">
       <Label className="grid min-w-52 flex-1 gap-1">Buscar
-        <Input type="search" placeholder="Nombre, DNI o código de operación" value={search} onChange={e => setSearch(e.target.value)} />
+        <Input type="search" placeholder="Nombre, DNI, teléfono, correo, curso u operación" value={search} onChange={e => setSearch(e.target.value)} />
       </Label>
       <Label className="grid gap-1">Desde
         <Input type="date" value={from} max={to || undefined} onChange={e => { setFrom(e.target.value); setPage(1); }} />

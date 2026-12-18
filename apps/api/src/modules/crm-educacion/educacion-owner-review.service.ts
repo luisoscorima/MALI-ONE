@@ -14,7 +14,7 @@ const seconds = (t: string | Date | null) => t ? Math.round(new Date(t).getTime(
 type Remote = Awaited<ReturnType<WhatsappCrmClientService['reviewEducationOwners']>>[number];
 
 const fields = {
-  id: true, personId: true, category: true, waCycleId: true, waContactId: true, advisorEmail: true,
+  id: true, personId: true, category: true, waCycleId: true, waProgram: true, waContactId: true, advisorEmail: true,
   stageSlug: true, assignedAt: true, updatedAt: true, paymentReportedAt: true, paymentReviewPending: true,
   requiresReview: true, nextActionOwnerEmail: true, createdAt: true, lastInteractionAt: true,
   person: { select: { name: true, lastName: true } },
@@ -83,14 +83,19 @@ export class EducacionOwnerReviewService {
     const { advisors } = await this.wa.fetchEducationManagementCatalogs(true);
     const rows = await this.db.educacionOpportunity.findMany({ where: { closedAt: null,
       personId: { in: [...new Set(diff.map(x => x.personId))] } }, select: fields, orderBy: { id: 'asc' } });
+    // Aparte de `fields`: los datos del buscador no forman parte de la versión del caso.
+    const texts = new Map((await this.db.educacionOpportunity.findMany({
+      where: { id: { in: rows.map(x => x.id) } },
+      select: { id: true, searchText: true, person: { select: { searchText: true } }, beneficiary: { select: { searchText: true } } },
+    })).map(x => [x.id, [x.person.searchText, x.beneficiary?.searchText, x.searchText].join(' ')]));
     return rows.flatMap(row => {
       const wa = details.get(row.waCycleId!);
       if (!wa || email(row.advisorEmail) === email(wa.owner)) return [];
       const group = rows.filter(x => x.personId === row.personId && x.category === row.category);
       // Como el cierre automático: la última interacción de cualquier lado, o la creación si no hay ninguna.
       const activity = [row.lastInteractionAt, remote.get(wa.id)?.last_interaction_at].map(at => at ? +new Date(at) : 0);
-      return [{ ...reviewCase(row,wa,group,advisorsForCategory(advisors,row.category)),
-        last_activity: new Date(Math.max(...activity) || row.createdAt).toISOString() }];
+      return [{ ...reviewCase(row,wa,group,advisorsForCategory(advisors,row.category,group.map(x => x.waProgram))),
+        last_activity: new Date(Math.max(...activity) || row.createdAt).toISOString(), search: texts.get(row.id) ?? '' }];
     }).sort((a,b) => Number(b.payment)-Number(a.payment) || a.cycle-b.cycle);
   }
 
@@ -101,7 +106,7 @@ export class EducacionOwnerReviewService {
     if (!row?.waCycleId) throw stale();
     const to = email(target);
     const { advisors } = await this.wa.fetchEducationManagementCatalogs(true);
-    const eligible = advisorsForCategory(advisors,row.category);
+    const eligible = advisorsForCategory(advisors,row.category,[row.waProgram]);
     if (!eligible.includes(to)) throw new BadRequestException('Asesor sin habilitación para el programa');
     const result = await this.db.$transaction(async tx => {
       await lockProgram(tx,row.personId,row.category);

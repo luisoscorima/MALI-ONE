@@ -30,7 +30,8 @@ secretos de producción a la máquina local.
 | `educacion-stages.ts` | Catálogo de 10 etapas, normalización de slugs viejos, plazos de inactividad |
 | `educacion-touch.ts` | `recordTouch` / `recordReply`: toques, 8.º intento, reinicio |
 | `educacion-shift.service.ts` | Cierres automáticos; disponibilidad por día (`EducacionAdvisorAvailability`); `ensureAbsenceCover`; turnos weekday apagados para el reparto |
-| `educacion-advisor.ts` | `initialAdvisor`, `programOwner`, `assignGroup` y bloqueo transaccional por persona y programa |
+| `educacion-advisor.ts` | `initialAdvisor`, `programOwner`, `assignGroup` y bloqueo transaccional por persona y programa. `advisorsForCategory(directorio, categoría, waPrograms)`: un ciclo de sede (`WA_SEDE_PROGRAMS`: norte, centro, sur) exige esa sede, como `applyAssigneeFromOne` de mali-whatsapp. `withProspectiaAccount`: con conversación de Prospectia, solo correos de `ProspectiaClientService.agentEmails()` (sin API, no filtra) |
+| `educacion-search.ts` | Regla única de los buscadores: `searchWords`, `personSearch`, `cycleSearch` sobre `searchText`, columna que calcula Postgres con `educacion_search_text()` (no se escribe desde el código). Para buscar por otro dato, se cambia la columna en una migración. En la web, `lib/crm-educacion-search.ts` filtra las listas ya cargadas |
 | `educacion-wa-stage-sync.service.ts` / `educacion-wa-queue.service.ts` | Etapa y asesor de ONE hacia mali-whatsapp; `reconcileAdvisors` solo planifica (ya no escribe) |
 | `educacion-owner-review.service.ts` / `educacion-owner-batch.ts` | Bandeja de titulares inconsistentes + lote 189 (dry-run/apply) |
 | `educacion-payment-flow.service.ts` | Reportar pago, depósito compartido, confirmar y observar en Caja |
@@ -75,7 +76,7 @@ Permisos WA: `role-permissions.ts` + `education-assign-bridge.util.ts`. Document
 | Modelo | Qué guarda |
 | --- | --- |
 | `EducacionPerson`, `EducacionPersonChannelRef`, `EducacionFamilyChange` | Persona, referencias de canal, cambios de familia |
-| `EducacionOpportunity` | El ciclo: etapa, asesor, `assignedAt`, toques, cierre, captación copiada (`captureSourceSlug`, `captureMedium`, `captureCampaign`), `waCycleId`, `prospectiaConversationId` |
+| `EducacionOpportunity` | El ciclo: etapa, asesor, `assignedAt`, toques, cierre, captación copiada (`captureSourceSlug`, `captureMedium`, `captureCampaign`), `waCycleId`, `waProgram` (programa en mali-whatsapp: `ca`, `ep`, `norte`, `centro`, `sur`), `prospectiaConversationId` |
 | `EducacionCapture` | Cada llegada: sistema, id original, Fuente, Medio, Campaña, Detalle, `arrivedAt`. Única por `(sourceChannel, externalId)` |
 | `EducacionLeadSource` | Lista editable de Fuentes |
 | `EducacionConversation` | Enlaces a chats y llamadas. Única por `(opportunityId, system, externalId)` |
@@ -234,6 +235,10 @@ cd ~/mali-whatsapp && BRANCH=migrate/v2 ./scripts/deploy-production.sh
 
 El entrypoint de la API de ONE corre `prisma migrate deploy`. No usar `cp`/`scp`, SQL manual, `compose down -v` ni borrar
 volúmenes. No revertir migraciones aplicadas.
+
+Después de la migración `20261218190000_educacion_wa_program`, una vez: `docker exec mali-one-api-1 node
+prisma/scripts/crm-educacion-wa-program-backfill.js` (cuenta) y con `-e APPLY=1` (escribe `waProgram` desde mali-whatsapp).
+Hasta entonces los ciclos antiguos de sede siguen la regla de su categoría.
 
 ## 10. Leer producción (solo lectura)
 

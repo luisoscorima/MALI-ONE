@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { advisorsForCategory, pickLeastLoaded } from './educacion-advisor';
+import { advisorsForCategory, pickLeastLoaded, withProspectiaAccount } from './educacion-advisor';
 
 describe('reparto automático en ONE', () => {
   const directory = [
@@ -15,6 +15,25 @@ describe('reparto automático en ONE', () => {
     assert.deepEqual(advisorsForCategory(directory, 'ep'), ['ana@mali.pe', 'todo@mali.pe']);
     assert.deepEqual(advisorsForCategory(directory, 'ca'), ['beto@mali.pe', 'todo@mali.pe']);
     assert.deepEqual(advisorsForCategory(directory, 'general'), ['ana@mali.pe', 'beto@mali.pe', 'todo@mali.pe']);
+  });
+
+  it('ciclo de sede (Norte, Centro, Sur): solo quien tiene esa sede, aunque la categoría sea CA o general', () => {
+    const sedes = [...directory, { email: 'kia@mali.pe', role: 'asesor_comercial', programs: ['ep', 'centro'] }];
+    assert.deepEqual(advisorsForCategory(sedes, 'general', ['norte']), ['beto@mali.pe', 'todo@mali.pe']);
+    assert.deepEqual(advisorsForCategory(sedes, 'ca', ['norte']), ['beto@mali.pe', 'todo@mali.pe']);
+    // mali-whatsapp exige la sede, no CA: Kia (EP + Centro) puede tomar un ciclo de Centro.
+    assert.deepEqual(advisorsForCategory(sedes, 'ca', ['centro']), ['kia@mali.pe', 'todo@mali.pe']);
+    // Asignados juntos: la sede de uno y la categoría del otro (sin programa de WA).
+    assert.deepEqual(advisorsForCategory(sedes, 'ca', ['centro', null]), ['todo@mali.pe']);
+    assert.deepEqual(advisorsForCategory(sedes, 'ca', ['ca', null]), ['beto@mali.pe', 'todo@mali.pe']);
+  });
+
+  it('con conversación en Prospectia, solo asesores con cuenta allá; sin conversación o sin lista, no filtra', () => {
+    const agents = new Set(['beto@mali.pe']);
+    const all = ['ana@mali.pe', 'beto@mali.pe'];
+    assert.deepEqual(withProspectiaAccount(all, [{ prospectiaConversationId: null }, { prospectiaConversationId: 7 }], agents), ['beto@mali.pe']);
+    assert.deepEqual(withProspectiaAccount(all, [{ prospectiaConversationId: null }], agents), all);
+    assert.deepEqual(withProspectiaAccount(all, [{ prospectiaConversationId: 7 }], null), all);
   });
 
   it('elige al de menos ciclos abiertos; empate por correo; sin candidatos, nadie', () => {
