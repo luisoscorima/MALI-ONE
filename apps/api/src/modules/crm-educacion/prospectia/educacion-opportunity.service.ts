@@ -10,7 +10,9 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/prisma/prisma.service';
-import { EDUCACION_CLOSE_REASONS, isOpenEducacionStage, limaDayKey, normalizeEducacionStage } from '../educacion-stages';
+import {
+  EDUCACION_CLOSE_REASONS, isManualEducacionStage, isOpenEducacionStage, limaDayKey, normalizeEducacionStage,
+} from '../educacion-stages';
 import { MIN_PARTICIPANT_AGE_YEARS } from '@mali-one/shared';
 import { documentProblem, personPlace } from '../educacion-sale-data';
 import { matchPersonBySignals, resolvePersonBySignals } from '../educacion-person-identity';
@@ -292,6 +294,9 @@ export class EducacionOpportunityService {
       const terminal = (EDUCACION_CLOSE_REASONS as readonly string[]).includes(stage);
       if ((!isOpenEducacionStage(stage) && !terminal) || (input.close && !terminal)) {
         throw new BadRequestException('Selecciona una etapa comercial válida');
+      }
+      if (!isManualEducacionStage(stage)) {
+        throw new BadRequestException('Esa etapa es automática: a mano solo Evaluando, Interesado, Promesa de compra o No interesado');
       }
       if (row.paymentReviewPending) {
         throw new ConflictException('El ciclo tiene un comprobante pendiente de Caja');

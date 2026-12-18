@@ -152,7 +152,8 @@ en `soldItem`) y `participantId` = beneficiario del ciclo. Caja recibe `extra_it
 `syncCartItems` deja un `EducacionSaleItem` por curso y reparte el importe con `cartShares`.
 
 En la EC2, SIGE está detrás de un stream de Nginx Proxy Manager (puerto 33060 → RDS 3306) cerrado por el Security Group. ONE
-corre en la misma EC2: en producción se conecta directo al host de RDS por 3306. En local, túnel SSH por la EC2 al puerto 33061
+corre en la misma EC2: en producción se conecta directo al host de RDS por 3306 (`SIGE_MYSQL_HOST` = el host del
+`proxy_pass` de ese stream, nunca la IP de la EC2: da `ECONNREFUSED` y la copia queda vacía). En local, túnel SSH por la EC2 al puerto 33061
 (`ssh -i ~/.ssh/primeros_accesos.pem -N -L 33061:127.0.0.1:33060 ubuntu@3.210.230.147` desde WSL) y
 `SIGE_MYSQL_HOST=host.docker.internal`.
 

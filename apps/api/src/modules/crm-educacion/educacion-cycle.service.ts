@@ -586,12 +586,19 @@ export class EducacionCycleService {
       },
     });
     if (!row) return null;
+    const student = row.beneficiary ?? row.person;
     return {
       payment_data: {
         contactId: row.person.id,
-        participantId: (row.beneficiary ?? row.person).id,
+        participantId: student.id,
         participant: row.beneficiary ? [row.beneficiary.name, row.beneficiary.lastName].filter(Boolean).join(' ') || 'Participante' : null,
         missing: missingReportData(row.person, row.beneficiary),
+        // Para prellenar el formulario del chat; celular y correo pueden ser del contacto.
+        values: {
+          name: student.name, lastName: student.lastName, documentType: student.documentType, documentId: student.documentId,
+          gender: student.gender, phone: student.phone || row.person.phone,
+          email: student.email?.includes('@') ? student.email : row.person.email,
+        },
       },
       cover_email: !row.closedAt && row.advisorEmail && row.nextActionOwnerEmail?.toLowerCase() !== row.advisorEmail.toLowerCase()
         ? row.nextActionOwnerEmail : null,
@@ -1062,7 +1069,7 @@ export class EducacionCycleService {
       id: true, waCycleId: true, waContactId: true, stageSlug: true, category: true, channel: true,
       sourceLabel: true, interestCourse: true, interestSede: true, advisorEmail: true,
       nextActionType: true, nextActionAt: true, nextActionOwnerEmail: true, closedAt: true, closeReason: true,
-      lastInteractionAt: true, createdAt: true, updatedAt: true, paymentReviewPending: true,
+      lastInteractionAt: true, assignedAt: true, createdAt: true, updatedAt: true, paymentReviewPending: true,
       totalCallAttempts: true, totalMessageAttempts: true, prospectiaConversationId: true,
       requiresReview: true, captureSourceSlug: true, captureMedium: true, captureCampaign: true, captureDetail: true,
       captureSystem: true, captureAt: true,
@@ -1156,6 +1163,7 @@ export class EducacionCycleService {
         closed_at: row.closedAt?.toISOString() ?? null,
         close_reason: row.closeReason,
         last_contact_at: (row.lastInteractionAt ?? row.createdAt).toISOString(),
+        assigned_at: row.assignedAt?.toISOString() ?? null,
         unread: (row.waCycleId != null && waUnread.has(row.waCycleId))
           || (!row.closedAt && [row.waContactId, row.person.waContactId].some(id => id != null && waUnreadContacts.has(id)))
           || (row.prospectiaConversationId != null && prospectiaUnread.has(row.prospectiaConversationId)),

@@ -5,7 +5,9 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionIntakeService } from './educacion-intake.service';
 import { EducacionShiftService } from './educacion-shift.service';
-import { EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, limaDayKey, normalizeEducacionStage } from './educacion-stages';
+import {
+  EDUCACION_CLOSE_REASONS, EDUCACION_OPEN_STAGES, isManualEducacionStage, limaDayKey, normalizeEducacionStage,
+} from './educacion-stages';
 import { validEmail } from './educacion-advisor';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import { historicalClose, waReportedSale } from './educacion-captacion';
@@ -204,6 +206,8 @@ export class EducacionChannelApplyService {
     // Venta exitosa solo la fija Caja al confirmar el pago (después de Pago reportado), nunca una herramienta.
     if (stage === 'venta_exitosa') return { skipped: true, reason: 'venta_solo_caja' };
     if (normalizeEducacionStage(opp.stageSlug) === stage) return { skipped: true, reason: 'sin_cambio' };
+    // Por contactar, Contactado, Sin respuesta e Inactividad las decide ONE; Pago reportado llega por el reporte del pago.
+    if (!isManualEducacionStage(stage)) return { skipped: true, reason: 'etapa_automatica' };
     if (opp.paymentReviewPending) return { skipped: true, reason: 'pago_en_revision' };
     const lastChange = opp.activities[0]?.occurredAt;
     if (lastChange && lastChange > occurredAt) return { skipped: true, reason: 'cambio_posterior_en_one' };

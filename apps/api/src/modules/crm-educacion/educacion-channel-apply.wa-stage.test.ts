@@ -40,13 +40,13 @@ describe('channel-apply · etapa desde mali-whatsapp', () => {
     assert.deepEqual(updates, [{ stageSlug: 'interesado', stageChangeActor: 'mali-whatsapp', stageChangeSource: 'mali_whatsapp' }]);
   });
 
-  it('normaliza slugs legados y cierra con etapa terminal', async () => {
+  it('normaliza slugs legados y cierra con No interesado', async () => {
     const { updates } = await apply(open(), {
-      wa_cycle_id: 7, to_stage_slug: 'perdido', closed_at: '2026-12-08T14:30:00.000Z',
+      wa_cycle_id: 7, to_stage_slug: 'no_interesado', closed_at: '2026-12-08T14:30:00.000Z',
     });
     assert.deepEqual(updates, [{
-      stageSlug: 'inactividad', stageChangeActor: 'mali-whatsapp', stageChangeSource: 'mali_whatsapp',
-      closeReason: 'inactividad', closedAt: new Date('2026-12-08T14:30:00Z'),
+      stageSlug: 'no_interesado', stageChangeActor: 'mali-whatsapp', stageChangeSource: 'mali_whatsapp',
+      closeReason: 'no_interesado', closedAt: new Date('2026-12-08T14:30:00Z'),
       nextActionType: null, nextActionAt: null, nextActionOwnerEmail: null, deadlineStartedAt: null,
     }]);
   });
@@ -63,6 +63,10 @@ describe('channel-apply · etapa desde mali-whatsapp', () => {
         { wa_cycle_id: 7, to_stage_slug: 'interesado' }, 'cerrado_en_one'],
       [null, { wa_cycle_id: 7, to_stage_slug: 'interesado' }, 'ciclo_solo_en_wa'],
       [open(), { wa_cycle_id: 7, to_lead_status_id: 3 }, 'sin_etapa'],
+      // Las automáticas las decide ONE («perdido» es Inactividad); Pago reportado sale del reporte del pago.
+      ...['por_contactar', 'perdido', 'sin_respuesta', 'pago_reportado'].map(to_stage_slug =>
+        [open(), { wa_cycle_id: 7, to_stage_slug }, 'etapa_automatica'] as [Opp, Record<string, unknown>, string]),
+      [open({ stageSlug: 'evaluando' }), { wa_cycle_id: 7, to_stage_slug: 'contactado' }, 'etapa_automatica'],
     ];
     for (const [opp, payload, reason] of cases) {
       const { outcome, updates } = await apply(opp, payload);

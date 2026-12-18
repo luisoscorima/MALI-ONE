@@ -2,6 +2,10 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-18] — «Para reasignar» muestra la fecha de asignación (local, sin commit)
+
+- En esa vista (lista y tablero) cada ciclo muestra «Asignado <fecha>» en vez del último contacto, que se mueve cuando el cliente escribe y hacía parecer recientes ciclos asignados hace 3 días o más. La cola devuelve `assigned_at`.
+
 ## [2026-12-18] — Roles, equipos y horario (local, sin commit)
 
 - Cada rol abre su vista: asesor, su bandeja; cajero, Caja; los demás, las tres. El servidor lo revisa por ruta.

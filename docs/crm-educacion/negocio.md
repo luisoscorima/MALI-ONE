@@ -180,6 +180,8 @@ Reglas automáticas:
   El sistema no reasigna solo. El plazo se reinicia con cada reasignación.
 - **Antes de cerrar por Inactividad** ONE mira la última actividad en mali-whatsapp y Prospectia. Si alguna no responde, no
   cierra.
+- **A mano solo** Evaluando, Interesado, Promesa de compra y No interesado, en ONE, mali-whatsapp o Prospectia. Las demás
+  las pone el sistema: ONE rechaza otra etapa y, si vino de Prospectia, le reenvía la suya.
 - **Cambio deliberado** (asesor en ONE, mali-whatsapp o Prospectia): se aplica aunque baje la etapa. **Conciliaciones
   automáticas:** gana la etapa más avanzada. «Pago reportado» no se toma de mali-whatsapp y una venta confirmada por Caja
   siempre gana.
@@ -211,7 +213,7 @@ Una observación vencida sigue en Pendientes hasta que se registra un toque; un 
 | Acción | Hoy | Regla final |
 | --- | --- | --- |
 | Asignar o reasignar (con motivo) | Quien ve las tres vistas | Igual |
-| Cambiar etapa | El dueño del ciclo o el coordinador; nadie pone Pago reportado ni Venta exitosa a mano | Igual |
+| Cambiar etapa | El dueño del ciclo o el coordinador, solo a Evaluando, Interesado, Promesa de compra o No interesado | Igual |
 | Importar plantilla | Quien ve las tres vistas | Igual |
 | Reportar pago, registrar contacto | El dueño del ciclo o quien cubre la tarea, revisado en el servidor | Igual |
 | Familia y participante | El dueño o quien ve las tres vistas, revisado en el servidor | Igual |

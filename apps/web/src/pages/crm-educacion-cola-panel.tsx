@@ -57,10 +57,8 @@ export const stages: Record<string, string> = {
   inactividad: 'Inactividad', seguimiento: 'Seguimiento', negociacion: 'Negociación',
   venta_por_verificar: 'Venta histórica por verificar', cierre_historico: 'Cierre histórico',
 };
-const editableStages = [
-  'por_contactar', 'contactado', 'evaluando', 'interesado', 'promesa_de_compra',
-  'no_interesado', 'sin_respuesta', 'inactividad',
-];
+/** Lo que el asesor marca a mano (API `EDUCACION_MANUAL_STAGES`); el resto lo pone el sistema. */
+const editableStages = ['evaluando', 'interesado', 'promesa_de_compra', 'no_interesado'];
 const callStatuses = CALL_RESULT_LABELS;
 /** Valores que guardaba el antiguo menú «Ver como» en la misma clave que el asesor. */
 const TEAM = '__team__';
@@ -456,6 +454,11 @@ function lastContactLabel(iso?: string | null) {
   return limaDay(date) === limaDay(new Date()) ? `Hoy ${shortTime.format(date)}` : shortDate.format(date);
 }
 
+/** En «Para reasignar» importa desde cuándo tiene asesor, no el último mensaje del cliente. */
+function rowDate(item: QueueItem, toReassign: boolean) {
+  return toReassign && item.assigned_at ? { title: 'Asignado', iso: item.assigned_at } : { title: 'Último contacto', iso: item.last_contact_at };
+}
+
 function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged }: {
   categoria: EducationCategoryScope;
   view: Exclude<View, 'management' | 'owners'>;
@@ -758,6 +761,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
             : queue?.items.length ? <ul className="divide-y">
               {queue.items.map(item => {
                 const selected = row?.person.id === item.person.id;
+                const date = rowDate(item, active.params.view === 'to_reassign');
                 return <li key={item.id}>
                   <button type="button" aria-current={selected ? 'true' : undefined}
                     onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
@@ -766,7 +770,8 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
                     <CycleSummary item={item} advisors={view === 'queue' ? advisors : undefined} />
                     <span className="flex shrink-0 flex-col items-end gap-1">
                       <StageBadge cycle={item} />
-                      {item.last_contact_at && <span className="text-xs tabular-nums text-muted-foreground" title="Último contacto">{lastContactLabel(item.last_contact_at)}</span>}
+                      {date.iso && <span className="text-xs tabular-nums text-muted-foreground" title={date.title}>
+                        {date.title === 'Asignado' && 'Asignado '}{lastContactLabel(date.iso)}</span>}
                     </span>
                     <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   </button>
@@ -884,7 +889,7 @@ function CycleBoard({ params, paramsKey, stagesList, live, revision, showAdvisor
     <div className="flex h-[calc(100dvh-14rem)] gap-3 overflow-x-auto pb-2">
       {stagesList.map(stage => <BoardColumn key={stage} stage={stage} column={columns[stage]} searching={searching}
         onMore={() => setLimits(current => ({ ...current, [stage]: Math.min(100, (current[stage] ?? 20) + 20) }))}>
-        {columns[stage]?.items.map(item => <BoardCard key={item.id} item={item} onOpen={onOpen}
+        {columns[stage]?.items.map(item => <BoardCard key={item.id} item={item} onOpen={onOpen} toReassign={params.view === 'to_reassign'}
           advisors={showAdvisor ? advisors : undefined} />)}
       </BoardColumn>)}
     </div>
@@ -915,7 +920,8 @@ function BoardColumn({ stage, column, searching, onMore, children }: {
   </section>;
 }
 
-function BoardCard({ item, advisors, onOpen }: { item: QueueItem; advisors?: Advisor[]; onOpen: (item: QueueItem) => void }) {
+function BoardCard({ item, advisors, onOpen, toReassign = false }: { item: QueueItem; advisors?: Advisor[]; onOpen: (item: QueueItem) => void; toReassign?: boolean }) {
+  const date = rowDate(item, toReassign);
   const movable = item.origin === 'one' && !item.closed_at;
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: item.id, data: { item }, disabled: !movable });
   return <li ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform) }}
@@ -926,7 +932,7 @@ function BoardCard({ item, advisors, onOpen }: { item: QueueItem; advisors?: Adv
     </button> : <span className="w-5" aria-hidden="true" />}
     <button type="button" onClick={() => onOpen(item)} className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <CycleSummary item={item} advisors={advisors} />
-      {item.last_contact_at && <span className="mt-1 block text-xs tabular-nums text-muted-foreground">Último contacto: {lastContactLabel(item.last_contact_at)}</span>}
+      {date.iso && <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{date.title}: {lastContactLabel(date.iso)}</span>}
     </button>
   </li>;
 }

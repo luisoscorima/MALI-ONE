@@ -19,6 +19,13 @@ export const EDUCACION_CLOSE_REASONS = [
   'inactividad',
 ] as const;
 
+/**
+ * Lo único que un asesor marca a mano, en ONE, mali-whatsapp o Prospectia. Por contactar, Contactado, Sin respuesta e
+ * Inactividad las pone el sistema; Pago reportado, el reporte del pago; Venta exitosa, Caja.
+ */
+export const EDUCACION_MANUAL_STAGES = ['evaluando', 'interesado', 'promesa_de_compra', 'no_interesado'] as const;
+export const isManualEducacionStage = (slug: string) => (EDUCACION_MANUAL_STAGES as readonly string[]).includes(slug);
+
 export type EducacionOpenStage = (typeof EDUCACION_OPEN_STAGES)[number];
 export type EducacionCloseReason = (typeof EDUCACION_CLOSE_REASONS)[number];
 

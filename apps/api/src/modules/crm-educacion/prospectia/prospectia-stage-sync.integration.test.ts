@@ -92,7 +92,11 @@ test('ONE guarda la etapa, reintenta el reflejo y conserva la gestión ante una 
       ...actor, actorEmail: 'ajeno@example.test',
     }), { status: 403 });
     await assert.rejects(opportunities.patchCommercial(cycle.id, { stageSlug: 'venta_exitosa' }, actor), { status: 400 });
-    await opportunities.patchCommercial(cycle.id, { stageSlug: 'contactado' }, actor);
+    // Contactado, Sin respuesta e Inactividad son automáticas: nadie las pone a mano.
+    for (const stageSlug of ['contactado', 'sin_respuesta', 'inactividad', 'pago_reportado']) {
+      await assert.rejects(opportunities.patchCommercial(cycle.id, { stageSlug }, actor), { status: 400 });
+    }
+    await opportunities.patchCommercial(cycle.id, { stageSlug: 'evaluando' }, actor);
     await opportunities.patchCommercial(cycle.id, { stageSlug: 'promesa' }, actor);
     assert.equal((await prisma.educacionProspectiaStageSync.findUniqueOrThrow({ where: task })).revision, 2);
 

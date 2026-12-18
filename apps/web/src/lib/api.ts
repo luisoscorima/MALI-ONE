@@ -1294,6 +1294,8 @@ export const api = {
         created_at: string;
         /** Último mensaje o gestión de cualquiera de los dos lados. */
         last_contact_at?: string | null;
+        /** Desde cuándo lo tiene el asesor actual (cuenta los 3 días de «Para reasignar»). */
+        assigned_at?: string | null;
         /** El chat de mali-whatsapp tiene mensajes sin leer. */
         unread?: boolean;
         requires_review?: boolean;

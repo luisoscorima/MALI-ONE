@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { DOCUMENT_TYPES, GENDERS, LIMA_DISTRICTS, MIN_PARTICIPANT_AGE_YEARS, PERU_DEPARTMENTS, type DocumentType, type Gender } from '@mali-one/shared';
-import { AlertBanner } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import { useConfirm } from '@/hooks/use-confirm';
 import { api, ApiRequestError, type CrmEducationSalePerson } from '@/lib/api';
 import { Button, Input, Label } from '@/components/ui';
 
 const OTHER_PLACE = '__otro';
+/** Lo que falta para reportar el pago se marca en rojo (campo obligatorio vacío o inválido). */
+const MARK = 'invalid:border-destructive';
 
 type NewParticipant = NonNullable<Parameters<typeof api.setCrmEducationParticipant>[1]['person']>;
 
@@ -122,28 +123,27 @@ export function SaleDataForm({ participant, isContact, missing, disabled, onSave
   return <form className="space-y-3 rounded-lg border p-3" onSubmit={event => void save(event)} aria-label="Datos para la venta">
     <div>
       <h5 className="font-medium">Datos del alumno {isContact ? '(el mismo cliente)' : ''}</h5>
-      <p className="text-xs text-muted-foreground">Caja los necesita para emitir el comprobante.{isContact ? '' : ' Celular y correo pueden ser del contacto.'}</p>
+      <p className="text-xs text-muted-foreground">Caja los necesita para emitir el comprobante: completa lo marcado en rojo.{isContact ? '' : ' Celular y correo pueden ser del contacto.'}</p>
     </div>
-    {missing.length > 0 && <AlertBanner variant="info">Faltan para reportar el pago: {missing.join(', ')}.</AlertBanner>}
     <div className="grid gap-2 sm:grid-cols-3">
       <Label className="grid gap-1">Tipo de documento
-        <select className="h-9 rounded-md border bg-transparent px-3 text-sm" required {...field('document_type')}>
+        <select className={`h-9 rounded-md border bg-transparent px-3 text-sm ${MARK}`} required {...field('document_type')}>
           <option value="">Elige…</option>
           {Object.entries(DOCUMENT_TYPES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </Label>
-      <Label className="grid gap-1">Documento<Input {...field('document_id')} required maxLength={12}
+      <Label className="grid gap-1">Documento<Input className={MARK} {...field('document_id')} required maxLength={12} pattern="[A-Za-z0-9]{8,12}"
         inputMode={draft.document_type === 'dni' ? 'numeric' : undefined} /></Label>
-      <Label className="grid gap-1">Nombres<Input {...field('name')} required /></Label>
-      <Label className="grid gap-1">Apellidos<Input {...field('last_name')} required /></Label>
+      <Label className="grid gap-1">Nombres<Input className={MARK} {...field('name')} required /></Label>
+      <Label className="grid gap-1">Apellidos<Input className={MARK} {...field('last_name')} required /></Label>
       {participant.phone ? <div className="grid gap-1 text-sm font-medium">Celular
         <span className="flex h-9 items-center font-normal text-muted-foreground">{participant.phone}</span></div>
         : <Label className="grid gap-1">Celular{isContact ? '' : ' (o el del cliente)'}
-          <Input type="tel" {...field('phone')} maxLength={16} required={missing.includes('celular')} />
+          <Input type="tel" className={MARK} {...field('phone')} maxLength={16} required={missing.includes('celular')} />
         </Label>}
-      <Label className="grid gap-1">Correo<Input type="email" {...field('email')} required={missing.includes('correo')} /></Label>
+      <Label className="grid gap-1">Correo<Input type="email" className={MARK} {...field('email')} required={missing.includes('correo')} /></Label>
       <Label className="grid gap-1">Género
-        <select className="h-9 rounded-md border bg-transparent px-3 text-sm" required {...field('gender')}>
+        <select className={`h-9 rounded-md border bg-transparent px-3 text-sm ${MARK}`} required {...field('gender')}>
           <option value="">Elige…</option>
           {Object.entries(GENDERS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
@@ -161,7 +161,7 @@ export function SaleDataForm({ participant, isContact, missing, disabled, onSave
         </select>
       </Label>
       {draft.district === OTHER_PLACE && <Label className="grid gap-1">Departamento
-        <select className="h-9 rounded-md border bg-transparent px-3 text-sm" required {...field('department')}>
+        <select className={`h-9 rounded-md border bg-transparent px-3 text-sm ${MARK}`} required {...field('department')}>
           <option value="">Elige…</option>
           {PERU_DEPARTMENTS.map(name => <option key={name}>{name}</option>)}
         </select>
