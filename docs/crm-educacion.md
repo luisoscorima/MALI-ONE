@@ -59,7 +59,7 @@ En orden. Cada bloque se puede publicar solo.
 
 - Auditoría del 15/12: 489 ciclos con titular distinto; 189 sincronizables (146 ONE→WhatsApp + 43 reconocimiento
   WhatsApp→ONE) y el resto a coordinación.
-- **Hecho en local:** bandeja Coordinador → «Conflictos de asesores», con decisión individual o masiva (`GET/POST /api/crm-educacion/owner-review*`) con permiso real
+- **Hecho en local:** bandeja Coordinador → «Conflictos», con decisión individual o masiva (`GET/POST /api/crm-educacion/owner-review*`) con permiso real
   `crm_educacion_coordinator`/admin; lote cerrado de 189 huellas con `POST owner-review/batch` (`dry_run` primero);
   la conciliación antigua ya no escribe asesores (`reconcile/wa-advisors` solo planifica y exige la bandeja).
 - **Pendiente de autorización:** aplicar el lote en el entorno acordado (`dry_run: false`). No se tocó producción.
@@ -76,17 +76,39 @@ En orden. Cada bloque se puede publicar solo.
 
 ### 2e. Fichas repetidas (local, sin commit ni prod, 18/12)
 
-- **Hecho en local:** Coordinador → «Fichas repetidas» une en una sola ficha a quien entró por dos líneas o formularios, y el
+- **Hecho en local:** Coordinador → «Conflictos» une en una sola ficha a quien entró por dos líneas o formularios, y el
   pago se bloquea mientras no se decida. Reglas: [negocio](./crm-educacion/negocio.md#una-sola-ficha-por-persona).
 - **Pendiente:** publicar ONE (migración `20261218220000_educacion_fichas_unidas`) y después mali-whatsapp. Primer caso real:
   ciclos WA 21889 y 21942.
 - **Pendiente:** correr en producción `crm-educacion-wa-program-backfill.js`: el 18/12 había 4.800 ciclos abiertos sin
   `waProgram`, y sin él ONE no sabe que un ciclo es de zona al elegir asesor.
 
+### 2f. Cambio de equipo del asesor (local, sin commit ni prod, 18/12)
+
+- **Hecho en local:** quien cambia de equipo (CA/EP) termina lo que tiene en curso, no recibe nada nuevo de lo que dejó y lo no
+  trabajado pasa a «Para reasignar». Reglas: [negocio](./crm-educacion/negocio.md#cambio-de-equipo-o-baja-del-asesor).
+  mali-whatsapp guarda lo que dejó (`user_category_exits`) y le deja abrir solo los chats de sus ciclos abiertos ahí. ONE exige la
+  línea del chat al elegir asesor, confirma el cambio de equipo con un resumen y reasigna en grupo desde «Para reasignar».
+- **Probado en local:** pruebas de ONE y mali-whatsapp; en el navegador, cambio de equipo, reasignación en grupo con fallos y lista
+  de «Reasignar». El chat en curso, el cerrado y la línea excluida se comprobaron con las funciones de acceso de mali-whatsapp
+  (la API local corre sin login).
+- **Pendiente:** publicar primero mali-whatsapp (migración `20261218210000_user_category_exits`, que registra a kbaumann en
+  salida de CA) y después ONE (migración `20261218230000_educacion_member_exit_categories`).
+- **Pendiente, para aprobar en producción (preparado, no ejecutado):**
+  - 88 leads de CA por contactar de kbaumann: antes revisar cuáles ya tuvieron respuesta nuestra; con la migración salen en
+    «Para reasignar».
+  - kbaumann queda solo con EP (confirmado por el dueño el 18/12): en mali-whatsapp, editar su usuario y quitarle «Centro y
+    Este» (sede de CA) y General. Al guardar, mali-whatsapp registra su salida de esos dos y sus leads de General por
+    contactar pasan a «Para reasignar» en ONE; los de Centro ya entran en la salida de CA.
+  - 32 de La Molina de asesordeadmision2 para ezurita (reasignar en grupo filtrando por asesor y línea).
+  - 16 de la línea General asignados a quien no tiene General.
+  - Unos 137 ciclos con asesor distinto en ONE y WA: se resuelven en Conflictos.
+  - Correr `crm-educacion-wa-program-backfill.js` (4.754 ciclos abiertos sin sede guardada).
+
 ### 2d. Buscadores y vistas en vivo (local, sin commit ni prod, 18/12)
 
 - **Hecho en local:** todas las listas del CRM buscan por nombre, DNI, teléfono, correo, alumno, curso y sede, sin tildes; Caja y
-  Conflictos de asesores se actualizan solos.
+  Conflictos se actualizan solos.
 - **Pendiente:** publicar ONE y mali-whatsapp juntos, cada uno con su migración de búsqueda (`educacion_search_text` y
   `contact_search_text`). Reescriben las tablas de personas, ciclos, ventas y contactos: aplicarlas fuera de horario.
 - En Llamadas, si la página trae números sin persona en ONE, sus nombres se piden a mali-whatsapp y puede tardar 1–2 s.

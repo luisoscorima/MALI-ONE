@@ -285,6 +285,14 @@ test('El asesor confirma o descarta un pago que no cuadra, con el ciclo cerrado 
   assert.equal(await unclear(other.id), false);
   await assert.rejects(resolve(other.id, false, 'otra vez'), /ya no está por confirmar/);
 
+  // «Cerrar ciclos» en la bandeja de conflictos: lo hace coordinación, no el asesor.
+  const idle = await make('inactivo', {}, null);
+  const close = (isCoordinator: boolean) => new EducacionOpportunityService(db as never)
+    .patchCommercial(idle.id, { stageSlug: 'inactividad', close: true, note: 'Ciclo antiguo' }, { actorEmail, isCoordinator });
+  await assert.rejects(close(false), /automática/);
+  await close(true);
+  assert.equal((await opp(idle.id)).closeReason, 'inactividad');
+
   const open = await make('abierto', { stageSlug: 'pago_reportado', paymentReviewPending: true }, `${key}-3`);
   await resolve(open.id, false, 'No depositó');
   const after = await opp(open.id);

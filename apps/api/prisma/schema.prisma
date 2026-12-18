@@ -1189,6 +1189,8 @@ model EducacionMember {
   categories   String[]
   includeLines String[]
   excludeLines String[]
+  /// Equipos que dejó (ca, ep…): termina sus leads en curso; lo no trabajado pasa a «Para reasignar»
+  exitCategories String[] @default([])
   /// Pertenece a Educación y no es Master: su rol y equipo se cambian desde ONE
   editable     Boolean  @default(false)
   updatedAt    DateTime @updatedAt

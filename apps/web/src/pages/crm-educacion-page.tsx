@@ -10,6 +10,8 @@ import { PageHeader } from '@/components/page-header';
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { CopyableValue } from '@/components/copyable-value';
 import { useToast } from '@/contexts/toast-context';
+import { useConfirm } from '@/hooks/use-confirm';
+import { confirmDistribute } from '@/lib/crm-educacion-distribute';
 import {
   api, ApiRequestError, CRM_EDUCATION_PAYMENT_METHODS, type CrmEducationAccess, type CrmEducationPaymentMethod, type EducationArea, type EducationCatalog, type EducationCategoryScope,
   type EducationContact, type EducationCycle, type EducationCycleCounts, type EducationCycleView,
@@ -289,6 +291,7 @@ function CrmEducacionWorkspace({ access, canManageTeam }: { access: Exclude<CrmE
   const [reviewEntryError, setReviewEntryError] = useState('');
   const [managementCatalog, setManagementCatalog] = useState<EducationManagementCatalog>({ advisors: [], statuses: [] });
   const [managementSaving, setManagementSaving] = useState(false);
+  const confirm = useConfirm();
   const [distributing, setDistributing] = useState<'carga' | 'equitativo' | null>(null);
   const [paymentCyclePrefill, setPaymentCyclePrefill] = useState('');
   const [ingestingProspectia, setIngestingProspectia] = useState(false);
@@ -649,6 +652,7 @@ function CrmEducacionWorkspace({ access, canManageTeam }: { access: Exclude<CrmE
   async function distributeLeads(modo: 'carga' | 'equitativo') {
     setDistributing(modo);
     try {
+      if (!await confirmDistribute(confirm, categoria, modo)) return;
       const result = await api.distributeCrmEducation({ categoria, channel, q: debouncedOpportunityQ, modo });
       toast.success(`${result.assigned} ciclos asignados${result.conflicts ? ` · ${result.conflicts} grupos requieren revisión` : ""}`);
       await Promise.all([loadContacts(), loadCycles(), loadReviewEntries()]);

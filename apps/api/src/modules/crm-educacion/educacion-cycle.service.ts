@@ -9,14 +9,14 @@ import { randomUUID } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
-import { EducacionShiftService, toReassignWhere } from './educacion-shift.service';
+import { EducacionShiftService, reassignPeople, toReassignWhere } from './educacion-shift.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
 import { MAX_TOUCHES, recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { missingReportData } from './educacion-sale-data';
 import { cycleSearch, personSearch, searchWords } from './educacion-search';
 import { EducacionCaptacionService } from './educacion-captacion.service';
 import type { Captacion } from './educacion-captacion';
-import { assignGroup, advisorsForCategory, pickLeastLoaded, lockProgram, programOwner, withProspectiaAccount } from './educacion-advisor';
+import { assignGroup, advisorsForCategory, linesOf, opensLines, pickLeastLoaded, lockProgram, programOwner, withProspectiaAccount } from './educacion-advisor';
 import { opportunityIdForWaCycle } from './educacion-wa-cycle';
 import {
   EDUCACION_LEGACY_STAGE_MAP,
@@ -197,27 +197,32 @@ export class EducacionCycleService {
 
     const toEmail = input.advisorEmail.trim().toLowerCase();
     const directory = await this.waQueue?.advisorDirectory();
-    const listed = (directory ?? []).some(
+    const lineByCycle = await this.waQueue?.lineByCycle().catch(() => undefined);
+    const listed = (directory ?? []).find(
       (advisor) => advisor.email?.trim().toLowerCase() === toEmail,
     );
     if (input.relaxEligibility) {
       if (!directory || !listed) {
         throw new BadRequestException('El asesor no está en el directorio de Educación');
       }
-    } else if (!directory || !advisorsForCategory(directory, opp.category).includes(toEmail)) {
-      throw new BadRequestException('El asesor no está habilitado para este programa');
+    } else if (!directory || !advisorsForCategory(directory, opp.category, [], linesOf([opp], lineByCycle)).includes(toEmail)) {
+      throw new BadRequestException('El asesor no está habilitado para este programa o para la línea de WhatsApp del ciclo');
     }
     const agents = input.relaxEligibility ? null : await this.prospectia?.agentEmails();
     const { ids, updated } = await this.prisma.$transaction(async tx => {
       await lockProgram(tx, opp.personId, opp.category);
       const rows = await tx.educacionOpportunity.findMany({
         where: { personId: opp.personId, category: opp.category, closedAt: null },
-        select: { id: true, advisorEmail: true, waProgram: true, prospectiaConversationId: true },
+        select: { id: true, advisorEmail: true, waCycleId: true, waProgram: true, prospectiaConversationId: true },
       });
       if (!rows.some(row => row.id === opp.id)) throw new BadRequestException('El ciclo ya no está abierto en este programa');
-      // Se asignan juntos: el asesor necesita la sede de mali-whatsapp de cada ciclo (Norte, Centro, Sur).
-      if (!input.relaxEligibility && !advisorsForCategory(directory!, opp.category, rows.map(row => row.waProgram)).includes(toEmail)) {
-        throw new BadRequestException('El asesor no tiene en mali-whatsapp la sede de este ciclo');
+      // Se asignan juntos: el asesor necesita la sede (Norte, Centro, Sur) y la línea del chat de cada ciclo en mali-whatsapp.
+      const lines = linesOf(rows, lineByCycle);
+      if (input.relaxEligibility && !opensLines(listed!, lines)) {
+        throw new BadRequestException('El asesor no puede abrir en mali-whatsapp la línea de este ciclo');
+      }
+      if (!input.relaxEligibility && !advisorsForCategory(directory!, opp.category, rows.map(row => row.waProgram), lines).includes(toEmail)) {
+        throw new BadRequestException('El asesor no tiene en mali-whatsapp la sede o la línea de este ciclo');
       }
       if (!withProspectiaAccount([toEmail], rows, agents).length) {
         throw new BadRequestException('El asesor no tiene cuenta en Prospectia y el ciclo tiene conversación allá');
@@ -230,6 +235,26 @@ export class EducacionCycleService {
     });
     await this.coverAbsent(ids);
     return updated;
+  }
+
+  /** Quién puede recibir los ciclos abiertos de esta persona y programa: la misma regla de assignFromQueue. */
+  async eligibleAdvisors(opportunityId: string): Promise<string[]> {
+    const opp = await this.prisma.educacionOpportunity.findUnique({
+      where: { id: opportunityId }, select: { personId: true, category: true },
+    });
+    if (!opp) throw new NotFoundException('Oportunidad no encontrada');
+    if (!this.waQueue) return [];
+    const [directory, lineByCycle, rows, agents] = await Promise.all([
+      this.waQueue.advisorDirectory(),
+      this.waQueue.lineByCycle().catch(() => undefined),
+      this.prisma.educacionOpportunity.findMany({
+        where: { personId: opp.personId, category: opp.category, closedAt: null },
+        select: { waCycleId: true, waProgram: true, prospectiaConversationId: true },
+      }),
+      this.prospectia?.agentEmails(),
+    ]);
+    return withProspectiaAccount(
+      advisorsForCategory(directory, opp.category, rows.map(row => row.waProgram), linesOf(rows, lineByCycle)), rows, agents);
   }
 
   /** El titular recién asignado puede estar ausente hoy: otro disponible cubre y la titularidad no cambia. */
@@ -328,6 +353,7 @@ export class EducacionCycleService {
     if (!input.isCoordinator) throw new ForbiddenException('Solo el coordinador puede repartir la cola');
     if (!this.waQueue) throw new BadRequestException('mali-whatsapp no configurado: no hay lista de asesores');
     const directory = await this.waQueue.advisorDirectory();
+    const lineByCycle = await this.waQueue.lineByCycle().catch(() => undefined);
     const categoria = input.categoria === 'all' ? null : input.categoria;
     const where: Prisma.EducacionOpportunityWhereInput = {
       closedAt: null, OR: [{ advisorEmail: null }, { advisorEmail: '' }],
@@ -351,10 +377,12 @@ export class EducacionCycleService {
       const assigned = await this.prisma.$transaction(async tx => {
         await lockProgram(tx, personId, category);
         const rows = await tx.educacionOpportunity.findMany({
-          where: { ...where, personId, category }, select: { id: true, advisorEmail: true, waProgram: true, prospectiaConversationId: true },
+          where: { ...where, personId, category },
+          select: { id: true, advisorEmail: true, waCycleId: true, waProgram: true, prospectiaConversationId: true },
         });
         if (!rows.length) return null;
-        const eligible = withProspectiaAccount(advisorsForCategory(directory, category, rows.map(row => row.waProgram)), rows, agents);
+        const eligible = withProspectiaAccount(
+          advisorsForCategory(directory, category, rows.map(row => row.waProgram), linesOf(rows, lineByCycle)), rows, agents);
         available = this.shifts ? await this.shifts.filterAvailable(eligible, dayKey) : eligible;
         const owner = await programOwner(tx, personId, category, eligible);
         if (owner.hasOwner && !owner.email) { conflicts++; return null; }
@@ -999,7 +1027,7 @@ export class EducacionCycleService {
       if (advisor) clauses.push({ advisorEmail: advisorIs });
       if (view === 'unassigned') clauses.push({ OR: [{ advisorEmail: null }, { advisorEmail: '' }] });
       if (view === 'overdue') clauses.push(registeredTask, { nextActionAt: { lte: now } });
-      if (view === 'to_reassign') clauses.push(toReassignWhere(now));
+      if (view === 'to_reassign') clauses.push(toReassignWhere(now, await reassignPeople(this.prisma)));
     }
     const inCategory: Prisma.EducacionOpportunityWhereInput = params.categoria === 'otros' ? { category: { notIn: ['ca', 'ep'] } }
       : params.categoria && params.categoria !== 'all' ? { category: params.categoria } : {};
@@ -1303,7 +1331,9 @@ export class EducacionCycleService {
       const key = email?.trim().toLowerCase();
       if (key && !emails.has(key)) emails.set(key, 0);
     }
-    const eligible = new Map(directory.flatMap(advisor => advisor.email && advisorsForCategory([advisor], 'general').length
+    // También quien atiende una línea incluida a mano aunque no sea asesor comercial (La Molina).
+    const eligible = new Map(directory.flatMap(advisor => advisor.email
+      && (advisorsForCategory([advisor], 'general').length || advisor.included_lines?.length)
       ? [[advisor.email.toLowerCase(), advisor] as const] : []));
     for (const email of eligible.keys()) if (!emails.has(email)) emails.set(email, 0);
     const users = await this.prisma.user.findMany({
@@ -1315,6 +1345,8 @@ export class EducacionCycleService {
     return [...emails].map(([email, cycles]) => ({
       email, name: names.get(email)?.trim() || email, cycles,
       all_programs: !!eligible.get(email)?.all_programs, programs: eligible.get(email)?.programs ?? [],
+      /** Puede recibir leads (en Reasignar en grupo); cada ciclo se valida igual al guardar. */
+      can_receive: eligible.has(email),
     })).sort((a, b) => a.name.localeCompare(b.name, 'es') || a.email.localeCompare(b.email));
   }
 

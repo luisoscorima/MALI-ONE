@@ -45,6 +45,8 @@ export type IntakeCaptureInput = {
   waCycleId?: number;
   /** Programa del ciclo en mali-whatsapp (ca, ep, norte, centro, sur). */
   waProgram?: string;
+  /** phone_number_id de la línea por la que llegó: el asesor debe poder abrirla. */
+  waLine?: string;
   waContactId?: number;
   /** Más señales para reconocer al contacto (WhatsApp sin teléfono, Prospectia, DNI). */
   documentId?: string;
@@ -301,7 +303,7 @@ export class EducacionIntakeService {
       }
 
       const now = new Date();
-      const advisorEmail = await initialAdvisor(tx, person.id, category, directory, input.advisorEmail, input.waProgram);
+      const advisorEmail = await initialAdvisor(tx, person.id, category, directory, input.advisorEmail, input.waProgram, input.waLine);
       const created = await tx.educacionOpportunity.create({
         data: {
           personId: person.id,

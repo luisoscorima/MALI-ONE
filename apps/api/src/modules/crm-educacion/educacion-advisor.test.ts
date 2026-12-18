@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { advisorsForCategory, pickLeastLoaded, withProspectiaAccount } from './educacion-advisor';
+import { advisorsForCategory, linesOf, opensLines, pickLeastLoaded, withProspectiaAccount } from './educacion-advisor';
+import { toReassignWhere } from './educacion-shift.service';
 
 describe('reparto automático en ONE', () => {
   const directory = [
@@ -50,5 +51,49 @@ describe('reparto automático en ONE', () => {
       batch.set(pick, (batch.get(pick) ?? 0) + 1);
     }
     assert.deepEqual(Object.fromEntries(batch), { 'a@mali.pe': 3, 'b@mali.pe': 2, 'c@mali.pe': 2 });
+  });
+});
+
+describe('línea del lead y cambio de equipo', () => {
+  const directory = [
+    { email: 'kbaumann@mali.pe', role: 'asesor_comercial', programs: ['ep', 'centro'], lines: ['ep1', 'ca1'], exit_categories: ['ca'] },
+    { email: 'adm2@mali.pe', role: 'asesor_comercial', programs: ['ca', 'centro'], lines: ['ca1'] },
+    { email: 'ezurita@mali.pe', role: 'coordinador', programs: [], lines: ['molina'], included_lines: ['molina'] },
+    { email: 'todo@mali.pe', role: 'asesor_comercial', all_programs: true, programs: [], lines: null },
+    { email: 'viejo@mali.pe', role: 'asesor_comercial', programs: ['ca'] },
+  ];
+
+  it('exige poder abrir la línea; sin dato de WA (versión anterior) no filtra', () => {
+    assert.deepEqual(advisorsForCategory(directory, 'ca', [], ['ca1']), ['adm2@mali.pe', 'todo@mali.pe', 'viejo@mali.pe']);
+    assert.deepEqual(advisorsForCategory(directory, 'ca', []), ['adm2@mali.pe', 'todo@mali.pe', 'viejo@mali.pe']);
+  });
+
+  it('La Molina: solo quien la abre, y quien la tiene incluida aunque sea coordinador', () => {
+    assert.deepEqual(advisorsForCategory(directory, 'ca', ['ca'], ['molina']), ['ezurita@mali.pe', 'todo@mali.pe', 'viejo@mali.pe']);
+  });
+
+  it('quien dejó CA no recibe CA aunque aún abra sus líneas; relaxEligibility solo mira la línea', () => {
+    assert.ok(!advisorsForCategory(directory, 'ca', [], ['ca1']).includes('kbaumann@mali.pe'));
+    assert.ok(opensLines(directory[0], ['ca1', null]));
+    assert.ok(!opensLines(directory[1], ['molina']));
+  });
+
+  it('la línea de cada ciclo sale del snapshot por waCycleId', () => {
+    assert.deepEqual(linesOf([{ waCycleId: 1 }, { waCycleId: null }, { waCycleId: 9 }], new Map([[1, 'ca1']])), ['ca1', null, null]);
+    assert.deepEqual(linesOf([{ waCycleId: 1 }]), [null]);
+  });
+
+  it('Para reasignar: cambio de equipo y bajas; sin copia de personas nadie cuenta como baja', () => {
+    const now = new Date('2026-12-18T12:00:00Z');
+    const base = toReassignWhere(now);
+    assert.equal(base.OR?.length, 1);
+    const where = toReassignWhere(now, { active: ['kbaumann@mali.pe'], exits: [{ email: 'kbaumann@mali.pe', categories: ['ca'] }] });
+    assert.equal(where.OR?.length, 3);
+    const [, exit, gone] = where.OR!;
+    assert.deepEqual(exit.category, { in: ['ca'] });
+    assert.deepEqual(exit.stageSlug, { not: 'pago_reportado' });
+    assert.deepEqual(exit.OR?.[1], { inactivitySide: 'lead', lastInteractionAt: { lte: new Date('2026-12-15T12:00:00Z') } });
+    assert.deepEqual(gone.advisorEmail, { notIn: ['kbaumann@mali.pe', ''], mode: 'insensitive' });
+    assert.equal(toReassignWhere(now, { active: [], exits: [] }).OR?.length, 1);
   });
 });

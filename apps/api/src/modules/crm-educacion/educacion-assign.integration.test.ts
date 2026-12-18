@@ -1,4 +1,4 @@
-import { EducacionShiftService } from './educacion-shift.service';
+import { EducacionShiftService, toReassignWhere } from './educacion-shift.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { limaDayKey } from './educacion-stages';
 import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ test('asignación por programa, continuidad histórica y reparto concurrente', a
   assert.equal(url.pathname, '/mali_one_crm_test');
   const db = new PrismaClient({ datasources: { db: { url: url.href } } });
   const phone = String(randomInt(900000000, 999999999));
-  const directory = { advisorDirectory: async () => [
+  const directory = { lineByCycle: async () => new Map(), advisorDirectory: async () => [
     { email: 'ana@example.test', role: 'asesor_comercial', programs: ['ca'] },
     { email: 'carlos@example.test', role: 'asesor_comercial', programs: ['ep'] },
     { email: 'pedro@example.test', role: 'asesor_comercial', all_programs: true },
@@ -74,7 +74,7 @@ test('toques de titular y cobertura, restitución sin mensaje y publicación a W
   const phone = String(randomInt(900000000, 999999999));
   const owner = phone + '@example.test', cover = 'c' + owner;
   const waCycleId = Number(phone);
-  const directory = { advisorDirectory: async () => [owner, cover].map(email => ({
+  const directory = { lineByCycle: async () => new Map(), advisorDirectory: async () => [owner, cover].map(email => ({
     email, role: 'asesor_comercial', programs: ['ca'],
   })) };
   const intake = new EducacionIntakeService(db as never, undefined, directory as never);
@@ -126,7 +126,7 @@ test('asignar desde el chat: llegada unida a otro ciclo y ciclo cerrado por la m
   const first = Number(phone), joined = first + 1;
   const ana = 'ana@example.test', pedro = 'pedro@example.test';
   const waQueue = {
-    advisorDirectory: async () => [ana, pedro].map(email => ({ email, role: 'asesor_comercial', programs: ['ca'] })),
+    lineByCycle: async () => new Map(), advisorDirectory: async () => [ana, pedro].map(email => ({ email, role: 'asesor_comercial', programs: ['ca'] })),
     read: async () => ({ status: 'ok', rows: [{ id: joined, stage_slug: 'contactado' }] }),
   };
   const intake = new EducacionIntakeService(db as never, undefined, waQueue as never);
@@ -160,4 +160,60 @@ test('asignar desde el chat: llegada unida a otro ciclo y ciclo cerrado por la m
 
   await close('mali_one');
   await assert.rejects(cycles.assignByWaCycleId({ ...coord, waCycleId: joined }), /no se reabre/);
+});
+
+test('cambio de equipo: «Para reasignar» y la línea del chat al reasignar', async context => {
+  const url = new URL(process.env.CRM_IMPORT_ONE_URL ?? '');
+  assert.equal(url.host, '127.0.0.1:5433');
+  assert.equal(url.pathname, '/mali_one_crm_test');
+  const db = new PrismaClient({ datasources: { db: { url: url.href } } });
+  const phone = String(randomInt(900000000, 999999999));
+  const kb = `kb-${phone}@example.test`, ana = `ana-${phone}@example.test`, ez = `ez-${phone}@example.test`;
+  const directory = {
+    lineByCycle: async () => new Map([[Number(phone), 'molina']]),
+    advisorDirectory: async () => [
+      { email: kb, role: 'asesor_comercial', programs: ['ep'], lines: ['ep1', 'ca1'], exit_categories: ['ca'] },
+      { email: ana, role: 'asesor_comercial', programs: ['ca'], lines: ['ca1'] },
+      { email: ez, role: 'coordinador', programs: [], lines: ['molina'], included_lines: ['molina'] },
+    ],
+  };
+  const intake = new EducacionIntakeService(db as never, undefined, directory as never);
+  const add = async (category: 'ca' | 'ep') => (await intake.ingestCapture({
+    sourceChannel: 'widget', externalId: randomUUID(), category, phone, forceNewCycle: true,
+  })).opportunity.id;
+  const ids = { contact: await add('ca'), progress: await add('ca'), waiting: await add('ca'), paid: await add('ca'), ep: await add('ep') };
+  const { personId } = await db.educacionOpportunity.findUniqueOrThrow({ where: { id: ids.contact } });
+  context.after(async () => {
+    await db.educacionCapture.deleteMany({ where: { personId } });
+    await db.educacionPerson.delete({ where: { id: personId } });
+    await db.$disconnect();
+  });
+  const old = new Date(Date.now() - 4 * 86_400_000);
+  const set = (id: string, data: object) => db.educacionOpportunity.update({ where: { id }, data: { advisorEmail: kb, ...data } });
+  await set(ids.contact, { stageSlug: 'por_contactar', assignedAt: new Date() });
+  await set(ids.progress, { stageSlug: 'interesado', inactivitySide: 'lead', lastInteractionAt: new Date() });
+  await set(ids.waiting, { stageSlug: 'promesa_de_compra', inactivitySide: 'lead', lastInteractionAt: old });
+  await set(ids.paid, { stageSlug: 'pago_reportado', inactivitySide: 'lead', lastInteractionAt: old });
+  await set(ids.ep, { stageSlug: 'por_contactar', assignedAt: new Date() });
+  const listed = async (people?: Parameters<typeof toReassignWhere>[1]) => (await db.educacionOpportunity.findMany({
+    where: { AND: [toReassignWhere(new Date(), people), { personId }] }, select: { id: true },
+  })).map(row => row.id).sort();
+  // Sin datos de personas, nada de esto entra; con la salida de CA, lo por contactar y lo que espera 3 días al cliente.
+  assert.deepEqual(await listed(), []);
+  assert.deepEqual(await listed({ active: [kb, 'otro@example.test'], exits: [{ email: kb, categories: ['ca'] }] }),
+    [ids.contact, ids.waiting].sort());
+  // Dejó de trabajar: todo lo abierto salvo el pago reportado.
+  assert.deepEqual(await listed({ active: ['otro@example.test'], exits: [] }), [ids.contact, ids.progress, ids.waiting, ids.ep].sort());
+
+  // El chat del ciclo es de La Molina: Ana (CA sin esa línea) no puede; quien la tiene incluida sí, aunque sea coordinadora.
+  await db.educacionOpportunity.update({ where: { id: ids.contact }, data: { waCycleId: Number(phone) } });
+  const scoped = db.$extends({ query: { educacionOpportunity: {
+    findMany({ args, query }) { args.where = { ...args.where, personId }; return query(args); },
+  } } });
+  const cycles = new EducacionCycleService(scoped as never, directory as never);
+  const actor = { isCoordinator: true, actorEmail: 'coord@example.test' };
+  await assert.rejects(cycles.assignFromQueue({ ...actor, opportunityId: ids.contact, advisorEmail: ana }), /línea/);
+  assert.deepEqual(await cycles.eligibleAdvisors(ids.contact), [ez]);
+  await cycles.assignFromQueue({ ...actor, opportunityId: ids.contact, advisorEmail: ez });
+  assert.equal((await db.educacionOpportunity.findUniqueOrThrow({ where: { id: ids.contact } })).advisorEmail, ez);
 });

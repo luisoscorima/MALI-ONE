@@ -35,7 +35,7 @@ function makeService(
     }),
   };
   return {
-    service: new EducacionCycleService(prisma as never, { advisorDirectory: async () => directory } as never),
+    service: new EducacionCycleService(prisma as never, { lineByCycle: async () => new Map(), advisorDirectory: async () => directory } as never),
     ownershipCreates,
     updates,
   };
@@ -141,7 +141,7 @@ describe('assignByWaCycleId · puente chat WA', () => {
     };
     const service = new EducacionCycleService(
       prisma as never,
-      { advisorDirectory: async () => [] } as never,
+      { lineByCycle: async () => new Map(), advisorDirectory: async () => [] } as never,
     );
     await assert.rejects(
       () => service.assignByWaCycleId({

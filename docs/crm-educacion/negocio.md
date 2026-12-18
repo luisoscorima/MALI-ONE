@@ -166,10 +166,13 @@ línea puede llegar como alguien nuevo.
 - **ONE reconoce solo** por contacto de WhatsApp, identificador de WhatsApp, contacto de Prospectia, documento, correo,
   teléfono y, si no hay nada más, @usuario. Prospectia no envía el @usuario.
 - **Fichas repetidas (18/12/2026):** si dos fichas que escribieron por su cuenta comparten teléfono, correo o documento, salen
-  en Coordinador → «Fichas repetidas». Un alumno con los datos del papá no cuenta, ni dos fichas con documentos distintos.
+  en Coordinador → «Conflictos», como «Ficha repetida». Un alumno con los datos del papá no cuenta, ni dos fichas con documentos distintos.
 - **Decide el coordinador**, nunca el asesor ni el sistema: «Unir en una ficha» o «Son personas distintas» (no vuelve a
-  avisar). Al unir elige qué ficha manda, qué ciclos abiertos son la misma compra (se cierran como duplicados; uno con pago no
+  avisar). Cada ficha enlaza a sus chats de WhatsApp y Prospectia para leer la historia. Al unir elige qué ficha manda, qué ciclos abiertos son la misma compra (se cierran como duplicados; uno con pago no
   se puede cerrar) y qué asesor queda en cada programa si había dos.
+- **Unir varias a la vez:** en cada par queda la ficha más antigua, sigue el asesor del ciclo más reciente y no se cierra ningún
+  ciclo. Con pago, o si ese asesor no puede atender todos los ciclos, se decide uno por uno.
+- **Confirmación:** antes de unir, una o varias, ONE resume lo que hará y avisa de que no se puede separar después.
 - **Sin ningún dato en común**, el coordinador las une desde la ficha → Familia → buscar → «Es la misma persona».
 - **Mientras no se decida**, no se reporta un pago si la otra ficha tiene un ciclo abierto del mismo programa. La asesora ve el
   aviso en ONE y en el chat. Corregir un pago observado por Caja sí se puede.
@@ -208,7 +211,9 @@ Reglas automáticas:
 - **Toque:** un día con al menos un intento nuestro en un canal; se cuenta uno por canal y por día (llamada, mali-whatsapp,
   Prospectia, masivo, manual). Cuando el cliente responde, los toques vuelven a cero y la etapa no cambia.
 - **Para reasignar:** un ciclo con 3 días en «Por contactar» desde que se le asignó asesor aparece en la vista del coordinador.
-  El sistema no reasigna solo. El plazo se reinicia con cada reasignación.
+  El sistema no reasigna solo. El plazo se reinicia con cada reasignación. También aparecen los casos de
+  [cambio de equipo](#cambio-de-equipo-o-baja-del-asesor). El coordinador puede reasignarlos uno a uno o en grupo (marcados,
+  página o todo el filtro), con un resumen antes de guardar; lo que el asesor elegido no puede atender queda en una lista de fallos.
 - **Antes de cerrar por Inactividad** ONE mira la última actividad en mali-whatsapp y Prospectia. Si alguna no responde, no
   cierra.
 - **A mano solo** Evaluando, Interesado, Promesa de compra y No interesado, en ONE, mali-whatsapp o Prospectia. Las demás
@@ -246,8 +251,9 @@ Una observación vencida sigue en Pendientes hasta que se registra un toque; un 
 - El reparto agrupa los pendientes por persona y programa y cuenta los ciclos efectivamente asignados. Si hay titulares abiertos distintos o un titular inhabilitado, el grupo queda para revisión.
 - Leer o responder un chat, cubrir al titular y enviar plantillas no cambian la asignación. Si el lead está libre se puede responder y queda pendiente de reparto.
 - WhatsApp y Prospectia no sustituyen al titular de ONE. Los casos con titular distinto entre ONE y WhatsApp van a la bandeja
-  «Conflictos de asesores» (coordinación/admin), que se resuelve uno por uno o marcando varios: conservar el asesor de ONE,
-  el último asignado, el de WhatsApp u otro, o cerrar por inactividad. Con pago reportado se decide uno por uno. Un lote cerrado de 189 casos (15/12/2026) se puede sincronizar automáticamente tras
+  «Conflictos» (coordinación/admin), junto con las fichas repetidas. Se filtra por tipo y motivo, y se resuelve uno por uno, por
+  marcados, por página o por todo el filtro: conservar el asesor de ONE, el último asignado, el de WhatsApp u otro, o cerrar
+  por inactividad (solo coordinación). Con pago reportado se decide uno por uno. Un lote cerrado de 189 casos (15/12/2026) se puede sincronizar automáticamente tras
   revalidar: 146 con titular solo en ONE → WhatsApp; 43 con toma y atención en WhatsApp y sin titular en ONE → se reconoce
   ese asesor en ONE. El resto lo decide coordinación con la evidencia (dos asesores, toma, último mensaje, toques, pagos).
 
@@ -271,6 +277,26 @@ analista y master → las tres vistas; sin rol → no entra. Vale para usuarios 
 tenga un rol en mali-whatsapp: entonces manda ese rol.
 
 **Equipo** = categoría Cursos de Arte o Extensión Profesional. Mover de equipo cambia qué leads recibe; general y zonas se conservan.
+
+### Cambio de equipo o baja del asesor
+
+El asesor que cambia de equipo termina lo que tiene en curso, no recibe nada nuevo del equipo que dejó y lo no trabajado pasa al
+equipo actual. Antes de guardar, «Asesores disponibles» muestra cuántos leads abiertos, por contactar, promesas y pagos reportados
+tiene en el equipo que deja.
+
+| Lo que tenía en el equipo que dejó | Qué pasa |
+|---|---|
+| Por contactar | Pasa a «Para reasignar» de inmediato |
+| En curso (contactado, evaluando, interesado, promesa) | Lo conserva y sigue abriendo el chat en mali-whatsapp. Si el cliente lleva 3 días sin responder, pasa a «Para reasignar» (solo para quien cambió de equipo) |
+| Sin trabajar | Se cierra por inactividad con los plazos de siempre (30 días en CA, 60 en EP) y queda como su historial |
+| Pago reportado | Lo conserva hasta que Caja lo revise |
+| Cerrado | Es historial; no va a «Para reasignar». Si el cliente vuelve, es un ciclo nuevo para alguien actual de esa categoría |
+
+Si la persona deja de trabajar (sin rol en mali-whatsapp), todos sus leads abiertos, salvo el pago reportado, van a «Para
+reasignar». Si la copia de personas está vacía no se asume ninguna baja. Las líneas excluidas siguen bloqueadas siempre.
+
+**Línea del lead:** solo recibe un lead quien puede abrir en mali-whatsapp la línea de su chat. Quien tiene una línea incluida a mano
+la atiende aunque sea coordinador (La Molina, línea 52: solo ezurita). Los permisos de línea de mali-whatsapp son intencionales.
 
 **Horario:** el día sin turno es descanso y no entra al reparto. Lo marcado en el calendario de disponibilidad manda sobre el horario. Las
 horas, el almuerzo y el día remoto son solo informativos.

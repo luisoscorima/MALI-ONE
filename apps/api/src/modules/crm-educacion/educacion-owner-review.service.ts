@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
-import { advisorsForCategory, lockProgram } from './educacion-advisor';
+import { advisorsForCategory, linesOf, lockProgram } from './educacion-advisor';
+import { whatsappConversationUrl } from './educacion-cycle.service';
 import { approvedOwners } from './educacion-owner-batch';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 
@@ -94,8 +95,11 @@ export class EducacionOwnerReviewService {
       const group = rows.filter(x => x.personId === row.personId && x.category === row.category);
       // Como el cierre automático: la última interacción de cualquier lado, o la creación si no hay ninguna.
       const activity = [row.lastInteractionAt, remote.get(wa.id)?.last_interaction_at].map(at => at ? +new Date(at) : 0);
-      return [{ ...reviewCase(row,wa,group,advisorsForCategory(advisors,row.category,group.map(x => x.waProgram))),
-        last_activity: new Date(Math.max(...activity) || row.createdAt).toISOString(), search: texts.get(row.id) ?? '' }];
+      const chat = whatsappConversationUrl(remote.get(wa.id)?.conversation_id);
+      const lines = group.map(x => remote.get(x.waCycleId!)?.wa_phone_number_id);
+      return [{ ...reviewCase(row,wa,group,advisorsForCategory(advisors,row.category,group.map(x => x.waProgram),lines)),
+        last_activity: new Date(Math.max(...activity) || row.createdAt).toISOString(), search: texts.get(row.id) ?? '',
+        conversations: chat ? [{ kind: 'whatsapp' as const, url: chat, date: row.createdAt.toISOString() }] : [] }];
     }).sort((a,b) => Number(b.payment)-Number(a.payment) || a.cycle-b.cycle);
   }
 
@@ -106,7 +110,7 @@ export class EducacionOwnerReviewService {
     if (!row?.waCycleId) throw stale();
     const to = email(target);
     const { advisors } = await this.wa.fetchEducationManagementCatalogs(true);
-    const eligible = advisorsForCategory(advisors,row.category,[row.waProgram]);
+    const eligible = advisorsForCategory(advisors,row.category,[row.waProgram],linesOf([row],await this.queue.lineByCycle()));
     if (!eligible.includes(to)) throw new BadRequestException('Asesor sin habilitación para el programa');
     const result = await this.db.$transaction(async tx => {
       await lockProgram(tx,row.personId,row.category);

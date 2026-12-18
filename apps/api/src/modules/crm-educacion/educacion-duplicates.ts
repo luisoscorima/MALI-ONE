@@ -65,7 +65,7 @@ export function duplicateNotice(duplicates: Duplicate[], category: string): stri
     const cycle = cycles.find(row => row.stage_slug === 'pago_reportado') ?? cycles[0];
     if (cycle) return `Este cliente ya tiene otra ficha (${duplicate.name}) con un ciclo abierto de ${cycle.advisor_email ?? 'nadie aún'}`
       + `${cycle.stage_slug === 'pago_reportado' ? ' y un pago reportado' : ''}. `
-      + 'Pide a coordinación que lo resuelva en «Fichas repetidas» antes de reportar el pago.';
+      + 'Pide a coordinación que lo resuelva en «Conflictos» antes de reportar el pago.';
   }
   return null;
 }

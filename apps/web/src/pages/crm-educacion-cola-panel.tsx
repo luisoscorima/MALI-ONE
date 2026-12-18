@@ -12,6 +12,8 @@ import {
 import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
+import { useConfirm } from '@/hooks/use-confirm';
+import { confirmDistribute } from '@/lib/crm-educacion-distribute';
 import {
   api, type EducationCategoryScope,
 } from '@/lib/api';
@@ -20,11 +22,10 @@ import { CrmEducacionCajaPanel } from './crm-educacion-caja-panel';
 import { PaymentDialog } from './crm-educacion-payment-dialog';
 import { StudentEditor } from './crm-educacion-payment-participant';
 import { FamilyPanel } from './crm-educacion-family-panel';
-import { CrmEducacionDuplicatesPanel } from './crm-educacion-duplicates-panel';
-import { CrmEducacionOwnerReviewPanel } from './crm-educacion-owner-review-panel';
+import { CrmEducacionConflictsPanel } from './crm-educacion-conflicts-panel';
 import { downloadLeadsTemplate, readLeadsFile } from '@/lib/crm-educacion-leads-import';
 import {
-  Badge, Button, Card, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
+  Badge, Button, Card, Checkbox, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, DialogTrigger, Input, Label, Pagination, Popover, PopoverContent, PopoverTrigger,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Tabs, TabsContent, TabsList, TabsTrigger,
@@ -35,7 +36,7 @@ type Queue = Awaited<ReturnType<typeof api.listCrmEducationQueue>>;
 type QueueItem = Queue['items'][number];
 type Detail = Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
 type Mode = 'advisor' | 'team' | 'caja';
-type View = 'cycles' | 'queue' | 'management' | 'owners' | 'duplicates';
+type View = 'cycles' | 'queue' | 'management' | 'conflicts';
 type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
 const pageSize = 25;
 const stageSystems: Record<string, string> = {
@@ -109,7 +110,7 @@ const kpiTones = {
 const pendingNote = 'Observados de Caja, no leídos, por contactar y observaciones para hoy.';
 const activeNote = 'Contactado, evaluando, interesado, promesa de compra y pago reportado.';
 /** Pendientes / Activos / Cerrados; el coordinador suma «Por resolver». */
-const listTabs: Record<Exclude<View, 'management' | 'owners' | 'duplicates'>, ListTab[]> = {
+const listTabs: Record<Exclude<View, 'management' | 'conflicts'>, ListTab[]> = {
   cycles: [
     { id: 'pending', label: 'Pendientes', params: { view: 'portfolio', bucket: 'pending' }, description: pendingNote,
       kpi: { label: 'Pendientes', note: 'Para atender hoy', icon: Inbox, tone: kpiTones.other } },
@@ -127,8 +128,8 @@ const listTabs: Record<Exclude<View, 'management' | 'owners' | 'duplicates'>, Li
     { id: 'closed', label: 'Cerrados', params: { view: 'all_cycles', bucket: 'closed' } },
     { id: 'all_cycles', label: 'Todos', params: { view: 'all_cycles' } },
     { id: 'to_reassign', label: 'Para reasignar', params: { view: 'to_reassign' }, resolve: true,
-      description: 'Tres días o más en Por contactar desde que se asignó el asesor, sin ningún intento.',
-      kpi: { label: 'Para reasignar', note: '3 días sin intentar', icon: Clock, tone: kpiTones.other } },
+      description: 'Tres días o más en Por contactar desde que se asignó el asesor; lo que dejó quien cambió de equipo (por contactar, o 3 días sin respuesta del cliente) y lo de quien dejó de trabajar. Los pagos reportados se quedan con su asesor.',
+      kpi: { label: 'Para reasignar', note: 'Sin intento o de otro equipo', icon: Clock, tone: kpiTones.other } },
     { id: 'unassigned', label: 'Para repartir', params: { view: 'unassigned' }, resolve: true,
       description: 'Clientes con un ciclo sin asesor (importados o sin repartir). Los reparte el coordinador.',
       kpi: { label: 'Para repartir', note: 'Sin asesor', icon: UserRoundPlus, tone: kpiTones.other } },
@@ -339,13 +340,11 @@ export function CrmEducacionColaPanel({ categoria, access, teamWorkContent, onTe
     <Tabs value={view} onValueChange={value => setView(value as View)}>
       {mode === 'team' && <TabsList aria-label="Trabajo del equipo">
           <TabsTrigger value="queue">Cola del equipo</TabsTrigger>
-          <TabsTrigger value="owners">Conflictos de asesores</TabsTrigger>
-          <TabsTrigger value="duplicates">Fichas repetidas</TabsTrigger>
+          <TabsTrigger value="conflicts">Conflictos</TabsTrigger>
           <TabsTrigger value="management">Asesores disponibles</TabsTrigger>
       </TabsList>}
       {view === 'management' ? <TabsContent value="management">{teamWorkContent}</TabsContent>
-        : view === 'owners' ? <TabsContent value="owners" className="pt-2"><CrmEducacionOwnerReviewPanel /></TabsContent>
-        : view === 'duplicates' ? <TabsContent value="duplicates" className="pt-2"><CrmEducacionDuplicatesPanel /></TabsContent>
+        : view === 'conflicts' ? <TabsContent value="conflicts" className="pt-2"><CrmEducacionConflictsPanel /></TabsContent>
         : <TabsContent value={view} className="pt-2">
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
             view={view} advisors={advisors ?? []} actor={email}
@@ -433,7 +432,7 @@ function rowDate(item: QueueItem, toReassign: boolean) {
 
 function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged }: {
   categoria: EducationCategoryScope;
-  view: Exclude<View, 'management' | 'owners' | 'duplicates'>;
+  view: Exclude<View, 'management' | 'conflicts'>;
   advisors: Advisor[];
   actor: string;
   advisor: string;
@@ -462,7 +461,11 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   const [relatedRow, setRelatedRow] = useState<QueueItem>();
   const [boardRow, setBoardRow] = useState<QueueItem>();
   const toast = useToast();
+  const confirm = useConfirm();
   const [distributing, setDistributing] = useState<'carga' | 'equitativo' | null>(null);
+  // Marcados de cualquier página.
+  const [marked, setMarked] = useState<Map<string, QueueItem>>(new Map());
+  const [batch, setBatch] = useState<QueueItem[] | 'all' | null>(null);
   const row = relatedRow ?? queue?.items.find(item => item.id === selection);
   const live = useLiveRefresh();
   // Recarga por aviso en vivo: sin esqueleto de carga y sin cerrar la ficha abierta.
@@ -544,6 +547,7 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     setPage(1);
     setSelection('');
     setRelatedRow(undefined);
+    setMarked(new Map());
   }
   function openTab(id: string) {
     setTab(id);
@@ -561,7 +565,9 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
   async function distribute(modo: 'carga' | 'equitativo') {
     setDistributing(modo);
     try {
-      const result = await api.distributeCrmEducation({ categoria: (params.categoria ?? 'all') as EducationCategoryScope, modo });
+      const scope = (params.categoria ?? 'all') as EducationCategoryScope;
+      if (!await confirmDistribute(confirm, scope, modo)) return;
+      const result = await api.distributeCrmEducation({ categoria: scope, modo });
       toast.success(`${result.assigned} ciclos asignados${result.conflicts ? ` · ${result.conflicts} grupos requieren revisión` : ''}`);
       resetList();
       setRevision(value => value + 1);
@@ -570,6 +576,15 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     } finally {
       setDistributing(null);
     }
+  }
+  // Reasignar en grupo: solo ciclos de ONE (los de mali-whatsapp sin ciclo en ONE no se asignan desde aquí).
+  const pageItems = (queue?.items ?? []).filter(item => item.origin === 'one');
+  function mark(list: QueueItem[], value: boolean) {
+    setMarked(before => {
+      const next = new Map(before);
+      for (const item of list) if (value) next.set(item.id, item); else next.delete(item.id);
+      return next;
+    });
   }
   const kpis = tabs.filter(item => item.kpi);
   const mainTabs = tabs.filter(item => !item.resolve);
@@ -703,6 +718,16 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
           </div>}
         </div>
         {active.description && <p className="text-xs text-muted-foreground">{active.description}</p>}
+        {tab === 'to_reassign' && queue?.can_assign && <div className="flex flex-wrap items-center gap-3">
+          <Label className="flex items-center gap-2 text-sm font-normal">
+            <Checkbox checked={pageItems.length > 0 && pageItems.every(item => marked.has(item.id))}
+              onCheckedChange={value => mark(pageItems, value === true)} />Marcar esta página
+          </Label>
+          <Button type="button" size="sm" disabled={!marked.size}
+            onClick={() => setBatch([...marked.values()])}>Reasignar marcados ({marked.size})</Button>
+          <Button type="button" size="sm" variant="outline" disabled={!queue?.total} onClick={() => setBatch('all')}>
+            Reasignar todo el filtro ({queue?.total ?? 0})</Button>
+        </div>}
         {tab === 'unassigned' && <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={Boolean(distributing) || !counts.unassigned} onClick={() => void distribute('carga')}
             title="Cada lead va al asesor con menos ciclos abiertos">{distributing === 'carga' ? 'Asignando…' : 'Repartir por carga'}</Button>
@@ -734,7 +759,9 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
               {queue.items.map(item => {
                 const selected = row?.person.id === item.person.id;
                 const date = rowDate(item, active.params.view === 'to_reassign');
-                return <li key={item.id}>
+                return <li key={item.id} className="flex items-center">
+                  {tab === 'to_reassign' && queue.can_assign && item.origin === 'one' && <Checkbox className="ml-4" aria-label={`Marcar ${personName(item.person) || 'cliente'}`}
+                    checked={marked.has(item.id)} onCheckedChange={value => mark([item], value === true)} />}
                   <button type="button" aria-current={selected ? 'true' : undefined}
                     onClick={() => { setRelatedRow(undefined); setSelection(item.id); }}
                     className={`flex w-full items-center gap-3 border-l-2 px-4 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent focus-visible:outline-none ${selected ? 'border-l-primary bg-accent' : 'border-l-transparent'}`}>
@@ -753,6 +780,8 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
         {queue && queue.total > pageSize && <Pagination className="border-t p-3" page={queue.page}
           totalPages={Math.ceil(queue.total / pageSize)} onPageChange={next => { setPage(next); setSelection(''); setRelatedRow(undefined); }} />}
       </Card>
+      {batch && <ReassignBatch items={batch} params={params} advisors={advisors} onClose={() => setBatch(null)}
+        onDone={() => { resetList(); setRevision(value => value + 1); onOwnersChanged(); }} />}
       {row ? <div className="lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
         <ClientDetail key={row.id} {...detailProps} onBack={resetSelection} row={row} />
       </div>
@@ -768,6 +797,102 @@ function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersC
     setSelection('');
     setRelatedRow(undefined);
   }
+}
+
+/**
+ * «Para reasignar» en grupo: elige asesor, confirma con un resumen y guarda uno a uno. Cada cliente se valida en el
+ * servidor (programa, sede y línea de WhatsApp); lo que no se pudo queda en la lista de fallos.
+ */
+function ReassignBatch({ items, params, advisors, onClose, onDone }: {
+  items: QueueItem[] | 'all'; params: QueueParams; advisors: Advisor[]; onClose: () => void; onDone: () => void;
+}) {
+  const confirm = useConfirm();
+  const [rows, setRows] = useState<QueueItem[] | undefined>(Array.isArray(items) ? items : undefined);
+  const [error, setError] = useState('');
+  const [target, setTarget] = useState('');
+  const [progress, setProgress] = useState<number | null>(null);
+  const [failures, setFailures] = useState<string[]>([]);
+  const stop = useRef(false);
+  // El filtro de cuando se abrió: la lista de atrás puede cambiar mientras tanto.
+  const [filter] = useState(params);
+  useEffect(() => {
+    if (items !== 'all') return;
+    let cancelled = false;
+    // Todo el filtro, página por página (un cliente por fila, como la lista).
+    void (async () => {
+      const found: QueueItem[] = [];
+      for (let page = 1; ; page++) {
+        const result = await api.listCrmEducationQueue({ ...filter, byClient: true, limit: 100, page });
+        found.push(...result.items.filter(item => item.origin === 'one'));
+        if (cancelled || page * 100 >= result.total || !result.items.length) break;
+      }
+      if (!cancelled) setRows(found);
+    })().catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista'); });
+    return () => { cancelled = true; };
+  }, [items, filter]);
+  const options = advisors.filter(item => item.can_receive);
+  const busy = progress !== null;
+  const byOwner = Object.entries((rows ?? []).reduce<Record<string, number>>((acc, item) => {
+    const name = advisorName(advisors, item.advisor_email);
+    acc[name] = (acc[name] ?? 0) + 1;
+    return acc;
+  }, {})).sort((a, b) => b[1] - a[1]);
+
+  async function run() {
+    if (!rows?.length || !target) return;
+    const name = advisorName(advisors, target);
+    if (!await confirm({
+      title: `¿Reasignar ${rows.length} ${rows.length === 1 ? 'cliente' : 'clientes'} a ${name}?`,
+      description: [
+        ...byOwner.map(([owner, count]) => `• ${count} de ${owner}.`),
+        '• Cambian todos sus ciclos abiertos del mismo programa. Los demás programas conservan su asesor.',
+        `• Se guardan uno a uno: si ${name} no puede atender el programa, la sede o la línea de WhatsApp de alguno, ese queda en la lista de fallos.`,
+        '• El cambio también se envía a mali-whatsapp y Prospectia.',
+        '',
+        'Riesgo: no hay un botón para deshacerlo en grupo. Para corregir hay que reasignar cliente por cliente.',
+      ].join('\n'),
+      confirmLabel: 'Sí, reasignar',
+    })) return;
+    stop.current = false;
+    const failed: string[] = [];
+    let done = 0;
+    for (const item of rows) {
+      if (stop.current) break;
+      setProgress(done + failed.length);
+      if (item.advisor_email?.toLowerCase() === target) { done += 1; continue; }
+      try {
+        await api.assignCrmEducationOpportunity(item.id, { advisor_email: target, reason: 'Reasignación en grupo desde «Para reasignar»' });
+        done += 1;
+      } catch (cause) {
+        failed.push(`${personName(item.person) || 'Cliente'}: ${cause instanceof Error ? cause.message : 'no se pudo'}`);
+      }
+    }
+    setProgress(null);
+    setFailures(failed);
+    onDone();
+    if (!failed.length) onClose();
+  }
+
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+    <DialogContent>
+      <DialogHeader><DialogTitle>Reasignar en grupo</DialogTitle>
+        <DialogDescription>{rows ? `${rows.length} ${rows.length === 1 ? 'cliente' : 'clientes'} de «Para reasignar».` : 'Contando los clientes del filtro…'}</DialogDescription>
+      </DialogHeader>
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
+      {byOwner.length > 0 && <ul className="max-h-32 list-disc overflow-y-auto pl-5 text-sm text-muted-foreground">
+        {byOwner.map(([owner, count]) => <li key={owner}>{count} de {owner}</li>)}</ul>}
+      <Picker label="Nuevo asesor" options={options.map(item => [item.email, item.name])} value={target} onChange={setTarget} />
+      {busy && <p role="status" className="text-sm">Guardando {progress} de {rows?.length}…</p>}
+      {failures.length > 0 && <AlertBanner variant="error">
+        {failures.length} sin reasignar. Siguen en «Para reasignar».
+        <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-5">{failures.map(text => <li key={text}>{text}</li>)}</ul>
+      </AlertBanner>}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={busy ? () => { stop.current = true; } : onClose}>{busy ? 'Detener' : 'Cerrar'}</Button>
+        <Button type="button" disabled={busy || !rows?.length || !target} onClick={() => void run()}>Reasignar {rows?.length ?? ''}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
 }
 
 /** Nombre, curso, participante y avisos de un ciclo (lista y tablero). */
@@ -1253,6 +1378,7 @@ function CycleDetail({ live, row, advisors, actor, canAssign, fromTeamView, onSa
   onAssigned: () => void;
 }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [tab, setTab] = useState('resumen');
   const [activityFilter, setActivityFilter] = useState<TimelineKind | 'todo'>('todo');
   const [dialog, setDialog] = useState<'assign' | 'contact' | 'not_paid' | 'interest' | null>(null);
@@ -1262,8 +1388,19 @@ function CycleDetail({ live, row, advisors, actor, canAssign, fromTeamView, onSa
   const [error, setError] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
-  const eligible = advisors.filter(item => item.all_programs ||
-    (row.category === 'general' ? item.programs.length > 0 : item.programs.includes(row.category)));
+  // Quién puede recibirlo (programa, sede y línea del chat) lo dice la API; si no responde, la regla por programa.
+  const [allowed, setAllowed] = useState<string[] | 'loading' | null>(null);
+  useEffect(() => {
+    if (dialog !== 'assign') return;
+    let cancelled = false;
+    setAllowed('loading');
+    void api.listCrmEducationEligibleAdvisors(row.id).then(list => { if (!cancelled) setAllowed(list); },
+      () => { if (!cancelled) setAllowed(null); });
+    return () => { cancelled = true; };
+  }, [dialog, row.id]);
+  const eligible = Array.isArray(allowed) ? advisors.filter(item => allowed.includes(item.email.toLowerCase()))
+    : allowed === 'loading' ? [] : advisors.filter(item => item.all_programs ||
+      (row.category === 'general' ? item.programs.length > 0 : item.programs.includes(row.category)));
   const [target, setTarget] = useState('');
   const [stageDraft, setStageDraft] = useState('');
   const [observationDraft, setObservationDraft] = useState('');
@@ -1287,6 +1424,26 @@ function CycleDetail({ live, row, advisors, actor, canAssign, fromTeamView, onSa
     });
     return () => { cancelled = true; };
   }, [revision, row.can_open, row.id, live]);
+
+  async function assign() {
+    const from = detail?.advisor_email;
+    const program = programLabel(row.category);
+    if (!await confirm({
+      title: `¿${from ? 'Reasignar' : 'Asignar'} este cliente a ${advisorName(advisors, target)}?`,
+      description: [
+        from ? `• Lo deja ${advisorName(advisors, from)} y ya no le aparecerá en su bandeja de ${program}.` : '• Hoy no tiene asesor.',
+        `• Cambian todos sus ciclos abiertos de ${program}. Los demás programas conservan su asesor.`,
+        '• El cambio también se envía a mali-whatsapp y Prospectia.',
+        '',
+        'Si te equivocas, puedes volver a reasignarlo. Los dos cambios quedan en el historial.',
+      ].join('\n'),
+      confirmLabel: from ? 'Sí, reasignar' : 'Sí, asignar',
+    })) return;
+    await save(async () => {
+      await api.assignCrmEducationOpportunity(row.id, { advisor_email: target });
+      onAssigned();
+    }, 'Asesor actualizado.');
+  }
 
   async function save(action: () => Promise<unknown>, message: string) {
     setBusy(true);
@@ -1649,14 +1806,12 @@ function CycleDetail({ live, row, advisors, actor, canAssign, fromTeamView, onSa
           <DialogHeader><DialogTitle>{detail?.advisor_email ? 'Reasignar lead' : 'Asignar lead'}</DialogTitle>
             <DialogDescription>El cambio se propaga a mali-whatsapp y Prospectia.</DialogDescription></DialogHeader>
           <p className="text-sm text-muted-foreground">Se actualizarán todos los ciclos abiertos de esta persona en {programLabel(row.category)}. Los demás programas conservan su asesor.</p>
-          {!eligible.length && <p>No hay asesores disponibles para este programa.</p>}
+          {allowed === 'loading' ? <p className="text-sm text-muted-foreground">Buscando quién puede atenderlo…</p>
+            : !eligible.length && <p>No hay asesores que puedan atender este programa y su línea de WhatsApp.</p>}
           <Picker label="Asesor" options={eligible.map(item => [item.email, item.name])} value={target} onChange={setTarget} />
           <DialogFooter>
             <DialogClose asChild><Button type="button" variant="outline">Cancelar</Button></DialogClose>
-            <Button disabled={busy || !target || target === detail?.advisor_email} onClick={() => void save(async () => {
-              await api.assignCrmEducationOpportunity(row.id, { advisor_email: target });
-              onAssigned();
-            }, 'Asesor actualizado.')}>Guardar</Button>
+            <Button disabled={busy || !target || target === detail?.advisor_email} onClick={() => void assign()}>Guardar</Button>
           </DialogFooter>
         </>}
         {dialog === 'interest' && <>

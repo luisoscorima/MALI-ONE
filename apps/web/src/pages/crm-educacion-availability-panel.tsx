@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertBanner } from '@/components/feedback';
 import { useAuth } from '@/contexts/auth-context';
 import { useToast } from '@/contexts/toast-context';
+import { useConfirm } from '@/hooks/use-confirm';
 import { matchesSearch } from '@/lib/crm-educacion-search';
 import { api, type CrmEducationMember } from '@/lib/api';
 import {
@@ -32,6 +33,7 @@ const WEEK: [number, string][] = [[1, 'Lun'], [2, 'Mar'], [3, 'Mié'], [4, 'Jue'
 /** Personas de mali-whatsapp: rol y equipo se cambian aquí o allá; lo demás solo se lee. */
 export function CrmEducacionAvailabilityPanel({ canManage }: { canManage: boolean }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const { user } = useAuth();
   const [data, setData] = useState<Awaited<ReturnType<typeof api.listCrmEducationTeam>>>();
   const [error, setError] = useState('');
@@ -44,9 +46,35 @@ export function CrmEducacionAvailabilityPanel({ canManage }: { canManage: boolea
       .catch(err => setError(err instanceof Error ? err.message : 'No se pudo cargar el equipo'));
   }, []);
 
+  /** Asesor que deja CA o EP: qué tiene abierto ahí y qué pasará con eso, antes de guardar. */
+  async function confirmTeamChange(member: CrmEducationMember, team: 'ca' | 'ep') {
+    const leaving = (member.team === 'ambos' ? ['ca', 'ep'] as const : member.team ? [member.team] : []).filter(item => item !== team);
+    if (member.role !== 'asesor_comercial' || !leaving.length) return true;
+    const count = (stage?: string) => Promise.all(leaving.map(categoria => api.listCrmEducationQueue({
+      view: 'all_open', advisor: member.email, categoria, stage, limit: 1, totalsOnly: true,
+    }).then(result => result.total))).then(totals => totals.reduce((a, b) => a + b, 0));
+    const [open, toContact, promises, payments] = await Promise.all(
+      [undefined, 'por_contactar', 'promesa_de_compra', 'pago_reportado'].map(count));
+    const names = leaving.map(item => TEAMS[item]).join(' y ');
+    const n = (value: number) => value.toLocaleString('es-PE');
+    return confirm({
+      title: `¿Pasar a ${member.name} a ${TEAMS[team]}?`,
+      description: [
+        `Deja ${names}. Hoy tiene ahí ${n(open)} lead${open === 1 ? '' : 's'} abierto${open === 1 ? '' : 's'}:`,
+        `• ${n(toContact)} por contactar: pasan de inmediato a «Para reasignar».`,
+        `• ${n(promises)} promesa${promises === 1 ? '' : 's'} de compra y los demás en curso: los conserva y sigue abriendo sus chats. Si el cliente lleva 3 días sin responder, pasan a «Para reasignar».`,
+        `• ${n(payments)} pago${payments === 1 ? '' : 's'} reportado${payments === 1 ? '' : 's'}: los conserva hasta que Caja los revise.`,
+        '',
+        `Lo que no trabaje se cierra por inactividad con los plazos de siempre (30 días en CA, 60 en EP). No recibe leads nuevos de ${names}.`,
+      ].join('\n'),
+      confirmLabel: 'Sí, cambiar de equipo',
+    });
+  }
+
   async function change(member: CrmEducationMember, next: { role?: string; team?: 'ca' | 'ep' }) {
     setSaving(member.email);
     try {
+      if (next.team && !await confirmTeamChange(member, next.team)) return;
       const saved = await api.updateCrmEducationMember(member.email, next);
       setData(current => current && { ...current,
         members: current.members.map(row => row.email === saved.email ? { ...row, ...saved } : row) });

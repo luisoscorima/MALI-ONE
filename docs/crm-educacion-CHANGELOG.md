@@ -2,6 +2,27 @@
 
 Formato: entradas en orden inverso (lo más reciente arriba). Cada mejora del módulo debe registrarse aquí.
 
+## [2026-12-18] — Cambio de equipo del asesor (local, sin commit)
+
+- «Para reasignar» suma, de quien cambió de equipo, lo por contactar del equipo que dejó y lo que lleva 3 días sin respuesta del
+  cliente; y de quien dejó de trabajar, todo lo abierto. El pago reportado se queda con su asesor (`toReassignWhere`).
+- `EducacionMember.exitCategories` guarda los equipos que dejó (de `exit_categories` de mali-whatsapp).
+- Elegir asesor exige la línea del chat del lead (snapshot `wa_phone_number_id`) y acepta a quien la tiene incluida a mano, también
+  con `relaxEligibility`. Nuevo `GET opportunities/:id/eligible-advisors` para la lista de «Reasignar».
+- «Asesores disponibles» pide confirmación al cambiar de equipo, con sus leads abiertos, por contactar, promesas y pagos reportados.
+- «Para reasignar» en grupo: casillas, página o todo el filtro; elige asesor, confirma con resumen, guarda uno a uno con «Detener»
+  y lista de fallos.
+
+## [2026-12-18] — Conflictos: asesores y fichas repetidas en un solo panel (local, sin commit)
+
+- Coordinador → «Conflictos» reemplaza a «Conflictos de asesores» y «Fichas repetidas». Filtra por tipo, motivo, antigüedad y texto,
+  y acciona por registro, marcados, página o todo el filtro. Si mali-whatsapp no responde, las fichas repetidas siguen disponibles.
+- Fichas repetidas: unir varias o marcarlas como personas distintas. La unión masiva no cierra ciclos y deja fuera los pagos.
+- Unir fichas, una o varias, siempre pide confirmación con un resumen y el riesgo de mezclar a dos personas.
+- Reasignar y repartir también piden confirmación con un resumen. Repartir cuenta los ciclos reales, sin los filtros de la pantalla.
+- Cada registro enlaza a sus chats de WhatsApp y Prospectia.
+- Corregido: «Cerrar ciclos» fallaba siempre, porque `patchCommercial` rechazaba Inactividad. Ahora la acepta solo de coordinación al cerrar.
+
 ## [2026-12-18] — Llamadas de Anura al buzón de voz (local, sin commit)
 
 - Una saliente que Anura da como contestada con menos de 5 s cobrados queda como «Buzón de voz» (`mapResult`): el buzón del

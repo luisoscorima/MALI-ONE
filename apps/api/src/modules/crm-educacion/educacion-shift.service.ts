@@ -5,7 +5,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { isBackgroundProcess } from '../../core/process-role';
 import { WhatsappCrmClientService } from '../crm/whatsapp-crm-client.service';
-import { advisorsForCategory, pickLeastLoaded, withProspectiaAccount } from './educacion-advisor';
+import { advisorsForCategory, linesOf, pickLeastLoaded, withProspectiaAccount } from './educacion-advisor';
 import { recordReply, recordTouch, type TouchChannel } from './educacion-touch';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
 import { ProspectiaClientService } from './prospectia/prospectia-client.service';
@@ -23,13 +23,40 @@ export const AVAILABILITY_HORIZON_DAYS = 14;
 const PRESENCE_TTL_MS = 5 * 60_000;
 /** Días en Por contactar desde que se asignó el asesor antes de pasar al coordinador para reasignar. */
 export const REASSIGN_DAYS = 3;
-/** Para reasignar: con asesor, 3 días en Por contactar contados desde la asignación (se reinicia al reasignar). */
-export const toReassignWhere = (now = new Date()): Prisma.EducacionOpportunityWhereInput => ({
-  closedAt: null,
-  advisorEmail: { not: null },
-  stageSlug: 'por_contactar',
-  assignedAt: { lte: new Date(now.getTime() - REASSIGN_DAYS * 24 * 60 * 60_000) },
-});
+/** Personas de mali-whatsapp para «Para reasignar»: correos con rol y equipos que cada uno dejó. */
+export type ReassignPeople = { active: string[]; exits: Array<{ email: string; categories: string[] }> };
+
+export async function reassignPeople(db: Pick<PrismaService, 'educacionMember'>): Promise<ReassignPeople> {
+  const members = (await db.educacionMember.findMany({ select: { email: true, role: true, exitCategories: true } }))
+    .filter(member => member.role);
+  return {
+    active: members.map(member => member.email),
+    exits: members.filter(member => member.exitCategories.length)
+      .map(member => ({ email: member.email, categories: member.exitCategories })),
+  };
+}
+
+/**
+ * Para reasignar (abiertos, con asesor): 3 días en Por contactar desde la asignación (se reinicia al reasignar). Quien
+ * cambió de equipo: en lo que dejó, lo por contactar de inmediato y lo que lleva 3 días esperando respuesta del cliente.
+ * Quien dejó de trabajar (sin rol en mali-whatsapp): todo. El pago reportado se queda con su asesor hasta que Caja lo revise.
+ */
+export const toReassignWhere = (now = new Date(), people?: ReassignPeople): Prisma.EducacionOpportunityWhereInput => {
+  const ago = new Date(now.getTime() - REASSIGN_DAYS * 24 * 60 * 60_000);
+  const keepsPayment: Prisma.EducacionOpportunityWhereInput = { stageSlug: { not: 'pago_reportado' }, paymentReviewPending: false };
+  const cases: Prisma.EducacionOpportunityWhereInput[] = [{ stageSlug: 'por_contactar', assignedAt: { lte: ago } }];
+  for (const exit of people?.exits ?? []) {
+    cases.push({
+      advisorEmail: { equals: exit.email, mode: 'insensitive' }, category: { in: exit.categories }, ...keepsPayment,
+      OR: [{ stageSlug: 'por_contactar' }, { inactivitySide: 'lead', lastInteractionAt: { lte: ago } }],
+    });
+  }
+  // Sin copia de las personas no se sabe quién se fue: nadie cuenta como dado de baja.
+  if (people?.active.length) {
+    cases.push({ advisorEmail: { notIn: [...people.active, ''], mode: 'insensitive' }, ...keepsPayment });
+  }
+  return { closedAt: null, advisorEmail: { not: null }, OR: cases };
+};
 const EIGHTH_WAIT_MS = 24 * 60 * 60_000;
 /** Pago reportado espera la validación de Caja: no se cierra por tiempo. */
 const NEVER_AUTO_CLOSE = ['pago_reportado'];
@@ -194,7 +221,8 @@ export class EducacionShiftService {
       return { opportunity_id: opp.id, advisor_email: titular, covered_by: currentCover, action: 'skipped' };
     }
     const directory = await this.waQueue.advisorDirectory();
-    const eligible = await this.filterAvailable(withProspectiaAccount(advisorsForCategory(directory, opp.category, [opp.waProgram]),
+    const lines = linesOf([opp], await this.waQueue.lineByCycle().catch(() => undefined));
+    const eligible = await this.filterAvailable(withProspectiaAccount(advisorsForCategory(directory, opp.category, [opp.waProgram], lines),
       [opp], await this.prospectia?.agentEmails()), dayKey);
     const candidates = eligible.filter((e) => e !== titular);
     if (!candidates.length) {

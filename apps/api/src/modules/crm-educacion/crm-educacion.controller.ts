@@ -1206,6 +1206,13 @@ export class CrmEducacionController {
     return this.ownerReview.resolve(id, body.version, body.advisor_email, educacionActorEmail(user), body.reason ?? '');
   }
 
+  /** Quién puede recibir este cliente en su programa (la lista de «Reasignar»). */
+  @Get('opportunities/:id/eligible-advisors')
+  eligibleAdvisors(@Param('id') id: string, @Req() req: Request) {
+    if (!isEducacionCoordinator(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación');
+    return this.cycleService.eligibleAdvisors(id);
+  }
+
   @Post('opportunities/:id/assign')
   assignOpportunity(
     @Param('id') id: string,

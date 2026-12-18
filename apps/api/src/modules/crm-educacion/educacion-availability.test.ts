@@ -64,7 +64,7 @@ describe('disponibilidad de asesores', () => {
       },
     };
     const waQueue = {
-      advisorDirectory: async () => [
+      lineByCycle: async () => new Map(), advisorDirectory: async () => [
         { email: 'titular@mali.pe', role: 'asesor_comercial', programs: ['ca'] },
         { email: 'cubre@mali.pe', role: 'asesor_comercial', programs: ['ca'] },
         { email: 'otro@mali.pe', role: 'asesor_comercial', programs: ['ca'] },

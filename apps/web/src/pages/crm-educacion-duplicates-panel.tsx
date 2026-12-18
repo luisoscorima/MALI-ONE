@@ -1,24 +1,36 @@
-import { useEffect, useRef, useState } from 'react';
-import { useLiveRefresh } from '@/lib/crm-educacion-live';
-import { AlertBanner, EmptyState, TableShellSkeleton } from '@/components/feedback';
+import { useState } from 'react';
+import { AlertBanner } from '@/components/feedback';
+import { useConfirm } from '@/hooks/use-confirm';
 import { useToast } from '@/contexts/toast-context';
 import { api, type CrmEducationDuplicate, type CrmEducationFamily } from '@/lib/api';
+import { advisorChoices, mergeSummary } from '@/lib/crm-educacion-duplicates';
 import { stages } from './crm-educacion-cola-panel';
 import {
-  Badge, Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Label,
+  Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Label,
 } from '@/components/ui';
 
 const day = (iso: string) => new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeZone: 'America/Lima' }).format(new Date(iso));
 type Person = CrmEducationDuplicate['persons'][number];
 type Cycle = Person['cycles'][number];
 
-const cycleText = (cycle: Cycle) => [
+export const cycleText = (cycle: Cycle) => [
   cycle.wa_cycle_id ? `#${cycle.wa_cycle_id}` : null, cycle.category.toUpperCase(), stages[cycle.stage_slug] || cycle.stage_slug,
   cycle.interest, cycle.advisor_email ?? 'Sin asesor', day(cycle.created_at),
 ].filter(Boolean).join(' · ');
 
-const personData = (person: Person) =>
+export const personData = (person: Person) =>
   [...person.phones, person.email, person.document_id ? `Doc. ${person.document_id}` : null].filter(Boolean).join(' · ') || 'Sin datos de contacto';
+
+/** Enlaces a los chats de una persona; se abren en otra pestaña. */
+export function ChatLinks({ conversations }: { conversations: CrmEducationFamily['members'][number]['conversations'] }) {
+  if (!conversations.length) return null;
+  return <span className="flex flex-wrap gap-x-3 gap-y-1">
+    {conversations.map(item => <a key={item.url} href={item.url} target="_blank" rel="noreferrer"
+      className="text-primary underline underline-offset-4">
+      Chat de {item.kind === 'whatsapp' ? 'WhatsApp' : 'Prospectia'} · {day(item.date)}
+    </a>)}
+  </span>;
+}
 
 /** Aviso en la ficha y al reportar un pago: este cliente parece tener otra ficha. */
 export function DuplicateNotice({ duplicates }: { duplicates?: CrmEducationFamily['duplicates'] }) {
@@ -26,60 +38,15 @@ export function DuplicateNotice({ duplicates }: { duplicates?: CrmEducationFamil
   return <AlertBanner variant="info">
     Este cliente parece tener otra ficha: {duplicates.map(row => [row.name, ...new Set(row.open_cycles.map(cycle =>
       `${cycle.category.toUpperCase()} con ${cycle.advisor_email ?? 'nadie aún'}`))].join(', ')).join('; ')}.
-    {' '}Coordinación lo resuelve en «Fichas repetidas».
+    {' '}Coordinación lo resuelve en «Conflictos».
   </AlertBanner>;
-}
-
-/** Coordinador → Fichas repetidas: la misma persona que entró por otra línea, formulario o número. */
-export function CrmEducacionDuplicatesPanel() {
-  const [items, setItems] = useState<CrmEducationDuplicate[]>();
-  const [error, setError] = useState('');
-  const [deciding, setDeciding] = useState<CrmEducationDuplicate>();
-  const [reload, setReload] = useState(0);
-  const live = useLiveRefresh(30_000);
-  const loaded = useRef(false);
-
-  useEffect(() => {
-    let alive = true;
-    void api.listCrmEducationDuplicates()
-      .then(rows => { if (alive) { setItems(rows); setError(''); loaded.current = true; } })
-      .catch(cause => { if (alive && !loaded.current) setError(cause instanceof Error ? cause.message : 'No se pudo cargar la lista'); });
-    return () => { alive = false; };
-  }, [reload, live]);
-
-  return <div className="space-y-4">
-    <div className="flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h3 className="text-lg font-semibold">Fichas repetidas{items ? ` (${items.length})` : ''}</h3>
-        <p className="text-sm text-muted-foreground">
-          Dos fichas con el mismo teléfono, correo o documento. Decide si son la misma persona o dos distintas, por ejemplo una pareja que comparte correo.
-        </p>
-      </div>
-      <Button type="button" variant="outline" onClick={() => setReload(value => value + 1)}>Actualizar</Button>
-    </div>
-    {error && <AlertBanner variant="error">{error}</AlertBanner>}
-    {!error && !items && <TableShellSkeleton rows={6} />}
-    {items && !items.length && <EmptyState title="No hay fichas repetidas" />}
-    <ul className="space-y-3">{items?.map(item => <li key={item.id} className="space-y-3 rounded-lg border p-3 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex flex-wrap gap-2">{item.shared.map(text => <Badge key={text} variant="secondary">Mismo {text}</Badge>)}</span>
-        <Button type="button" size="sm" variant="outline" onClick={() => setDeciding(item)}>Decidir</Button>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">{item.persons.map(person => <div key={person.id}>
-        <p className="font-medium">{person.name}</p>
-        <p className="break-words text-muted-foreground">{personData(person)}</p>
-        <ul className="mt-1 space-y-0.5">{person.cycles.filter(cycle => !cycle.closed).map(cycle => <li key={cycle.id}>{cycleText(cycle)}</li>)}</ul>
-      </div>)}</div>
-    </li>)}</ul>
-    {deciding && <DuplicateDialog item={deciding} onClose={() => setDeciding(undefined)}
-      onResolved={() => { setDeciding(undefined); setReload(value => value + 1); }} />}
-  </div>;
 }
 
 export function DuplicateDialog({ item, onClose, onResolved }: {
   item: CrmEducationDuplicate; onClose: () => void; onResolved: () => void;
 }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [keepId, setKeepId] = useState(item.persons[0].id);
   const [closing, setClosing] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -89,15 +56,7 @@ export function DuplicateDialog({ item, onClose, onResolved }: {
   const other = item.persons.find(person => person.id !== keepId)!;
   const open = item.persons.flatMap(person => person.cycles).filter(cycle => !cycle.closed);
   const staying = open.filter(cycle => !closing.has(cycle.id));
-  // Un solo asesor por programa: si hay más de uno, lo elige el coordinador entre quienes pueden atender todos los ciclos.
-  const programs = [...new Set(staying.map(cycle => cycle.category))].flatMap(category => {
-    const cycles = staying.filter(cycle => cycle.category === category);
-    const owners = [...new Set(cycles.flatMap(cycle => cycle.advisor_email?.toLowerCase() ?? []))];
-    const eligible = cycles[0].eligible.filter(email => cycles.every(cycle => cycle.eligible.includes(email)));
-    const settled = owners.length === 0
-      || (owners.length === 1 && (cycles.every(cycle => cycle.advisor_email) || eligible.includes(owners[0])));
-    return settled ? [] : [{ category, owners, eligible: [...eligible].sort((a, b) => Number(owners.includes(b)) - Number(owners.includes(a))) }];
-  });
+  const programs = advisorChoices(staying);
   const ready = programs.every(row => row.eligible.includes(picked[row.category]));
 
   async function run(action: () => Promise<unknown>, message: string) {
@@ -114,6 +73,20 @@ export function DuplicateDialog({ item, onClose, onResolved }: {
     }
   }
 
+  async function merge() {
+    const advisors = programs.map(row => ({ category: row.category, email: picked[row.category] }));
+    if (!await confirm({ title: '¿Unir estas dos fichas?', description: mergeSummary(item, keepId, closing, advisors),
+      confirmLabel: 'Sí, unir', variant: 'destructive' })) return;
+    await run(() => api.mergeCrmEducationPersons(keep.id, { person_id: other.id, close_cycle_ids: [...closing], advisors }),
+      'Las dos fichas ahora son una.');
+  }
+
+  async function distinct() {
+    if (!await confirm({ title: '¿Son personas distintas?', confirmLabel: 'Sí, son distintas',
+      description: `${keep.name} y ${other.name} quedan como dos fichas. No se vuelve a avisar de este par y cada una puede reportar sus pagos.` })) return;
+    await run(() => api.distinctCrmEducationPersons(keep.id, other.id), 'Quedan como dos personas.');
+  }
+
   return <Dialog open onOpenChange={value => { if (!value && !busy) onClose(); }}>
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
       <DialogHeader>
@@ -125,11 +98,11 @@ export function DuplicateDialog({ item, onClose, onResolved }: {
       <div className="space-y-4 text-sm">
         <fieldset className="space-y-2" disabled={busy}>
           <legend className="font-medium">Ficha que queda (su nombre y datos mandan)</legend>
-          {item.persons.map(person => <label key={person.id} className="flex items-start gap-2 rounded-md border p-2">
+          {item.persons.map(person => <div key={person.id} className="space-y-1 rounded-md border p-2"><label className="flex items-start gap-2">
             <input type="radio" name="keep" className="mt-1" checked={keepId === person.id} onChange={() => setKeepId(person.id)} />
             <span className="min-w-0"><span className="font-medium">{person.name}</span>
               <span className="block break-words text-muted-foreground">{personData(person)} · desde {day(person.created_at)}</span></span>
-          </label>)}
+          </label><ChatLinks conversations={person.conversations} /></div>)}
         </fieldset>
         {open.length > 0 && <fieldset className="space-y-2" disabled={busy}>
           <legend className="font-medium">Ciclos abiertos: marca los que son la misma compra para cerrarlos como duplicados</legend>
@@ -157,11 +130,8 @@ export function DuplicateDialog({ item, onClose, onResolved }: {
       <DialogFooter>
         <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>Cancelar</Button>
         {item.shared.length > 0 && <Button type="button" variant="outline" disabled={busy}
-          onClick={() => void run(() => api.distinctCrmEducationPersons(keep.id, other.id), 'Quedan como dos personas.')}>Son personas distintas</Button>}
-        <Button type="button" disabled={busy || !ready} onClick={() => void run(() => api.mergeCrmEducationPersons(keep.id, {
-          person_id: other.id, close_cycle_ids: [...closing],
-          advisors: programs.map(row => ({ category: row.category, email: picked[row.category] })),
-        }), 'Las dos fichas ahora son una.')}>{busy ? 'Uniendo…' : 'Unir en una ficha'}</Button>
+          onClick={() => void distinct()}>Son personas distintas</Button>}
+        <Button type="button" disabled={busy || !ready} onClick={() => void merge()}>{busy ? 'Uniendo…' : 'Unir en una ficha'}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

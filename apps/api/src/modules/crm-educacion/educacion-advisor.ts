@@ -27,9 +27,9 @@ export async function programOwner(tx: Prisma.TransactionClient, personId: strin
 }
 
 export async function initialAdvisor(tx: Prisma.TransactionClient, personId: string, category: string,
-  directory: AdvisorDirectory, actor?: string | null, waProgram?: string | null) {
+  directory: AdvisorDirectory, actor?: string | null, waProgram?: string | null, waLine?: string | null) {
   await lockProgram(tx, personId, category);
-  const eligible = advisorsForCategory(directory, category, [waProgram]);
+  const eligible = advisorsForCategory(directory, category, [waProgram], [waLine]);
   if (!eligible.length) return null;
   const owner = await programOwner(tx, personId, category, eligible);
   const fallback = actor?.trim().toLowerCase();
@@ -65,23 +65,47 @@ export async function assignGroup(tx: Prisma.TransactionClient, rows: Array<{ id
 /** Programas de mali-whatsapp que son sedes: el asesor necesita esa sede, no basta con CA. */
 export const WA_SEDE_PROGRAMS = ['norte', 'centro', 'sur'];
 
+type DirectoryAdvisor = {
+  email?: string; role?: string; all_programs?: boolean; programs?: string[];
+  /** phone_number_id de las líneas que abre en mali-whatsapp (con las del equipo que dejó); null: todas. Sin el dato, no filtra. */
+  lines?: string[] | null;
+  /** Líneas incluidas a mano: las atiende aunque no sea asesor comercial (La Molina → ezurita). */
+  included_lines?: string[];
+  exit_categories?: string[];
+};
+
+/** Puede abrir en mali-whatsapp todas esas líneas. */
+export function opensLines(advisor: DirectoryAdvisor, lines: Array<string | null | undefined>): boolean {
+  return !advisor.lines || lines.every(line => !line || advisor.lines!.includes(line));
+}
+
+/** Línea del último chat de cada ciclo, sacada del snapshot de mali-whatsapp (sin dato, null). */
+export function linesOf(rows: Array<{ waCycleId?: number | null }>, lineByCycle?: Map<number, string>): Array<string | null> {
+  return rows.map(row => (row.waCycleId != null && lineByCycle?.get(row.waCycleId)) || null);
+}
+
 /**
- * Asesores comerciales a los que mali-whatsapp acepta el ciclo (su userWorksArea): acceso a todos los programas de
- * Educación, o el programa de la categoría (CA, EP); para general, cualquier programa. `waPrograms`: programa en
- * mali-whatsapp de cada ciclo que se asigna junto (null si no tiene). Un ciclo de sede (Norte, Centro, Sur) exige esa
- * sede, como mali-whatsapp; los demás, la regla de la categoría.
+ * Asesores comerciales a los que mali-whatsapp acepta el ciclo: acceso a todos los programas de Educación, o el programa
+ * de la categoría (CA, EP); para general, cualquier programa. `waPrograms`: programa en mali-whatsapp de cada ciclo que se
+ * asigna junto (null si no tiene). Un ciclo de sede (Norte, Centro, Sur) exige esa sede, como mali-whatsapp; los demás, la
+ * regla de la categoría. `waLines`: línea del chat de cada ciclo; hay que poder abrirlas todas, y quien las tiene incluidas
+ * a mano las recibe aunque no sea asesor comercial. Si mali-whatsapp no envía líneas, la regla de siempre.
  */
 export function advisorsForCategory(
-  directory: Array<{ email?: string; role?: string; all_programs?: boolean; programs?: string[] }>, category: string,
+  directory: DirectoryAdvisor[], category: string,
   waPrograms: Array<string | null | undefined> = [],
+  waLines: Array<string | null | undefined> = [],
 ): string[] {
   const byProgram = category !== 'general';
   const sedes = [...new Set(waPrograms.filter((p): p is string => !!p && WA_SEDE_PROGRAMS.includes(p)))];
   const needsCategory = !waPrograms.length || waPrograms.some(p => !p || !WA_SEDE_PROGRAMS.includes(p));
-  return [...new Set(directory.flatMap(advisor => advisor.role === 'asesor_comercial' && advisor.email
+  const lines = [...new Set(waLines.filter((line): line is string => !!line))];
+  const byRule = (advisor: DirectoryAdvisor) => advisor.role === 'asesor_comercial'
     && (advisor.all_programs || ((!needsCategory || (byProgram ? advisor.programs?.includes(category) : advisor.programs?.length))
-      && sedes.every(sede => advisor.programs?.includes(sede))))
-    ? [advisor.email.toLowerCase()] : []))].sort();
+      && sedes.every(sede => advisor.programs?.includes(sede))));
+  const included = (advisor: DirectoryAdvisor) => lines.length > 0 && lines.every(line => advisor.included_lines?.includes(line));
+  return [...new Set(directory.flatMap(advisor => advisor.email && opensLines(advisor, lines)
+    && (byRule(advisor) || included(advisor)) ? [advisor.email.toLowerCase()] : []))].sort();
 }
 
 /** Con conversación en Prospectia, solo quien tiene cuenta allá: sin ella no puede contestar. Sin lista, no filtra. */

@@ -131,6 +131,8 @@ export type EducationLeadStatusDefinition = {
 export type WaEducationUser = {
   id: number; email: string; name: string; role: string | null; area: string; extra_areas: string[];
   categories: string[]; include_lines: string[]; exclude_lines: string[]; editable: boolean;
+  /** Equipos que dejó (ca, ep…): termina lo que tiene en curso. Falta si mali-whatsapp aún no lo envía. */
+  exit_categories?: string[];
 };
 
 @Injectable()
@@ -777,7 +779,10 @@ export class WhatsappCrmClientService {
 
   fetchEducationManagementCatalogs(readOnly = false) {
     return this.request<{
-      advisors: Array<{ id: number; label: string; email?: string; role?: string; all_programs?: boolean; programs?: string[]; areas: string[] }>;
+      advisors: Array<{
+        id: number; label: string; email?: string; role?: string; all_programs?: boolean; programs?: string[]; areas: string[];
+        lines?: string[] | null; included_lines?: string[]; exit_categories?: string[];
+      }>;
       statuses: Array<{ id: number; area: string; slug: string; label: string; is_default: boolean }>;
     }>('GET', '/api/crm/education/management-catalogs' + (readOnly ? '?readonly=1' : ''));
   }
@@ -953,6 +958,8 @@ export class WhatsappCrmClientService {
 export interface WaEducationQueueCycle {
   contact_id?: number;
   conversation_id?: number | null;
+  /** Línea de ese chat (phone_number_id): ONE solo ofrece asesores que pueden abrirla. */
+  wa_phone_number_id?: string | null;
   id: number;
   category: string;
   advisor_email: string | null;

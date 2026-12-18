@@ -17,6 +17,7 @@ const rowOf = (user: WaEducationUser) => ({
   email: user.email.trim().toLowerCase(), waUserId: user.id, name: user.name, role: user.role, area: user.area,
   extraAreas: user.extra_areas, categories: user.categories,
   includeLines: user.include_lines, excludeLines: user.exclude_lines, editable: user.editable,
+  exitCategories: user.exit_categories ?? [],
 });
 
 const same = (row: ReturnType<typeof rowOf>, saved?: EducacionMember) => Boolean(saved)
@@ -32,6 +33,7 @@ const view = (member: EducacionMember) => ({
   email: member.email, name: member.name, role: member.role, team: teamOf(member.categories),
   area: member.area, extra_areas: member.extraAreas, categories: member.categories,
   include_lines: member.includeLines, exclude_lines: member.excludeLines, editable: member.editable,
+  exit_categories: member.exitCategories,
 });
 
 /** Personas del CRM Educación: copia de los usuarios de mali-whatsapp (rol, equipo y acceso), que es donde se guardan. */

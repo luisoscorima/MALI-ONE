@@ -274,7 +274,7 @@ export class EducacionChannelApplyService {
       phone: str(payload.phone) ?? undefined, email: str(payload.email) ?? undefined,
       documentId: str(payload.document_id) ?? undefined, waUserId: str(payload.wa_user_id) ?? undefined,
       waUsername: str(payload.wa_username) ?? undefined, waContactId, waCycleId,
-      waProgram: str(payload.category) ?? undefined,
+      waProgram: str(payload.category) ?? undefined, waLine: lineId ?? undefined,
       interestCourse: sourceLabel.toLowerCase() === 'redireccionamiento' ? undefined : str(arrival.course) ?? undefined,
       interestSede: str(arrival.sede) ?? undefined,
       sourceLabel, payload: arrival,

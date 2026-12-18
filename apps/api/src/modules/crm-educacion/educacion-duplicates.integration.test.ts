@@ -15,7 +15,7 @@ test('fichas repetidas: un papá que escribe por dos líneas queda en una sola f
   const db = new PrismaClient({ datasources: { db: { url: url.href } } });
   const run = randomInt(10_000_000, 89_999_999);
   const [blanca, sur] = [`blanca${run}@example.test`, `sur${run}@example.test`];
-  const queue = { invalidate: () => undefined, advisorDirectory: async () => [
+  const queue = { invalidate: () => undefined, readLast: async () => ({ rows: [{ id: run + 1, conversation_id: 701 }] }), lineByCycle: async () => new Map(), advisorDirectory: async () => [
     { email: blanca, role: 'asesor_comercial', programs: ['ca'] }, { email: sur, role: 'asesor_comercial', programs: ['ca', 'sur'] },
   ] };
   const intake = new EducacionIntakeService(db as never);
@@ -60,7 +60,12 @@ test('fichas repetidas: un papá que escribe por dos líneas queda en una sola f
   // La asesora completa el celular del papá: ahí ONE nota que es la misma persona. El hijo con esos datos no cuenta.
   await db.educacionPerson.update({ where: { id: other }, data: { phone: `9${run}`, email: mail } });
   await db.educacionPerson.update({ where: { id: child }, data: { phone, email: mail } });
+  // Cada ficha enlaza a sus chats: el guardado en la llegada, el de la cola de WhatsApp y el de Prospectia.
+  await db.educacionConversation.create({ data: { opportunityId: second.id, system: 'mali_whatsapp', channel: 'whatsapp', externalId: '702' } });
+  await db.educacionOpportunity.update({ where: { id: second.id }, data: { prospectiaConversationId: run } });
   const [item] = await mine();
+  assert.deepEqual(item.persons.map(row => row.conversations.map(chat => [chat.kind, chat.url?.split('/').at(-1)])),
+    [[['whatsapp', '701']], [['whatsapp', '702'], ['prospectia', String(run)]]]);
   assert.equal((await mine()).length, 1);
   assert.deepEqual(item.shared, ['teléfono', 'correo']);
   assert.deepEqual(item.persons.map(row => row.id), [keep, other]);

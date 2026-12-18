@@ -453,8 +453,10 @@ export type CrmEducationDuplicate = {
   id: string;
   /** teléfono, correo o documento; vacío si se eligieron a mano. */
   shared: string[];
+  last_activity: string | null;
   persons: Array<{
     id: string; name: string; created_at: string; phones: string[]; email: string | null; document_id: string | null;
+    conversations: CrmEducationFamily['members'][number]['conversations'];
     cycles: Array<{
       id: string; wa_cycle_id: number | null; created_at: string; category: string; stage_slug: string; advisor_email: string | null;
       closed: boolean; interest: string | null; payment: boolean; eligible: string[];
@@ -1369,7 +1371,7 @@ export const api = {
       '/api/crm-educacion/leads/import', { method: 'POST', body: JSON.stringify({ rows }) },
     ),
   listCrmEducationAdvisors: () =>
-    request<Array<{ email: string; name: string; cycles: number; programs: string[]; all_programs: boolean }>>('/api/crm-educacion/queue/advisors'),
+    request<Array<{ email: string; name: string; cycles: number; programs: string[]; all_programs: boolean; can_receive?: boolean }>>('/api/crm-educacion/queue/advisors'),
   getCrmEducationCycleDetail: (id: string) =>
     request<{
       conversation_url?: string | null;
@@ -1438,6 +1440,7 @@ export const api = {
       version: string; last_activity: string;
       /** Datos del contacto, el alumno y el curso, para el buscador. */
       search: string;
+      conversations: CrmEducationFamily['members'][number]['conversations'];
     }>>('/api/crm-educacion/owner-review'),
   resolveCrmEducationOwnerReview: (id: string, body: {
     advisor_email: string; version: string; reason: string;
@@ -1445,6 +1448,8 @@ export const api = {
     `/api/crm-educacion/owner-review/${encodeURIComponent(id)}`,
     { method: 'POST', body: JSON.stringify(body) },
   ),
+  listCrmEducationEligibleAdvisors: (id: string) =>
+    request<string[]>(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/eligible-advisors`),
   assignCrmEducationOpportunity: (id: string, body: {
     advisor_email: string; reason?: string;
   }) => request(`/api/crm-educacion/opportunities/${encodeURIComponent(id)}/assign`, {

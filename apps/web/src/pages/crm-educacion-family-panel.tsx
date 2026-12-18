@@ -4,7 +4,7 @@ import { AlertBanner } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
 import { api, type CrmEducationDuplicate, type CrmEducationFamily, type CrmEducationFamilyMember } from '@/lib/api';
 import { Badge, Button, Input, Label } from '@/components/ui';
-import { DuplicateDialog, DuplicateNotice } from './crm-educacion-duplicates-panel';
+import { ChatLinks, DuplicateDialog, DuplicateNotice } from './crm-educacion-duplicates-panel';
 
 const NEW = '__nuevo__';
 const fullName = (row: { name: string | null; last_name?: string | null } | null | undefined) =>
@@ -203,12 +203,7 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, canMerg
       <section className="space-y-3" aria-labelledby="contacts-title">
         <h4 id="contacts-title" className="font-semibold">Familia de {fullName(titular)}</h4>
         <ul className="space-y-2">{contacts.map(member => memberRow(member,
-          member.conversations.length > 0 && <span className="flex flex-wrap gap-2">
-            {member.conversations.map(item => <a key={item.url} href={item.url} target="_blank" rel="noreferrer"
-              className="text-primary underline-offset-4 hover:underline">
-              {item.kind === 'whatsapp' ? 'WhatsApp' : 'Prospectia'} · {day(item.date)}
-            </a>)}
-          </span>))}</ul>
+          <ChatLinks conversations={member.conversations} />))}</ul>
       </section>
       <section className="space-y-3" aria-labelledby="participants-title">
         <h4 id="participants-title" className="font-semibold">Participantes</h4>

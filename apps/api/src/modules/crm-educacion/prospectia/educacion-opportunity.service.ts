@@ -296,7 +296,9 @@ export class EducacionOpportunityService {
       if ((!isOpenEducacionStage(stage) && !terminal) || (input.close && !terminal)) {
         throw new BadRequestException('Selecciona una etapa comercial válida');
       }
-      if (!isManualEducacionStage(stage)) {
+      // «Cerrar ciclos» de la bandeja de conflictos: solo coordinación, y solo desde ONE.
+      const closingInactive = input.close && stage === 'inactividad' && access.isCoordinator && !access.source;
+      if (!isManualEducacionStage(stage) && !closingInactive) {
         throw new BadRequestException('Esa etapa es automática: a mano solo Evaluando, Interesado, Promesa de compra o No interesado');
       }
       if (row.paymentReviewPending) {

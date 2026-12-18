@@ -29,8 +29,8 @@ secretos de producción a la máquina local.
 | `educacion-cycle.service.ts` | Cola, ficha, asignación, reparto (`distributeUnassigned`), resumen para mali-whatsapp (`summaryForWaCycle`). Solo lista ciclos de ONE; de mali-whatsapp lee el «no leído». Detail: métricas de inactividad/toques (`inactive_days`, `touch_count`, etc.) |
 | `educacion-stages.ts` | Catálogo de 10 etapas, normalización de slugs viejos, plazos de inactividad |
 | `educacion-touch.ts` | `recordTouch` / `recordReply`: toques, 8.º intento, reinicio |
-| `educacion-shift.service.ts` | Cierres automáticos; disponibilidad por día (`EducacionAdvisorAvailability`); `ensureAbsenceCover`; turnos weekday apagados para el reparto |
-| `educacion-advisor.ts` | `initialAdvisor`, `programOwner`, `assignGroup` y bloqueo transaccional por persona y programa. `advisorsForCategory(directorio, categoría, waPrograms)`: un ciclo de sede (`WA_SEDE_PROGRAMS`: norte, centro, sur) exige esa sede, como `applyAssigneeFromOne` de mali-whatsapp. `withProspectiaAccount`: con conversación de Prospectia, solo correos de `ProspectiaClientService.agentEmails()` (sin API, no filtra) |
+| `educacion-shift.service.ts` | Cierres automáticos; disponibilidad por día (`EducacionAdvisorAvailability`); `ensureAbsenceCover`; turnos weekday apagados para el reparto. `toReassignWhere(now, reassignPeople())`: «Para reasignar» con la regla de 3 días, el cambio de equipo (`EducacionMember.exitCategories`) y las bajas (sin rol en la copia; copia vacía = ninguna baja) |
+| `educacion-advisor.ts` | `initialAdvisor`, `programOwner`, `assignGroup` y bloqueo transaccional por persona y programa. `advisorsForCategory(directorio, categoría, waPrograms, waLines)`: un ciclo de sede (`WA_SEDE_PROGRAMS`: norte, centro, sur) exige esa sede, como `applyAssigneeFromOne` de mali-whatsapp; `waLines` (phone_number_id del chat de cada ciclo, de `linesOf` + `EducacionWaQueueService.lineByCycle()`, que sale de `wa_phone_number_id` del snapshot) exige que el asesor pueda abrirlas (`lines` del catálogo de WA; `null` = todas; sin el dato, no filtra) y acepta a quien las tiene en `included_lines` aunque no sea asesor comercial. Se usa en `assignFromQueue` (con `relaxEligibility` solo la línea, `opensLines`), `distributeUnassigned`, `ensureAbsenceCover`, Conflictos, unir fichas, la entrada de leads (`initialAdvisor` con la línea de la llegada) y `GET opportunities/:id/eligible-advisors` (lista de «Reasignar»). `withProspectiaAccount`: con conversación de Prospectia, solo correos de `ProspectiaClientService.agentEmails()` (sin API, no filtra) |
 | `educacion-search.ts` | Regla única de los buscadores: `searchWords`, `personSearch`, `cycleSearch` sobre `searchText`, columna que calcula Postgres con `educacion_search_text()` (no se escribe desde el código). Para buscar por otro dato, se cambia la columna en una migración. En la web, `lib/crm-educacion-search.ts` filtra las listas ya cargadas |
 | `educacion-wa-stage-sync.service.ts` / `educacion-wa-queue.service.ts` | Etapa y asesor de ONE hacia mali-whatsapp; `reconcileAdvisors` solo planifica (ya no escribe) |
 | `educacion-owner-review.service.ts` / `educacion-owner-batch.ts` | Bandeja de titulares inconsistentes + lote 189 (dry-run/apply) |
@@ -41,7 +41,7 @@ secretos de producción a la máquina local.
 | `educacion-lead-entry.service.ts` | Añadir lead por teléfono e importar plantilla |
 | `educacion-access.ts` | Qué vista abre cada rol (`educacionAccessOf`, `isEducacionCoordinator`) |
 | `educacion-role.guard.ts` | Rutas que abren el asesor (`ADVISOR_ROUTES`) y el cajero (`CASHIER_ROUTES`). Una ruta nueva queda cerrada para ellos hasta agregarla |
-| `educacion-members.service.ts` | Copia de los usuarios de mali-whatsapp (`EducacionMember`), cada minuto y al abrir «Asesores disponibles». Les da el módulo `crm_educacion` y lo quita a quien sale de mali-whatsapp |
+| `educacion-members.service.ts` | Copia de los usuarios de mali-whatsapp (`EducacionMember`, con `exitCategories` = `exit_categories` de WA, migración `20261218230000_educacion_member_exit_categories`), cada minuto y al abrir «Asesores disponibles». Les da el módulo `crm_educacion` y lo quita a quien sale de mali-whatsapp |
 | `educacion-live.service.ts`, `educacion-sync-listener.service.ts`, `pg-listen.ts` | Avisos en vivo (pg_notify → SSE y colas) |
 | `prospectia/` | Importación, webhook, etapa hacia Prospectia, mapeo de atributos |
 | `anura/` | Webhook e importación de llamadas |
@@ -49,7 +49,8 @@ secretos de producción a la máquina local.
 | `../widgets/educacion/educacion-leads.service.ts` | Ficha web; crea el ciclo en ONE y no copia a mali-whatsapp |
 
 Web: `apps/web/src/pages/crm-educacion-page.tsx`, `crm-educacion-cola-panel.tsx` (cola y ficha), `crm-educacion-caja-panel.tsx`,
-`crm-educacion-family-panel.tsx`, `crm-educacion-owner-review-panel.tsx` (Coordinador → Conflictos de asesores; lo masivo llama caso por caso a `owner-review/:id` o cierra el ciclo),
+`crm-educacion-family-panel.tsx`, `crm-educacion-conflicts-panel.tsx` (Coordinador → Conflictos: asesores distintos y fichas repetidas; lo masivo llama caso por caso a
+`owner-review/:id`, `persons/:id/merge`, `persons/:id/distinct` o cierra el ciclo), `lib/crm-educacion-duplicates.ts` (regla de la unión masiva),
 `crm-educacion-availability-panel.tsx` (Coordinador → Asesores disponibles). Ruta `/admin/crm-educacion`
 (`?ciclo=<id>` abre una ficha).
 

@@ -12,7 +12,7 @@ test('ciclo de sede de mali-whatsapp: el reparto y la cola solo lo dan a quien t
   const db = new PrismaClient({ datasources: { db: { url: url.href } } });
   const phone = String(randomInt(900000000, 999999999));
   const ana = 'ana@example.test', nora = 'nora@example.test';
-  const directory = { advisorDirectory: async () => [
+  const directory = { lineByCycle: async () => new Map(), advisorDirectory: async () => [
     { email: ana, role: 'asesor_comercial', programs: ['ca'] },
     { email: nora, role: 'asesor_comercial', programs: ['ca', 'norte'] },
   ] };
@@ -51,7 +51,7 @@ test('ciclo con conversación en Prospectia: el reparto y la cola solo lo dan a 
   const db = new PrismaClient({ datasources: { db: { url: url.href } } });
   const phone = String(randomInt(900000000, 999999999));
   const ana = 'ana@example.test', beto = 'beto@example.test';
-  const directory = { advisorDirectory: async () => [ana, beto].map(email => ({ email, role: 'asesor_comercial', programs: ['ep'] })) };
+  const directory = { lineByCycle: async () => new Map(), advisorDirectory: async () => [ana, beto].map(email => ({ email, role: 'asesor_comercial', programs: ['ep'] })) };
   const prospectia = { agentEmails: async () => new Set([beto]) };
   const intake = new EducacionIntakeService(db as never, undefined, directory as never);
   const { opportunity } = await intake.ingestCapture({ sourceChannel: 'widget', externalId: randomUUID(), category: 'ep', phone });

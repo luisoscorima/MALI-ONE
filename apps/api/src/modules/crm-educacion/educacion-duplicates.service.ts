@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { randomUUID } from 'crypto';
 import { Prisma, type EducacionPerson } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
-import { advisorsForCategory, assignGroup, lockProgram, withProspectiaAccount } from './educacion-advisor';
+import { advisorsForCategory, assignGroup, linesOf, lockProgram, withProspectiaAccount } from './educacion-advisor';
+import { prospectiaConversationUrl, whatsappConversationUrl } from './educacion-cycle.service';
 import { DISTINCT, distinctPairs, email, otherDocument, pairKey, phonesOf } from './educacion-duplicates';
 import { joinFamily } from './educacion-family.service';
 import { ALIAS } from './educacion-person-identity';
@@ -20,6 +21,8 @@ const personFields = {
     select: {
       id: true, createdAt: true, waCycleId: true, waProgram: true, category: true, stageSlug: true, advisorEmail: true, closedAt: true,
       interestCourse: true, interestSede: true, paymentReviewPending: true, sales: { select: { id: true }, take: 1 },
+      prospectiaConversationId: true, lastInteractionAt: true,
+      conversations: { where: { system: 'mali_whatsapp' }, orderBy: { createdAt: 'desc' }, select: { externalId: true, createdAt: true } },
     },
   },
 } satisfies Prisma.EducacionPersonSelect;
@@ -67,9 +70,21 @@ export class EducacionDuplicatesService {
   private async describe(pairs: Array<{ a: string; b: string }>) {
     if (!pairs.length) return [];
     const directory = await this.waQueue?.advisorDirectory().catch(() => []) ?? [];
+    const lineByCycle = await this.waQueue?.lineByCycle().catch(() => undefined);
     const people = new Map((await this.prisma.educacionPerson.findMany({
       where: { id: { in: [...new Set(pairs.flatMap(pair => [pair.a, pair.b]))] }, mergedIntoId: null }, select: personFields,
     })).map(row => [row.id, row]));
+    const lastChats = new Map(((await this.waQueue?.readLast())?.rows ?? []).map(row => [row.id, row.conversation_id]));
+    /** Chats de todos sus ciclos, también los cerrados: el coordinador lee la historia antes de decidir. */
+    const chatsOf = (row: PersonRow) => {
+      const links = row.opportunitiesAsContact.flatMap(cycle => [
+        ...(cycle.conversations.length ? cycle.conversations.map(chat => ({ id: Number(chat.externalId), date: chat.createdAt }))
+          : [{ id: cycle.waCycleId ? lastChats.get(cycle.waCycleId) : null, date: cycle.createdAt }]
+        ).map(chat => ({ kind: 'whatsapp' as const, url: whatsappConversationUrl(chat.id), date: chat.date.toISOString() })),
+        { kind: 'prospectia' as const, url: prospectiaConversationUrl(cycle.prospectiaConversationId), date: cycle.createdAt.toISOString() },
+      ]).filter(link => link.url);
+      return [...new Map(links.map(link => [link.url, link])).values()];
+    };
     return pairs.flatMap(({ a, b }) => {
       const persons = [people.get(a), people.get(b)].filter((row): row is PersonRow => Boolean(row)).sort((x, y) => +x.createdAt - +y.createdAt);
       if (persons.length < 2) return [];
@@ -86,16 +101,17 @@ export class EducacionDuplicatesService {
         persons: persons.map(row => ({
           id: row.id, name: [row.name, row.lastName].filter(Boolean).join(' ') || 'Sin nombre', created_at: row.createdAt.toISOString(),
           phones: [...new Map(phonesOf(row).map(value => [phoneKey(value), value])).values()], email: row.email, document_id: row.documentId,
+          conversations: chatsOf(row),
           cycles: row.opportunitiesAsContact.map(cycle => ({
             id: cycle.id, wa_cycle_id: cycle.waCycleId, created_at: cycle.createdAt.toISOString(), category: cycle.category,
             stage_slug: normalizeEducacionStage(cycle.stageSlug), advisor_email: cycle.advisorEmail, closed: Boolean(cycle.closedAt),
             interest: [cycle.interestCourse, cycle.interestSede].filter(Boolean).join(' · ') || null,
             payment: Boolean(cycle.paymentReviewPending || cycle.sales.length),
-            /** Asesores que pueden atenderlo (programa y sede). */
-            eligible: cycle.closedAt ? [] : advisorsForCategory(directory, cycle.category, [cycle.waProgram]),
+            /** Asesores que pueden atenderlo (programa, sede y línea del chat). */
+            eligible: cycle.closedAt ? [] : advisorsForCategory(directory, cycle.category, [cycle.waProgram], linesOf([cycle], lineByCycle)),
           })),
         })),
-        last_activity: open.length ? new Date(Math.max(...open.map(row => +row.createdAt))).toISOString() : null,
+        last_activity: open.length ? new Date(Math.max(...open.map(row => +(row.lastInteractionAt ?? row.createdAt)))).toISOString() : null,
       }];
     }).sort((x, y) => (y.last_activity ?? '').localeCompare(x.last_activity ?? ''));
   }
@@ -123,6 +139,7 @@ export class EducacionDuplicatesService {
   }) {
     if (keepId === otherId) throw new BadRequestException('Elige a otra persona');
     const directory = await this.waQueue?.advisorDirectory() ?? [];
+    const lineByCycle = await this.waQueue?.lineByCycle().catch(() => undefined);
     const agents = await this.prospectia?.agentEmails();
     const result = await this.prisma.$transaction(async tx => {
       const ids = [keepId, otherId].sort();
@@ -140,7 +157,7 @@ export class EducacionDuplicatesService {
       const open = await tx.educacionOpportunity.findMany({
         where: { personId: { in: ids }, closedAt: null },
         select: {
-          id: true, category: true, advisorEmail: true, waProgram: true, prospectiaConversationId: true,
+          id: true, category: true, advisorEmail: true, waCycleId: true, waProgram: true, prospectiaConversationId: true,
           paymentReviewPending: true, sales: { select: { id: true }, take: 1 },
         },
       });
@@ -167,7 +184,8 @@ export class EducacionDuplicatesService {
         const target = email(input.advisors?.find(row => row.category === category)?.email) || (owners.length === 1 ? owners[0] : '');
         if (!target && owners.length > 1) throw new BadRequestException(`Elige qué asesor se queda con ${category.toUpperCase()}`);
         if (!target || rows.every(row => email(row.advisorEmail) === target)) continue;
-        const eligible = withProspectiaAccount(advisorsForCategory(directory, category, rows.map(row => row.waProgram)), rows, agents);
+        const eligible = withProspectiaAccount(
+          advisorsForCategory(directory, category, rows.map(row => row.waProgram), linesOf(rows, lineByCycle)), rows, agents);
         if (!eligible.includes(target)) throw new BadRequestException(`${target} no puede atender todos los ciclos de ${category.toUpperCase()}: elige otro asesor`);
         await assignGroup(tx, rows, target, input.actorEmail, 'Fichas repetidas unidas');
       }

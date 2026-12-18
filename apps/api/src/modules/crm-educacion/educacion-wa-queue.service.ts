@@ -26,6 +26,12 @@ export class EducacionWaQueueService {
     return this.client.educationAdvisorDirectory();
   }
 
+  /** Ciclo de WA → phone_number_id de la línea de su último chat. Usa la copia guardada si WA no responde. */
+  async lineByCycle(): Promise<Map<number, string>> {
+    const { rows } = await this.read();
+    return new Map(rows.flatMap(row => row.wa_phone_number_id ? [[row.id, row.wa_phone_number_id] as const] : []));
+  }
+
   /** correo → «Primer nombre Primer apellido» (catálogo de asesores de WA). */
   async advisorLabels() {
     try {
