@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useToast } from '@/contexts/toast-context';
 import { api, type CrmEducationFamily, type CrmEducationSalePerson } from '@/lib/api';
+import { DuplicateNotice } from './crm-educacion-duplicates-panel';
 import { SaleDataForm } from './crm-educacion-sale-data-form';
 
 const NEW = '__nuevo__';
@@ -67,6 +68,7 @@ export function PaymentParticipantPicker({
   const card = (active: boolean) => `rounded-lg border px-3 py-2 text-left text-sm ${active ? 'border-primary bg-primary/10' : 'hover:bg-muted/50'}`;
   return <fieldset className="space-y-2" disabled={disabled || busy}>
     <legend className="text-sm font-medium">¿Quién estudia?</legend>
+    <DuplicateNotice duplicates={family?.duplicates} />
     <div className="grid gap-2 sm:grid-cols-3">
       {members.map(member => (
         <button key={member.id} type="button" aria-pressed={choice === member.id} className={card(choice === member.id)}

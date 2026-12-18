@@ -4,7 +4,8 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { phoneKey } from './educacion-person-phone';
 import { personSearch, searchWords } from './educacion-search';
-import { rememberSignals } from './educacion-person-identity';
+import { possibleDuplicates } from './educacion-duplicates';
+import { ALIAS, rememberSignals } from './educacion-person-identity';
 import { DOCUMENT_PATTERN, documentProblem } from './educacion-sale-data';
 import { prospectiaConversationUrl, whatsappConversationUrl } from './educacion-cycle.service';
 import { EducacionWaQueueService } from './educacion-wa-queue.service';
@@ -153,7 +154,7 @@ export class EducacionFamilyService {
     if (text.length < 3) return [];
     const words = searchWords(text);
     const rows = await this.prisma.educacionPerson.findMany({
-      where: personSearch(words),
+      where: { ...personSearch(words), mergedIntoId: null },
       take: 10, orderBy: { updatedAt: 'desc' },
       select: { id: true, name: true, lastName: true, phone: true, documentId: true, familyId: true },
     });
@@ -170,6 +171,9 @@ export class EducacionFamilyService {
       ? await this.prisma.educacionPerson.findMany({ where: { familyId: person.familyId }, orderBy: { createdAt: 'asc' } })
       : [person];
     const ids = members.map((row) => row.id);
+    const otherEmails = await this.prisma.educacionPersonChannelRef.findMany({
+      where: { personId: { in: ids }, channel: ALIAS.email }, select: { personId: true, externalId: true },
+    });
     const cycles = await this.prisma.educacionOpportunity.findMany({
       where: { OR: [{ personId: { in: ids } }, { beneficiaryPersonId: { in: ids } }] },
       orderBy: { createdAt: 'desc' },
@@ -200,6 +204,8 @@ export class EducacionFamilyService {
       : new Map<number, number | null | undefined>();
     return {
       family_id: person.familyId,
+      /** Fichas que parecen ser esta misma persona; las une el coordinador. */
+      duplicates: await possibleDuplicates(this.prisma, person),
       members: members.map((row) => {
         const conversations = cycles.filter((cycle) => cycle.personId === row.id).flatMap((cycle) => [
           { kind: 'whatsapp' as const, url: whatsappConversationUrl(cycle.waCycleId ? chats.get(cycle.waCycleId) : null), date: cycle.createdAt },
@@ -211,6 +217,8 @@ export class EducacionFamilyService {
           /** Otros números de la misma persona (no de otros familiares). */
           other_phones: (Array.isArray(row.phones) ? row.phones.map(String) : []).filter((value, index, list) =>
             phoneKey(value) && phoneKey(value) !== key && list.findIndex((item) => phoneKey(item) === phoneKey(value)) === index),
+          /** Correos de otras fichas suyas que se unieron a esta. */
+          other_emails: otherEmails.filter((item) => item.personId === row.id).map((item) => item.externalId),
           family_role: row.familyRole,
           titular: row.id === titular.id,
           is_contact: contactIds.has(row.id),

@@ -26,6 +26,7 @@ import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { EducacionSyncListenerService } from './educacion-sync-listener.service';
 import { EducacionLiveService } from './educacion-live.service';
 import { CatalogEducacionModule } from '../catalog-educacion/catalog-educacion.module';
+import { EducacionDuplicatesService } from './educacion-duplicates.service';
 import { EducacionFamilyService } from './educacion-family.service';
 import { EducacionMembersService } from './educacion-members.service';
 import { EducacionRoleGuard } from './educacion-role.guard';
@@ -37,6 +38,7 @@ import { EducacionCaptacionService } from './educacion-captacion.service';
   providers: [
     CrmEducacionService,
     EducacionFamilyService,
+    EducacionDuplicatesService,
     EducacionCaptacionService,
     EducacionMembersService,
     EducacionRoleGuard,

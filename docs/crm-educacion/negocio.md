@@ -157,6 +157,24 @@ alguien los active. «Storytelling estratégico» quedó sin código porque el G
 - **Extensión Profesional:** no está en SIGE. En Catálogo → Cursos y Programas, el interruptor «En CRM» dice si se ofrece.
   Arrancó encendido en lo que ya estaba activo; los cursos de Diseño y Comunicaciones nuevos arrancan apagados.
 
+### Una sola ficha por persona
+
+La ficha es una por persona, con sus ciclos de Cursos de Arte y Extensión Profesional, sus números, correos, chats, alumnos y
+pagos. WhatsApp puede ocultar el número y da un identificador distinto en cada cuenta de WhatsApp Business, así que quien escribe por otra
+línea puede llegar como alguien nuevo.
+
+- **ONE reconoce solo** por contacto de WhatsApp, identificador de WhatsApp, contacto de Prospectia, documento, correo,
+  teléfono y, si no hay nada más, @usuario. Prospectia no envía el @usuario.
+- **Fichas repetidas (18/12/2026):** si dos fichas que escribieron por su cuenta comparten teléfono, correo o documento, salen
+  en Coordinador → «Fichas repetidas». Un alumno con los datos del papá no cuenta, ni dos fichas con documentos distintos.
+- **Decide el coordinador**, nunca el asesor ni el sistema: «Unir en una ficha» o «Son personas distintas» (no vuelve a
+  avisar). Al unir elige qué ficha manda, qué ciclos abiertos son la misma compra (se cierran como duplicados; uno con pago no
+  se puede cerrar) y qué asesor queda en cada programa si había dos.
+- **Sin ningún dato en común**, el coordinador las une desde la ficha → Familia → buscar → «Es la misma persona».
+- **Mientras no se decida**, no se reporta un pago si la otra ficha tiene un ciclo abierto del mismo programa. La asesora ve el
+  aviso en ONE y en el chat. Corregir un pago observado por Caja sí se puede.
+- Nada se borra: la ficha unida queda vacía y apunta a la otra; sus datos quedan en `EducacionPersonMatchReview`.
+
 ### Cuándo nace un ciclo nuevo
 
 - Persona con un ciclo **abierto** de la misma línea (y el mismo curso, si viene): la llegada se une a ese ciclo.

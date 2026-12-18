@@ -2,8 +2,9 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { UsersRound } from 'lucide-react';
 import { AlertBanner } from '@/components/feedback';
 import { useToast } from '@/contexts/toast-context';
-import { api, type CrmEducationFamily, type CrmEducationFamilyMember } from '@/lib/api';
+import { api, type CrmEducationDuplicate, type CrmEducationFamily, type CrmEducationFamilyMember } from '@/lib/api';
 import { Badge, Button, Input, Label } from '@/components/ui';
+import { DuplicateDialog, DuplicateNotice } from './crm-educacion-duplicates-panel';
 
 const NEW = '__nuevo__';
 const fullName = (row: { name: string | null; last_name?: string | null } | null | undefined) =>
@@ -17,11 +18,13 @@ const PAY_STATUS: Record<string, string> = { pending: 'En Caja', observed: 'Obse
  * Familia del cliente: quiénes son (aunque escriban desde otros números) y los pagos de cada alumno.
  * Con `adding` muestra solo el formulario para abrir otro ciclo (otro curso o alumno).
  */
-export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLabel, onChanged }: {
+export function FamilyPanel({ opportunityId, contactId, adding, canEdit, canMerge, stageLabel, onChanged }: {
   opportunityId: string;
   contactId: string;
   adding: boolean;
   canEdit: boolean;
+  /** Coordinación: puede unir dos fichas de la misma persona. */
+  canMerge: boolean;
   stageLabel: (slug: string) => string;
   onChanged: () => void;
 }) {
@@ -37,6 +40,7 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLa
   const [course, setCourse] = useState('');
   const [sede, setSede] = useState('');
   const [joining, setJoining] = useState(false);
+  const [merging, setMerging] = useState<CrmEducationDuplicate>();
 
   useEffect(() => {
     let cancelled = false;
@@ -69,6 +73,14 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLa
     }
   }
 
+  async function openMerge(otherId: string) {
+    try {
+      setMerging((await api.listCrmEducationDuplicates({ person_id: contactId, other_id: otherId }))[0]);
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'No se pudieron comparar las fichas');
+    }
+  }
+
   if (error) return <AlertBanner variant="error">{error}</AlertBanner>;
   if (!family) return <p role="status" className="text-sm text-muted-foreground">Cargando familia…</p>;
 
@@ -91,7 +103,7 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLa
         </span>
         <span className="block text-muted-foreground">
           {[member.phone, ...member.other_phones.map(phone => `${phone} (otro número)`),
-            member.document_id ? `Doc. ${member.document_id}` : null, member.email].filter(Boolean).join(' · ') || 'Sin datos de contacto'}
+            member.document_id ? `Doc. ${member.document_id}` : null, member.email, ...member.other_emails ?? []].filter(Boolean).join(' · ') || 'Sin datos de contacto'}
         </span>
         {extra}
       </span>
@@ -119,6 +131,9 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLa
         <span>{fullName(person)}<span className="block text-muted-foreground">
           {[person.phone, person.document_id ? `Doc. ${person.document_id}` : null].filter(Boolean).join(' · ')}
         </span></span>
+        <span className="flex flex-wrap gap-2">
+        {canMerge && person.id !== contactId && <Button type="button" size="sm" variant="outline" disabled={busy}
+          onClick={() => void openMerge(person.id)}>Es la misma persona</Button>}
         {memberIds.has(person.id) ? <Badge variant="secondary">Ya es de la familia</Badge>
           : <Button type="button" size="sm" disabled={busy} onClick={() => void run(async () => {
             await api.joinCrmEducationFamily(contactId, person.id);
@@ -126,6 +141,7 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLa
             setQuery('');
             setJoining(false);
           }, `${fullName(person)} se unió a la familia.`)}>Unir a la familia</Button>}
+        </span>
       </li>)}
     </ul> : <p className="text-sm text-muted-foreground">Nadie coincide.</p>)}
   </div>;
@@ -169,6 +185,15 @@ export function FamilyPanel({ opportunityId, contactId, adding, canEdit, stageLa
   </form>;
 
   return <div className="space-y-6">
+    <DuplicateNotice duplicates={family.duplicates} />
+    {canMerge && family.duplicates?.map(row => <Button key={row.id} type="button" size="sm" variant="outline"
+      onClick={() => void openMerge(row.id)}>Comparar con {row.name}</Button>)}
+    {merging && <DuplicateDialog item={merging} onClose={() => setMerging(undefined)} onResolved={() => {
+      setMerging(undefined);
+      setFound(undefined);
+      setReload(value => value + 1);
+      onChanged();
+    }} />}
     {solo ? <section className="space-y-2">
       <p className="text-sm text-muted-foreground">Sin familia registrada aún.</p>
       {!joining ? <Button type="button" variant="outline" size="sm" onClick={() => setJoining(true)}>

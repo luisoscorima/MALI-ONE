@@ -45,6 +45,7 @@ import { DOCUMENT_PATTERN, PAYMENT_METHODS_WITHOUT_TREASURY, type PaymentMethodW
 import { CatalogEducacionService } from '../catalog-educacion/catalog-educacion.service';
 import { SigeOfertasService } from '../catalog-educacion/sige-ofertas.service';
 import { EducacionChannelApplyService } from './educacion-channel-apply.service';
+import { EducacionDuplicatesService } from './educacion-duplicates.service';
 import { EducacionOwnerReviewService } from './educacion-owner-review.service';
 import { EducacionWaStageSyncService } from './educacion-wa-stage-sync.service';
 import { commercialStagesCatalog } from './educacion-stages';
@@ -309,6 +310,17 @@ class JoinFamilyBody {
   @IsString() @MaxLength(64) person_id!: string;
 }
 
+class MergeAdvisorBody {
+  @IsIn(['ca', 'ep', 'general']) category!: string;
+  @IsEmail() email!: string;
+}
+
+class MergePersonBody extends JoinFamilyBody {
+  /** Ciclos abiertos de la misma compra, que se cierran como duplicados. */
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) close_cycle_ids?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(3) @ValidateNested({ each: true }) @Type(() => MergeAdvisorBody) advisors?: MergeAdvisorBody[];
+}
+
 class ReversePaymentBody {
   @IsOptional() @IsString() @MaxLength(500) reason?: string;
 }
@@ -546,6 +558,7 @@ export class CrmEducacionController {
     private readonly paymentFlow: EducacionPaymentFlowService,
     private readonly channelApply: EducacionChannelApplyService,
     private readonly ownerReview: EducacionOwnerReviewService,
+    private readonly duplicates: EducacionDuplicatesService,
     private readonly waStageSync: EducacionWaStageSyncService,
     private readonly live: EducacionLiveService,
     private readonly leadEntry: EducacionLeadEntryService,
@@ -1147,6 +1160,30 @@ export class CrmEducacionController {
       requireOwner: !isEducacionCoordinator(req.user as EducacionAuthUser),
       actorEmail: educacionActorEmail(req.user as EducacionAuthUser),
     });
+  }
+
+  /** Fichas que parecen la misma persona; con `person_id` y `other_id`, dos elegidas a mano. */
+  @Get('duplicates')
+  async listDuplicates(@Req() req: Request, @Query('person_id') personId?: string, @Query('other_id') otherId?: string) {
+    if (!isEducacionCoordinator(req.user as EducacionAuthUser)) throw new ForbiddenException('Solo coordinación');
+    return personId && otherId ? [await this.duplicates.pair(personId, otherId)] : this.duplicates.list();
+  }
+
+  /** :id es la ficha que queda. */
+  @Post('persons/:id/merge')
+  mergePerson(@Param('id') id: string, @Body() body: MergePersonBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!isEducacionCoordinator(user)) throw new ForbiddenException('Solo coordinación');
+    return this.duplicates.merge(id, body.person_id, {
+      closeCycleIds: body.close_cycle_ids, advisors: body.advisors, actorEmail: educacionActorEmail(user),
+    });
+  }
+
+  @Post('persons/:id/distinct')
+  distinctPerson(@Param('id') id: string, @Body() body: JoinFamilyBody, @Req() req: Request) {
+    const user = req.user as EducacionAuthUser;
+    if (!isEducacionCoordinator(user)) throw new ForbiddenException('Solo coordinación');
+    return this.duplicates.dismiss(id, body.person_id, educacionActorEmail(user));
   }
 
   @Get('owner-review')

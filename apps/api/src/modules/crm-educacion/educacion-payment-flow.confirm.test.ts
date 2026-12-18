@@ -132,7 +132,7 @@ function makeService(opts: {
     educacionCatalogPrograma: { findUnique: async (q: { where: { id: string } }) => (
       q.where.id === 'pg-1' ? { nombre: 'Gestión Cultural' } : q.where.id === 'pg-2' ? { nombre: 'Museografía' } : null) },
     educacionCatalogCurso: { findUnique: async () => null },
-    educacionPerson: { update: async (q: { data: Record<string, unknown> }) => { personUpdates.push(q); return q; } },
+    educacionPerson: { findMany: async () => [], update: async (q: { data: Record<string, unknown> }) => { personUpdates.push(q); return q; } },
     $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   };
 

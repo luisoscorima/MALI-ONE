@@ -32,6 +32,8 @@ export type SignalMatch = {
 type Db = Prisma.TransactionClient;
 const WA_USER = 'wa_user';
 const WA_USERNAME = 'wa_username';
+/** Identificadores de una ficha unida a otra que no caben en sus columnas: siguen llevando a la ficha que quedó. */
+export const ALIAS = { waContact: 'alias_wa_contact', prospectia: 'alias_prospectia', email: 'alias_correo' } as const;
 
 function normalize(signals: PersonSignals) {
   const text = (value?: string | null) => value?.trim() || null;
@@ -59,17 +61,21 @@ export async function matchPersonBySignals(db: Db, signals: PersonSignals): Prom
   const ref = (channel: string, externalId: string) => db.educacionPersonChannelRef.findMany({
     where: { channel, externalId }, select: { personId: true },
   });
-  const [waContact, waUser, prospectia, documento, correo, telefono] = await Promise.all([
+  const [waContact, waUser, prospectia, documento, correo, telefono, waContactAlias, prospectiaAlias, correoAlias] = await Promise.all([
     s.waContactId != null ? db.educacionPerson.findMany({ where: { waContactId: s.waContactId }, ...oldest }) : [],
     s.waUserId ? ref(WA_USER, s.waUserId) : [],
     s.prospectiaContactId ? db.educacionPerson.findMany({ where: { prospectiaContactId: s.prospectiaContactId }, ...oldest }) : [],
     s.documentId ? db.educacionPerson.findMany({ where: { documentId: { equals: s.documentId, mode: 'insensitive' } }, ...oldest }) : [],
     s.email ? db.educacionPerson.findMany({ where: { email: { equals: s.email, mode: 'insensitive' } }, ...oldest }) : [],
     s.phone ? findPersonIdsByPhone(db, s.phone) : [],
+    s.waContactId != null ? ref(ALIAS.waContact, String(s.waContactId)) : [],
+    s.prospectiaContactId ? ref(ALIAS.prospectia, s.prospectiaContactId) : [],
+    s.email ? ref(ALIAS.email, s.email) : [],
   ]);
   const strong: Array<[SignalName, string[]]> = ([
-    ['wa_contact', ids(waContact)], ['wa_user', ids(waUser)], ['prospectia', ids(prospectia)],
-    ['documento', ids(documento)], ['correo', ids(correo)], ['telefono', telefono],
+    ['wa_contact', ids([...waContact, ...waContactAlias])], ['wa_user', ids(waUser)],
+    ['prospectia', ids([...prospectia, ...prospectiaAlias])],
+    ['documento', ids(documento)], ['correo', ids([...correo, ...correoAlias])], ['telefono', telefono],
   ] as Array<[SignalName, string[]]>).filter(([, found]) => found.length);
   const hits: SignalMatch['hits'] = Object.fromEntries(strong);
 

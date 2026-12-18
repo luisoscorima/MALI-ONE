@@ -37,6 +37,7 @@ secretos de producción a la máquina local.
 | `educacion-payment-flow.service.ts` | Reportar pago, depósito compartido, confirmar y observar en Caja |
 | `educacion-sale-data.ts` | Datos mínimos para reportar un pago |
 | `educacion-family.service.ts` | Familia y participantes |
+| `educacion-duplicates.ts`, `educacion-duplicates.service.ts` | Fichas repetidas: `possibleDuplicates` (una persona) y `list` (todas) se calculan al leer, sin cola; `merge` mueve todo a una ficha en una transacción (`mergedIntoId`, alias `alias_wa_contact`, `alias_prospectia`, `alias_correo` en `EducacionPersonChannelRef`). `GET duplicates`, `POST persons/:id/merge`, `POST persons/:id/distinct` |
 | `educacion-lead-entry.service.ts` | Añadir lead por teléfono e importar plantilla |
 | `educacion-access.ts` | Qué vista abre cada rol (`educacionAccessOf`, `isEducacionCoordinator`) |
 | `educacion-role.guard.ts` | Rutas que abren el asesor (`ADVISOR_ROUTES`) y el cajero (`CASHIER_ROUTES`). Una ruta nueva queda cerrada para ellos hasta agregarla |
@@ -85,7 +86,7 @@ Permisos WA: `role-permissions.ts` + `education-assign-bridge.util.ts`. Document
 | `EducacionPaymentPool`, `EducacionPaymentAllocation` | Depósitos compartidos |
 | `EducacionChannelEvent` | Eventos recibidos de mali-whatsapp (deduplicados por `eventId`) |
 | `EducacionWaStageSync`, `EducacionProspectiaStageSync` | Colas de etapa y asesor hacia mali-whatsapp y Prospectia |
-| `EducacionPersonMatchReview` | Decisiones de «Vínculos por revisar» (retirado el 15/12; se conservan los registros) |
+| `EducacionPersonMatchReview` | Señales en conflicto al llegar, y decisiones de «Fichas repetidas»: `misma_persona` (con la copia de la ficha unida) y `personas_distintas` |
 | `EducacionProspectiaCursor` | Marca de la importación incremental |
 | `EducacionLead` | Fichas web recibidas (widget) |
 | `EducacionAdvisorShift`, `EducacionAdvisorPresence`, `EducacionAdvisorAvailability`, `EducacionAttemptLog`, `EducacionOwnershipChange` | Turnos/presencia (reparto apagado), disponibilidad por día, intentos, cambios de dueño / cobertura |

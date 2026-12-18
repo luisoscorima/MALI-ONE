@@ -892,6 +892,8 @@ model EducacionPerson {
   /// Familia: agrupa a papá, mamá e hijos aunque escriban desde números distintos (mismo id = misma familia).
   familyId                   String?
   familyRole                 String?
+  /// Ficha repetida: el coordinador la unió a esta otra. Queda sin teléfono, correo ni ciclos.
+  mergedIntoId               String?
   /// meta | tiktok | wa | anura | … → external id
   channelRefs                EducacionPersonChannelRef[]
   /// Ciclos donde esta persona es el contacto (cliente)

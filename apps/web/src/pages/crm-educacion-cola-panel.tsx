@@ -20,6 +20,7 @@ import { CrmEducacionCajaPanel } from './crm-educacion-caja-panel';
 import { PaymentDialog } from './crm-educacion-payment-dialog';
 import { StudentEditor } from './crm-educacion-payment-participant';
 import { FamilyPanel } from './crm-educacion-family-panel';
+import { CrmEducacionDuplicatesPanel } from './crm-educacion-duplicates-panel';
 import { CrmEducacionOwnerReviewPanel } from './crm-educacion-owner-review-panel';
 import { downloadLeadsTemplate, readLeadsFile } from '@/lib/crm-educacion-leads-import';
 import {
@@ -34,7 +35,7 @@ type Queue = Awaited<ReturnType<typeof api.listCrmEducationQueue>>;
 type QueueItem = Queue['items'][number];
 type Detail = Awaited<ReturnType<typeof api.getCrmEducationCycleDetail>>;
 type Mode = 'advisor' | 'team' | 'caja';
-type View = 'cycles' | 'queue' | 'management' | 'owners';
+type View = 'cycles' | 'queue' | 'management' | 'owners' | 'duplicates';
 type QueueParams = NonNullable<Parameters<typeof api.listCrmEducationQueue>[0]>;
 const pageSize = 25;
 const stageSystems: Record<string, string> = {
@@ -108,7 +109,7 @@ const kpiTones = {
 const pendingNote = 'Observados de Caja, no leídos, por contactar y observaciones para hoy.';
 const activeNote = 'Contactado, evaluando, interesado, promesa de compra y pago reportado.';
 /** Pendientes / Activos / Cerrados; el coordinador suma «Por resolver». */
-const listTabs: Record<Exclude<View, 'management' | 'owners'>, ListTab[]> = {
+const listTabs: Record<Exclude<View, 'management' | 'owners' | 'duplicates'>, ListTab[]> = {
   cycles: [
     { id: 'pending', label: 'Pendientes', params: { view: 'portfolio', bucket: 'pending' }, description: pendingNote,
       kpi: { label: 'Pendientes', note: 'Para atender hoy', icon: Inbox, tone: kpiTones.other } },
@@ -339,10 +340,12 @@ export function CrmEducacionColaPanel({ categoria, access, teamWorkContent, onTe
       {mode === 'team' && <TabsList aria-label="Trabajo del equipo">
           <TabsTrigger value="queue">Cola del equipo</TabsTrigger>
           <TabsTrigger value="owners">Conflictos de asesores</TabsTrigger>
+          <TabsTrigger value="duplicates">Fichas repetidas</TabsTrigger>
           <TabsTrigger value="management">Asesores disponibles</TabsTrigger>
       </TabsList>}
       {view === 'management' ? <TabsContent value="management">{teamWorkContent}</TabsContent>
         : view === 'owners' ? <TabsContent value="owners" className="pt-2"><CrmEducacionOwnerReviewPanel /></TabsContent>
+        : view === 'duplicates' ? <TabsContent value="duplicates" className="pt-2"><CrmEducacionDuplicatesPanel /></TabsContent>
         : <TabsContent value={view} className="pt-2">
           <CycleList key={`${view}:${categoria}:${advisor}`} categoria={categoria}
             view={view} advisors={advisors ?? []} actor={email}
@@ -430,7 +433,7 @@ function rowDate(item: QueueItem, toReassign: boolean) {
 
 function CycleList({ categoria, view, advisors, actor, advisor, ready, onOwnersChanged }: {
   categoria: EducationCategoryScope;
-  view: Exclude<View, 'management' | 'owners'>;
+  view: Exclude<View, 'management' | 'owners' | 'duplicates'>;
   advisors: Advisor[];
   actor: string;
   advisor: string;
@@ -1178,7 +1181,7 @@ function ClientDetail({ row, onBack, onSaved, ...shared }: {
         <DialogHeader><DialogTitle>{dialog === 'cycle' ? 'Otro curso o alumno' : 'Familia y pagos'}</DialogTitle>
           <DialogDescription>{dialog === 'cycle' ? 'Se abre un ciclo nuevo del mismo cliente. Los demás no cambian.'
             : 'Personas de la familia y los pagos de cada alumno.'}</DialogDescription></DialogHeader>
-        {dialog && <FamilyPanel key={dialog} adding={dialog === 'cycle'} opportunityId={base.id} contactId={personId} canEdit={canEdit}
+        {dialog && <FamilyPanel key={dialog} adding={dialog === 'cycle'} opportunityId={base.id} contactId={personId} canEdit={canEdit} canMerge={canAssign}
           stageLabel={slug => stages[slug] || 'Etapa sin clasificar'}
           onChanged={() => { if (dialog === 'cycle') setDialog(null); saved(); }} />}
       </DialogContent>

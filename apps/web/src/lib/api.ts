@@ -448,8 +448,22 @@ export type CrmEducationFamilyMember = {
   id: string; name: string | null; last_name: string | null; phone: string | null; email?: string | null;
   document_id: string | null; family_id?: string | null;
 };
+/** Dos fichas que parecen la misma persona. */
+export type CrmEducationDuplicate = {
+  id: string;
+  /** teléfono, correo o documento; vacío si se eligieron a mano. */
+  shared: string[];
+  persons: Array<{
+    id: string; name: string; created_at: string; phones: string[]; email: string | null; document_id: string | null;
+    cycles: Array<{
+      id: string; wa_cycle_id: number | null; created_at: string; category: string; stage_slug: string; advisor_email: string | null;
+      closed: boolean; interest: string | null; payment: boolean; eligible: string[];
+    }>;
+  }>;
+};
 export type CrmEducationFamily = {
   family_id: string | null;
+  duplicates?: Array<{ id: string; name: string; open_cycles: Array<{ id: string; category: string; advisor_email: string | null; stage_slug: string }> }>;
   members: Array<CrmEducationFamilyMember & {
     /** Primer contacto que llegó: la familia se nombra por él. */
     titular: boolean;
@@ -458,6 +472,7 @@ export type CrmEducationFamily = {
     is_contact: boolean;
     /** Otros números de la misma persona. */
     other_phones: string[];
+    other_emails?: string[];
     conversations: Array<{ kind: 'whatsapp' | 'prospectia'; url: string; date: string }>;
   }>;
   cycles: Array<{
@@ -1201,6 +1216,17 @@ export const api = {
     receipt_type?: ReceiptType; invoice_ruc?: string; invoice_name?: string; caja_note?: string;
   }) => request('/api/crm-educacion/persons/' + encodeURIComponent(contact) + '/family/payment',
     { method: 'POST', body: JSON.stringify(body) }),
+  listCrmEducationDuplicates: (pair?: { person_id: string; other_id: string }) =>
+    request<CrmEducationDuplicate[]>(`/api/crm-educacion/duplicates${pair ? `?${new URLSearchParams(pair)}` : ''}`),
+  mergeCrmEducationPersons: (keepId: string, body: {
+    person_id: string; close_cycle_ids: string[]; advisors: Array<{ category: string; email: string }>;
+  }) => request<{ person_id: string }>(`/api/crm-educacion/persons/${encodeURIComponent(keepId)}/merge`, {
+    method: 'POST', body: JSON.stringify(body),
+  }),
+  distinctCrmEducationPersons: (personId: string, otherPersonId: string) =>
+    request<{ ok: true }>(`/api/crm-educacion/persons/${encodeURIComponent(personId)}/distinct`, {
+      method: 'POST', body: JSON.stringify({ person_id: otherPersonId }),
+    }),
   joinCrmEducationFamily: (personId: string, otherPersonId: string) =>
     request<{ family_id: string }>(`/api/crm-educacion/persons/${encodeURIComponent(personId)}/family/join`, {
       method: 'POST', body: JSON.stringify({ person_id: otherPersonId }),

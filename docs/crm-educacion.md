@@ -74,6 +74,15 @@ En orden. Cada bloque se puede publicar solo.
   después `-v aplicar=1`) para los 3 que ya tuvieron actividad después del cierre, entre ellos Valeria. El ciclo WA 18869
   (pago reportado, sin programa) se revisa a mano.
 
+### 2e. Fichas repetidas (local, sin commit ni prod, 18/12)
+
+- **Hecho en local:** Coordinador → «Fichas repetidas» une en una sola ficha a quien entró por dos líneas o formularios, y el
+  pago se bloquea mientras no se decida. Reglas: [negocio](./crm-educacion/negocio.md#una-sola-ficha-por-persona).
+- **Pendiente:** publicar ONE (migración `20261218220000_educacion_fichas_unidas`) y después mali-whatsapp. Primer caso real:
+  ciclos WA 21889 y 21942.
+- **Pendiente:** correr en producción `crm-educacion-wa-program-backfill.js`: el 18/12 había 4.800 ciclos abiertos sin
+  `waProgram`, y sin él ONE no sabe que un ciclo es de zona al elegir asesor.
+
 ### 2d. Buscadores y vistas en vivo (local, sin commit ni prod, 18/12)
 
 - **Hecho en local:** todas las listas del CRM buscan por nombre, DNI, teléfono, correo, alumno, curso y sede, sin tildes; Caja y

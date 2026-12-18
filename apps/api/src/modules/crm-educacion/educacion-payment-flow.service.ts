@@ -27,6 +27,7 @@ import {
   type PaymentMethodWithoutTreasury,
 } from './educacion-sale-data';
 import { classifyTreasurySettlementStatus } from './treasury-settlement.util';
+import { duplicateNotice, possibleDuplicates } from './educacion-duplicates';
 import { opportunityIdForWaCycle } from './educacion-wa-cycle';
 
 /** Caja valida sin operación de Treasury: solo para pagos reportados así. */
@@ -144,6 +145,10 @@ export class EducacionPaymentFlowService {
     }
     const missing = missingReportData(opp.person, opp.beneficiary);
     if (missing.length) throw missingDataError(missing, 'Complétalos antes de reportar el pago.');
+    // Corregir un pago que Caja observó no crea otro: no espera a coordinación.
+    const duplicates = input.correctedFromId ? [] : await possibleDuplicates(transaction ?? this.prisma, opp.person);
+    const notice = duplicateNotice(duplicates, opp.category);
+    if (notice) throw new ConflictException(notice);
     const beneficiary = opp.beneficiary ?? opp.person;
     const amount = new Prisma.Decimal(input.amountAgreed);
     const label = input.itemLabel?.trim() || opp.interestCourse || 'Curso';
@@ -196,8 +201,10 @@ export class EducacionPaymentFlowService {
         where: {
           reportedTxnCode: { equals: code, mode: 'insensitive' }, reportedMethod: without?.method ?? null,
           status: { in: ['pending', 'confirmed'] }, opportunityId: { not: opp.id },
+          // Una operación puede pagar a varios de la familia, pero no a otra ficha de la misma persona.
           sale: { opportunity: { personId: { not: opp.personId }, ...(opp.person.familyId
-            ? { person: { OR: [{ familyId: null }, { familyId: { not: opp.person.familyId } }] } } : {}) } },
+            ? { person: { OR: [{ familyId: null }, { familyId: { not: opp.person.familyId } },
+              { id: { in: duplicates.map(row => row.id) } }] } } : {}) } },
         },
         select: { id: true },
       });

@@ -19,6 +19,7 @@ import { Public } from '../../core/guards/public.decorator';
 import { EducacionSaleService } from './educacion-sale.service';
 import { CatalogEducacionService } from '../catalog-educacion/catalog-educacion.service';
 import { SigeOfertasService } from '../catalog-educacion/sige-ofertas.service';
+import { duplicateNotice } from './educacion-duplicates';
 import { EducacionFamilyService } from './educacion-family.service';
 import { AssociatePaymentBody, newParticipant, ParticipantBody, SaleLineBody, SoldItemBody } from './crm-educacion.controller';
 import { EducacionPaymentFlowService } from './educacion-payment-flow.service';
@@ -168,7 +169,7 @@ export class CrmEducacionInternalController {
     if (body.sede_id) return this.sigeOfertas.list({ sedeId: body.sede_id });
     const cycle = await this.cycles.summaryForWaCycle(body.waCycleId);
     if (!cycle) throw new UnauthorizedException('Ciclo de ONE no disponible');
-    const { members } = await this.families.family(cycle.payment_data.contactId);
+    const { members, duplicates } = await this.families.family(cycle.payment_data.contactId);
     if (body.person_id || body.same_as_contact || body.person) {
       if (body.person_id && !members.some(m => m.id === body.person_id)) throw new UnauthorizedException();
       return this.families.setParticipant(cycle.opportunity_id, {
@@ -178,6 +179,7 @@ export class CrmEducacionInternalController {
     }
     return { ...await this.catalog.saleOptions(), observed: await this.paymentFlow.observedPayments(cycle.opportunity_id),
       contactId: cycle.payment_data.contactId,
+      duplicate_notice: duplicateNotice(duplicates, cycle.category),
       members: members.map(m => ({ id: m.id, name: [m.name, m.last_name].filter(Boolean).join(' ') })) };
   }
 
